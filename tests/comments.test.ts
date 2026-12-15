@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildIssueThreadEntries,
+  computeMobileChromeHidden,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
   matchesScrollToBottomTarget,
@@ -389,5 +390,84 @@ describe("isIssueTitleScrolledPast", () => {
         titleRectHeight: 0,
       }),
     ).toBe(false);
+  });
+});
+
+describe("computeMobileChromeHidden", () => {
+  it("hides headers after deliberate downward scroll on tall content and reveals on upward scroll", () => {
+    const step1 = computeMobileChromeHidden({
+      scrollTop: 30,
+      scrollHeight: 1600,
+      clientHeight: 600,
+      prevScrollTop: 0,
+      accumulatedDelta: 0,
+      currentlyHidden: false,
+    });
+    expect(step1.hidden).toBe(false);
+
+    const step2 = computeMobileChromeHidden({
+      scrollTop: 70,
+      scrollHeight: 1600,
+      clientHeight: 600,
+      prevScrollTop: step1.nextScrollTop,
+      accumulatedDelta: step1.nextAccumulatedDelta,
+      currentlyHidden: step1.hidden,
+    });
+    expect(step2.hidden).toBe(true);
+
+    const tinyUp = computeMobileChromeHidden({
+      scrollTop: 60,
+      scrollHeight: 1600,
+      clientHeight: 600,
+      prevScrollTop: step2.nextScrollTop,
+      accumulatedDelta: step2.nextAccumulatedDelta,
+      currentlyHidden: step2.hidden,
+    });
+    expect(tinyUp.hidden).toBe(true);
+
+    const deliberateUp = computeMobileChromeHidden({
+      scrollTop: 40,
+      scrollHeight: 1600,
+      clientHeight: 600,
+      prevScrollTop: tinyUp.nextScrollTop,
+      accumulatedDelta: tinyUp.nextAccumulatedDelta,
+      currentlyHidden: tinyUp.hidden,
+    });
+    expect(deliberateUp.hidden).toBe(false);
+  });
+
+  it("never collapses headers when content barely overflows the viewport", () => {
+    const res = computeMobileChromeHidden({
+      scrollTop: 100,
+      scrollHeight: 720,
+      clientHeight: 600,
+      prevScrollTop: 0,
+      accumulatedDelta: 0,
+      currentlyHidden: false,
+    });
+    expect(res.hidden).toBe(false);
+  });
+
+  it("ignores iOS bottom rubber-band bounce and always reveals near the top", () => {
+    const bounceAtBottom = computeMobileChromeHidden({
+      scrollTop: 1040,
+      scrollHeight: 1600,
+      clientHeight: 600,
+      prevScrollTop: 1000,
+      accumulatedDelta: 0,
+      currentlyHidden: true,
+    });
+    expect(bounceAtBottom.hidden).toBe(true);
+    expect(bounceAtBottom.nextScrollTop).toBe(1000);
+
+    const nearTop = computeMobileChromeHidden({
+      scrollTop: 10,
+      scrollHeight: 1600,
+      clientHeight: 600,
+      prevScrollTop: 20,
+      accumulatedDelta: 0,
+      currentlyHidden: true,
+    });
+    expect(nearTop.hidden).toBe(false);
   });
 });

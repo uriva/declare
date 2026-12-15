@@ -185,6 +185,80 @@ export const isIssueTitleScrolledPast = (input: {
   return titleRectBottom <= scrollRectTop + thresholdPx;
 };
 
+export interface MobileChromeScrollInput {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  prevScrollTop: number;
+  accumulatedDelta: number;
+  currentlyHidden: boolean;
+  hideThresholdPx?: number;
+  showThresholdPx?: number;
+  topRevealPx?: number;
+  minOverflowPx?: number;
+}
+
+export interface MobileChromeScrollResult {
+  hidden: boolean;
+  nextScrollTop: number;
+  nextAccumulatedDelta: number;
+}
+
+export const computeMobileChromeHidden = (
+  input: MobileChromeScrollInput,
+): MobileChromeScrollResult => {
+  const {
+    scrollHeight,
+    clientHeight,
+    prevScrollTop,
+    currentlyHidden,
+    hideThresholdPx = 28,
+    showThresholdPx = 24,
+    topRevealPx = 16,
+    minOverflowPx = 160,
+  } = input;
+
+  const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
+  const scrollTop = Math.min(Math.max(0, input.scrollTop), maxScrollTop);
+
+  if (scrollTop <= topRevealPx) {
+    return { hidden: false, nextScrollTop: scrollTop, nextAccumulatedDelta: 0 };
+  }
+
+  if (!currentlyHidden && maxScrollTop < minOverflowPx) {
+    return { hidden: false, nextScrollTop: scrollTop, nextAccumulatedDelta: 0 };
+  }
+
+  const delta = scrollTop - prevScrollTop;
+  if (delta === 0) {
+    return {
+      hidden: currentlyHidden,
+      nextScrollTop: scrollTop,
+      nextAccumulatedDelta: input.accumulatedDelta,
+    };
+  }
+
+  const accumulated =
+    (delta > 0 && input.accumulatedDelta < 0) ||
+    (delta < 0 && input.accumulatedDelta > 0)
+      ? delta
+      : input.accumulatedDelta + delta;
+
+  if (!currentlyHidden && accumulated >= hideThresholdPx && scrollTop > 48) {
+    return { hidden: true, nextScrollTop: scrollTop, nextAccumulatedDelta: 0 };
+  }
+
+  if (currentlyHidden && accumulated <= -showThresholdPx) {
+    return { hidden: false, nextScrollTop: scrollTop, nextAccumulatedDelta: 0 };
+  }
+
+  return {
+    hidden: currentlyHidden,
+    nextScrollTop: scrollTop,
+    nextAccumulatedDelta: accumulated,
+  };
+};
+
 export const findLatestProposedEditTarget = (issue: {
   proposedDocEdit: string | null;
   comments?: Array<{ id: string; proposedDocEdit?: string | null }>;

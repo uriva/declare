@@ -6,6 +6,7 @@ import { DiffView } from "./DiffView";
 import { detectTextDirection } from "../lib/bidi";
 import {
   buildIssueThreadEntries,
+  computeMobileChromeHidden,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
   matchesScrollToBottomTarget,
@@ -61,6 +62,8 @@ interface IssuesTabProps {
   viewerEmail: string | null;
   selectedIssueNumber: number | null;
   scrollToBottomTarget?: IssueScrollToBottomTarget | null;
+  mobileChromeHidden?: boolean;
+  onMobileChromeHiddenChange?: (hidden: boolean) => void;
   onSelectIssueNumber: (issueNumber: number | null) => void;
   onCopyLink: (issueNumber: number) => void;
   onCopyCommentLink?: (issueNumber: number) => void;
@@ -292,6 +295,8 @@ export const IssuesTab = ({
   viewerEmail,
   selectedIssueNumber,
   scrollToBottomTarget = null,
+  mobileChromeHidden = false,
+  onMobileChromeHiddenChange,
   onSelectIssueNumber,
   onCopyLink,
   onCopyCommentLink,
@@ -330,7 +335,15 @@ export const IssuesTab = ({
   const [now, setNow] = useState(Date.now);
   const skipAutoReadIssueIdRef = useRef<string | null>(null);
   const issueScrollRef = useRef<HTMLDivElement | null>(null);
+  const issuesListScrollRef = useRef<HTMLDivElement | null>(null);
   const issueContentRef = useRef<HTMLDivElement | null>(null);
+  const mobileChromeHiddenRef = useRef(mobileChromeHidden);
+  mobileChromeHiddenRef.current = mobileChromeHidden;
+  const chromeScrollStateRef = useRef({
+    prevScrollTop: 0,
+    accumulatedDelta: 0,
+    lockedUntil: 0,
+  });
   const issueTitleRef = useRef<HTMLHeadingElement | null>(null);
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const newDividerRef = useRef<HTMLDivElement | null>(null);
@@ -706,6 +719,91 @@ export const IssuesTab = ({
     scrollToBottomNonce,
   ]);
 
+  // Collapse stacked top headers on mobile when scrolling down in Issues (detail or list)
+  useEffect(() => {
+    if (!onMobileChromeHiddenChange) return;
+    const scrollEl = selectedIssue
+      ? issueScrollRef.current
+      : issuesListScrollRef.current;
+
+    const shouldKeepBottomScroll = matchesScrollToBottomTarget(
+      scrollToBottomTargetRef.current,
+      projectSlug,
+      selectedIssueNumber,
+    );
+    if (!shouldKeepBottomScroll) {
+      mobileChromeHiddenRef.current = false;
+      onMobileChromeHiddenChange(false);
+    }
+
+    chromeScrollStateRef.current = {
+      prevScrollTop: scrollEl?.scrollTop ?? 0,
+      accumulatedDelta: 0,
+      lockedUntil: 0,
+    };
+
+    if (!scrollEl) return;
+
+    const onScroll = () => {
+      if (typeof window !== "undefined" && window.innerWidth >= 640) {
+        if (mobileChromeHiddenRef.current) {
+          mobileChromeHiddenRef.current = false;
+          onMobileChromeHiddenChange(false);
+        }
+        return;
+      }
+
+      const nowMs = Date.now();
+      const state = chromeScrollStateRef.current;
+      if (nowMs < state.lockedUntil) {
+        state.prevScrollTop = scrollEl.scrollTop;
+        state.accumulatedDelta = 0;
+        return;
+      }
+
+      const next = computeMobileChromeHidden({
+        scrollTop: scrollEl.scrollTop,
+        scrollHeight: scrollEl.scrollHeight,
+        clientHeight: scrollEl.clientHeight,
+        prevScrollTop: state.prevScrollTop,
+        accumulatedDelta: state.accumulatedDelta,
+        currentlyHidden: mobileChromeHiddenRef.current,
+      });
+
+      state.prevScrollTop = next.nextScrollTop;
+      state.accumulatedDelta = next.nextAccumulatedDelta;
+
+      if (next.hidden !== mobileChromeHiddenRef.current) {
+        state.lockedUntil = nowMs + 280;
+        mobileChromeHiddenRef.current = next.hidden;
+        onMobileChromeHiddenChange(next.hidden);
+      }
+    };
+
+    const onResize = () => {
+      if (
+        typeof window !== "undefined" &&
+        window.innerWidth >= 640 &&
+        mobileChromeHiddenRef.current
+      ) {
+        mobileChromeHiddenRef.current = false;
+        onMobileChromeHiddenChange(false);
+      }
+    };
+
+    scrollEl.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize);
+    return () => {
+      scrollEl.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [
+    selectedIssue?.id,
+    selectedIssueNumber,
+    projectSlug,
+    onMobileChromeHiddenChange,
+  ]);
+
   const openIssuesList = issues.filter((i) => i.status === "open");
   const openCount = openIssuesList.length;
   const mineIssuesList = issues.filter((i) => isAssignedToOwner(i, viewerEmail));
@@ -833,7 +931,13 @@ export const IssuesTab = ({
 
     return (
       <div className="flex flex-col h-full">
-        <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+        <div
+          className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+            mobileChromeHidden
+              ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
+              : "max-h-24 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
+          }`}
+        >
           <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-4">
             <button
               type="button"
@@ -900,7 +1004,19 @@ export const IssuesTab = ({
                     : "opacity-0 -translate-y-1 pointer-events-none"
                 }`}
               >
-                <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2">
+                <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2 flex items-center gap-2 min-w-0">
+                  {mobileChromeHidden && (
+                    <button
+                      type="button"
+                      tabIndex={isTitleSticky ? 0 : -1}
+                      onClick={() => onSelectIssueNumber(null)}
+                      aria-label="Back to issues"
+                      title="Back to issues"
+                      className="sm:hidden inline-flex items-center justify-center p-1 -ml-1 rounded-full text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     tabIndex={isTitleSticky ? 0 : -1}
@@ -911,12 +1027,15 @@ export const IssuesTab = ({
                       });
                     }}
                     title={selectedIssue.title}
-                    className="w-full text-left flex items-center gap-2 min-w-0 group cursor-pointer"
+                    className="flex-1 text-left flex items-center gap-2 min-w-0 group cursor-pointer"
                   >
                     <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
                       #{selectedIssue.number}
                     </span>
-                    <span className="text-sm font-medium text-neutral-950 dark:text-white truncate min-w-0 group-hover:underline underline-offset-2">
+                    <span
+                      dir="auto"
+                      className="text-sm font-medium text-neutral-950 dark:text-white truncate min-w-0 group-hover:underline underline-offset-2"
+                    >
                       {selectedIssue.title}
                     </span>
                   </button>
@@ -1303,7 +1422,13 @@ export const IssuesTab = ({
   return (
     <div className="flex flex-col h-full">
       {/* Pill filters */}
-      <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+      <div
+        className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+          mobileChromeHidden
+            ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
+            : "max-h-32 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
+        }`}
+      >
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
           <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
             {(
@@ -1366,7 +1491,7 @@ export const IssuesTab = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div ref={issuesListScrollRef} className="flex-1 overflow-y-auto">
         <div className="max-w-3xl mx-auto px-6 py-6 space-y-3">
           {visible.length === 0 ? (
             <div className="text-center py-16 px-4 space-y-2.5 text-sm text-neutral-400 dark:text-neutral-500">

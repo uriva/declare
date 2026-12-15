@@ -204,6 +204,7 @@ export const App = () => {
   const [recentProjectIds, setRecentProjectIds] = useState<string[]>([]);
   const prevSelectedIdRef = useRef<string | null>(null);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [mobileChromeHidden, setMobileChromeHidden] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const [pushState, setPushState] =
     useState<PushNotificationState>("unsupported");
@@ -221,6 +222,11 @@ export const App = () => {
     }
     prevSelectedIdRef.current = selectedId;
   }, [selectedId]);
+
+  // Reset mobile header auto-hide whenever leaving the Issues tab or switching projects
+  useEffect(() => {
+    setMobileChromeHidden(false);
+  }, [activeTab, selectedId, isAssignedIssuesView]);
 
   // Global Cmd+K / Ctrl+K shortcut to switch projects or say something to Claire
   useEffect(() => {
@@ -1494,10 +1500,23 @@ export const App = () => {
     }
   };
 
+  const isMobileChromeCollapsed =
+    mobileChromeHidden &&
+    activeTab === "issues" &&
+    !isAssignedIssuesView &&
+    !showMobileMenu &&
+    !showCommandPalette;
+
   return (
     <div className="h-screen flex flex-col bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100 overflow-hidden">
       {/* Header */}
-      <header className="h-14 px-3.5 sm:px-6 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
+      <header
+        className={`h-14 px-3.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+          isMobileChromeCollapsed
+            ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
+            : "max-h-20 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
+        }`}
+      >
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <a
             href={ASSIGNED_ISSUES_PATH}
@@ -2077,7 +2096,13 @@ export const App = () => {
         activeDetail &&
         project.status === "active" &&
         (activeDetail.connectedWatchers?.length ?? 0) === 0 && (
-          <div className="px-4 py-2 border-b border-amber-200/80 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 flex items-center justify-center gap-3 text-xs flex-wrap">
+          <div
+            className={`px-4 bg-amber-50/70 dark:bg-amber-950/20 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0 transition-[max-height,opacity,padding] duration-200 motion-reduce:transition-none sm:max-h-none sm:py-2 sm:opacity-100 sm:overflow-visible sm:border-b sm:border-amber-200/80 sm:dark:border-amber-900/50 sm:pointer-events-auto ${
+              isMobileChromeCollapsed
+                ? "max-h-0 py-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
+                : "max-h-28 py-2 opacity-100 border-b border-amber-200/80 dark:border-amber-900/50"
+            }`}
+          >
             <span className="inline-flex items-center gap-2 text-amber-900 dark:text-amber-200">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
               No agent is currently connected — edits and replies will queue until you connect one.
@@ -2159,7 +2184,13 @@ export const App = () => {
       ) : (
         <div className="flex-1 flex flex-col min-h-0">
           {/* Single-focus top navigation */}
-          <nav className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+          <nav
+            className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+              isMobileChromeCollapsed
+                ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
+                : "max-h-24 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
+            }`}
+          >
             <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-4">
               <div className="flex items-center gap-1 flex-nowrap overflow-x-auto min-w-0">
                 {(
@@ -2363,6 +2394,8 @@ export const App = () => {
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
                 scrollToBottomTarget={scrollIssueToBottomTarget}
+                mobileChromeHidden={isMobileChromeCollapsed}
+                onMobileChromeHiddenChange={setMobileChromeHidden}
                 onSelectIssueNumber={(num) => {
                   setScrollIssueToBottomTarget(null);
                   setSelectedIssueNumber(num);
