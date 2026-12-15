@@ -1383,29 +1383,14 @@ export const App = () => {
     }
   };
 
-  const handleOpenAssignedIssue = (target: AssignedIssueSummary) => {
-    setIsAssignedIssuesView(false);
-    setDetailError(null);
-    setScrollIssueToBottomTarget(null);
-    const isSameProject = target.projectId === selectedId;
-    if (!isSameProject || !detail || detail.project.id !== target.projectId) {
-      selectedIdRef.current = target.projectId;
-      hydrateProjectFromCache(target.projectId, target.number);
-      setSelectedId(target.projectId);
-    }
-    setActiveTab("issues");
-    setSelectedIssueNumber(target.number);
-    syncUrl(target.projectSlug, "issues", target.number, "push");
-    if (isSameProject) {
-      refreshActiveProject(target.projectId);
-    }
-  };
-
   const handleJumpToIssue = (target: AssignedIssueSummary) => {
+    const resolvedSlug =
+      projects.find((p) => p.id === target.projectId)?.slug ??
+      target.projectSlug;
     setIsAssignedIssuesView(false);
     setDetailError(null);
     setScrollIssueToBottomTarget({
-      projectSlug: target.projectSlug,
+      projectSlug: resolvedSlug,
       issueNumber: target.number,
       nonce: ++scrollIssueToBottomNonceRef.current,
     });
@@ -1417,10 +1402,14 @@ export const App = () => {
     }
     setActiveTab("issues");
     setSelectedIssueNumber(target.number);
-    syncUrl(target.projectSlug, "issues", target.number, "push");
+    syncUrl(resolvedSlug, "issues", target.number, "push");
     if (isSameProject) {
       refreshActiveProject(target.projectId);
     }
+  };
+
+  const handleOpenAssignedIssue = (target: AssignedIssueSummary) => {
+    handleJumpToIssue(target);
   };
 
   const handleToggleNotifications = async () => {

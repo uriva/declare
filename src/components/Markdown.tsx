@@ -2,6 +2,7 @@ import { isValidElement, useMemo, useRef, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Issue } from "../types";
+import { detectTextDirection } from "../lib/bidi";
 import { rewriteWikiLinks } from "../lib/docGraph";
 import { rewriteIssueRefs } from "../lib/issueRefs";
 import { normalizeAgentMarkdown } from "../lib/markdownNormalize";
@@ -12,6 +13,19 @@ import { MetricWidget } from "./MetricWidget";
 
 const WIDGET_LANG_RE = /^language-(widget|safescript-widget|metric)$/i;
 const REMARK_PLUGINS = [remarkGfm];
+
+const extractNodeText = (node: ReactNode): string => {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (isValidElement(node)) {
+    const props = node.props as { children?: ReactNode };
+    return extractNodeText(props.children);
+  }
+  return "";
+};
+
+const detectNodeDirection = (node: ReactNode): "rtl" | "ltr" | "auto" =>
+  detectTextDirection(extractNodeText(node)) ?? "auto";
 
 interface MarkdownProps {
   content: string;
@@ -89,10 +103,11 @@ export const Markdown = ({
     () => ({
       h1: ({ children }) => (
         <h1
+          dir="auto"
           className={
             ctxRef.current.isDoc
-              ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
-              : "text-lg font-semibold tracking-tight text-neutral-950 dark:text-white"
+              ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight text-start"
+              : "text-lg font-semibold tracking-tight text-neutral-950 dark:text-white text-start"
           }
         >
           {children}
@@ -100,29 +115,49 @@ export const Markdown = ({
       ),
       h2: ({ children }) => (
         <h2
+          dir="auto"
           className={
             ctxRef.current.isDoc
-              ? "text-xs font-mono uppercase tracking-widest text-neutral-400 dark:text-neutral-500 pt-3 first:pt-0"
-              : "text-xs font-mono uppercase tracking-wider text-neutral-500 pt-2 first:pt-0"
+              ? "text-xs font-mono uppercase tracking-widest text-neutral-400 dark:text-neutral-500 pt-3 first:pt-0 text-start"
+              : "text-xs font-mono uppercase tracking-wider text-neutral-500 pt-2 first:pt-0 text-start"
           }
         >
           {children}
         </h2>
       ),
       h3: ({ children }) => (
-        <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-100 pt-1 first:pt-0">
+        <h3
+          dir="auto"
+          className="text-base font-semibold text-neutral-900 dark:text-neutral-100 pt-1 first:pt-0 text-start"
+        >
           {children}
         </h3>
       ),
-      p: ({ children }) => <p>{children}</p>,
+      p: ({ children }) => (
+        <p dir="auto" className="text-start">
+          {children}
+        </p>
+      ),
       ul: ({ children }) => (
-        <ul className="list-disc pl-5 space-y-1.5">{children}</ul>
+        <ul
+          dir={detectNodeDirection(children)}
+          className="list-disc ps-5 space-y-1.5 text-start"
+        >
+          {children}
+        </ul>
       ),
       ol: ({ children }) => (
-        <ol className="list-decimal pl-5 space-y-1.5">{children}</ol>
+        <ol
+          dir={detectNodeDirection(children)}
+          className="list-decimal ps-5 space-y-1.5 text-start"
+        >
+          {children}
+        </ol>
       ),
       li: ({ children }) => (
-        <li className="leading-relaxed space-y-2">{children}</li>
+        <li dir="auto" className="leading-relaxed space-y-2 text-start">
+          {children}
+        </li>
       ),
       strong: ({ children }) => (
         <strong className="font-semibold text-neutral-950 dark:text-white">
@@ -205,7 +240,8 @@ export const Markdown = ({
       },
       blockquote: ({ children }) => (
         <blockquote
-          className={`border-l-2 border-neutral-300 dark:border-neutral-700 pl-3.5 text-neutral-600 dark:text-neutral-400 italic ${
+          dir={detectNodeDirection(children)}
+          className={`border-s-2 border-neutral-300 dark:border-neutral-700 ps-3.5 text-start text-neutral-600 dark:text-neutral-400 italic ${
             ctxRef.current.isDoc ? "space-y-3" : "space-y-2"
           }`}
         >
@@ -273,18 +309,24 @@ export const Markdown = ({
       ),
       table: ({ children }) => (
         <div className="overflow-x-auto max-w-full">
-          <table className="w-full text-left border-collapse text-sm">
+          <table className="w-full text-start border-collapse text-sm">
             {children}
           </table>
         </div>
       ),
       th: ({ children }) => (
-        <th className="border-b border-neutral-200 dark:border-neutral-800 py-1.5 pr-4 font-medium text-neutral-900 dark:text-neutral-100">
+        <th
+          dir="auto"
+          className="border-b border-neutral-200 dark:border-neutral-800 py-1.5 pe-4 text-start font-medium text-neutral-900 dark:text-neutral-100"
+        >
           {children}
         </th>
       ),
       td: ({ children }) => (
-        <td className="border-b border-neutral-100 dark:border-neutral-800/70 py-1.5 pr-4">
+        <td
+          dir="auto"
+          className="border-b border-neutral-100 dark:border-neutral-800/70 py-1.5 pe-4 text-start"
+        >
           {children}
         </td>
       ),

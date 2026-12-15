@@ -3,6 +3,7 @@ import { ArrowDown, ArrowLeft, Check, Link2 } from "lucide-react";
 import type { AgentRun, DocVersion, Issue, IssueAction } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
+import { detectTextDirection } from "../lib/bidi";
 import {
   buildIssueThreadEntries,
   findLatestProposedEditTarget,
@@ -323,6 +324,9 @@ export const IssuesTab = ({
   const [busy, setBusy] = useState(false);
   const [showAllComments, setShowAllComments] = useState(false);
   const [scrollToBottomNonce, setScrollToBottomNonce] = useState(0);
+  const [activeBottomPinNonce, setActiveBottomPinNonce] = useState<
+    number | null
+  >(null);
   const [now, setNow] = useState(Date.now);
   const skipAutoReadIssueIdRef = useRef<string | null>(null);
   const issueScrollRef = useRef<HTMLDivElement | null>(null);
@@ -373,6 +377,9 @@ export const IssuesTab = ({
       projectSlug,
       selectedIssueNumber,
     );
+    if (!shouldKeepBottomScroll) {
+      setActiveBottomPinNonce(null);
+    }
     if (!nextHighlight && !shouldKeepBottomScroll && issueScrollRef.current) {
       issueScrollRef.current.scrollTop = 0;
     }
@@ -459,7 +466,22 @@ export const IssuesTab = ({
         highlightedCommentId,
       })
     ) {
-      consumedScrollToBottomNonceRef.current = scrollToBottomTarget!.nonce;
+      const nonce = scrollToBottomTarget!.nonce;
+      consumedScrollToBottomNonceRef.current = nonce;
+      el.scrollTop = el.scrollHeight;
+      setActiveBottomPinNonce(nonce);
+      return;
+    }
+    if (
+      activeBottomPinNonce != null &&
+      scrollToBottomTarget?.nonce === activeBottomPinNonce &&
+      !highlightedCommentId &&
+      matchesScrollToBottomTarget(
+        scrollToBottomTarget,
+        projectSlug,
+        selectedIssue.number,
+      )
+    ) {
       el.scrollTop = el.scrollHeight;
       return;
     }
@@ -474,9 +496,100 @@ export const IssuesTab = ({
     selectedThreadCount,
     scrollToBottomNonce,
     scrollToBottomTarget,
+    activeBottomPinNonce,
     projectSlug,
     highlightedCommentId,
     busy,
+  ]);
+
+  // Keep pinned to the bottom briefly after jumping to an issue while the New
+  // divider, async refresh comments, keyboard dismissal, or media settle;
+  // disengage immediately on any manual user scroll interaction.
+  useEffect(() => {
+    if (
+      activeBottomPinNonce == null ||
+      !selectedIssue ||
+      highlightedCommentId ||
+      scrollToBottomTarget?.nonce !== activeBottomPinNonce ||
+      !matchesScrollToBottomTarget(
+        scrollToBottomTarget,
+        projectSlug,
+        selectedIssue.number,
+      )
+    ) {
+      return;
+    }
+
+    const scrollEl = issueScrollRef.current;
+    if (!scrollEl) return;
+
+    let released = false;
+    const pinToBottom = () => {
+      if (released) return;
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+    };
+
+    pinToBottom();
+
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      pinToBottom();
+      raf2 = window.requestAnimationFrame(pinToBottom);
+    });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(pinToBottom);
+      ro.observe(scrollEl);
+      if (issueContentRef.current) {
+        ro.observe(issueContentRef.current);
+      }
+    }
+
+    const release = () => {
+      if (released) return;
+      released = true;
+      setActiveBottomPinNonce((curr) =>
+        curr === activeBottomPinNonce ? null : curr,
+      );
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "ArrowUp" ||
+        e.key === "PageUp" ||
+        e.key === "Home" ||
+        e.key === " "
+      ) {
+        release();
+      }
+    };
+
+    scrollEl.addEventListener("wheel", release, { passive: true });
+    scrollEl.addEventListener("touchstart", release, { passive: true });
+    scrollEl.addEventListener("pointerdown", release, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
+
+    const timeoutId = window.setTimeout(release, 1500);
+
+    return () => {
+      released = true;
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timeoutId);
+      ro?.disconnect();
+      scrollEl.removeEventListener("wheel", release);
+      scrollEl.removeEventListener("touchstart", release);
+      scrollEl.removeEventListener("pointerdown", release);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    activeBottomPinNonce,
+    selectedIssue?.id,
+    selectedIssue?.number,
+    projectSlug,
+    scrollToBottomTarget,
+    highlightedCommentId,
   ]);
 
   // Detect when the "New" horizontal divider sits below the visible scroll fold
@@ -772,7 +885,10 @@ export const IssuesTab = ({
         </div>
 
         <div className="relative flex-1 min-h-0 flex flex-col">
-          <div ref={issueScrollRef} className="flex-1 overflow-y-auto">
+          <div
+            ref={issueScrollRef}
+            className="flex-1 overflow-y-auto overflow-x-hidden"
+          >
             <div
               aria-hidden={!isTitleSticky}
               className="sticky top-0 z-10 h-0 overflow-visible pointer-events-none"
@@ -846,13 +962,17 @@ export const IssuesTab = ({
 
               <h1
                 ref={issueTitleRef}
-                className="text-2xl font-medium tracking-tight text-neutral-950 dark:text-white leading-snug"
+                dir="auto"
+                className="text-2xl font-medium tracking-tight text-neutral-950 dark:text-white leading-snug text-start"
               >
                 {selectedIssue.title}
               </h1>
 
               {selectedIssue.docExcerpt && (
-                <div className="pl-3.5 border-l-2 border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                <div
+                  dir={detectTextDirection(selectedIssue.docExcerpt) ?? "auto"}
+                  className="ps-3.5 border-s-2 border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-500 dark:text-neutral-400 text-start"
+                >
                   &ldquo;{selectedIssue.docExcerpt}&rdquo;
                 </div>
               )}
@@ -1379,7 +1499,8 @@ export const IssuesTab = ({
                       </div>
 
                       <p
-                        className={`${isNested ? "text-sm" : "text-[15px]"} leading-snug ${
+                        dir="auto"
+                        className={`${isNested ? "text-sm" : "text-[15px]"} leading-snug text-start ${
                           unread
                             ? "font-semibold text-neutral-950 dark:text-white"
                             : "font-normal text-neutral-600 dark:text-neutral-400"
@@ -1389,7 +1510,10 @@ export const IssuesTab = ({
                       </p>
 
                       {issue.docExcerpt && (
-                        <p className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate">
+                        <p
+                          dir="auto"
+                          className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate text-start"
+                        >
                           &ldquo;{issue.docExcerpt}&rdquo;
                         </p>
                       )}

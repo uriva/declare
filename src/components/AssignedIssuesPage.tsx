@@ -261,7 +261,8 @@ export const AssignedIssuesPage = ({
                   </div>
 
                   <p
-                    className={`text-[15px] leading-snug ${
+                    dir="auto"
+                    className={`text-[15px] leading-snug text-start ${
                       unread
                         ? "font-semibold text-neutral-950 dark:text-white"
                         : "font-normal text-neutral-600 dark:text-neutral-400"
@@ -271,7 +272,10 @@ export const AssignedIssuesPage = ({
                   </p>
 
                   {issue.docExcerpt && (
-                    <p className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate">
+                    <p
+                      dir="auto"
+                      className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate text-start"
+                    >
                       &ldquo;{issue.docExcerpt}&rdquo;
                     </p>
                   )}
