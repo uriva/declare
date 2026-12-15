@@ -1,6 +1,13 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,18 +18,19 @@ interface CliConfig {
   defaultProjectId?: string;
 }
 
-interface WatchProjectState {
+export interface WatchProjectState {
   harness?: SupportedHarness;
   threadId?: string;
   lastEventId: number;
   agyStepCursors?: Record<string, number>;
 }
 
-type WatchStateMap = Record<string, WatchProjectState>;
+export type WatchStateMap = Record<string, WatchProjectState>;
 
 const CONFIG_DIR = join(homedir(), ".config", "declare");
 const CONFIG_PATH = join(CONFIG_DIR, "config.json");
 const WATCH_STATE_PATH = join(CONFIG_DIR, "watch-state.json");
+export const DEFAULT_MAX_CONTEXT_TOKENS = 150_000;
 
 const loadConfig = (): Partial<CliConfig> => {
   try {
@@ -46,21 +54,60 @@ const saveConfig = (cfg: CliConfig): void => {
   }
 };
 
-const loadWatchState = (): WatchStateMap => {
+const loadWatchState = (statePath = WATCH_STATE_PATH): WatchStateMap => {
   try {
-    if (!existsSync(WATCH_STATE_PATH)) return {};
-    return JSON.parse(readFileSync(WATCH_STATE_PATH, "utf8")) as WatchStateMap;
+    if (!existsSync(statePath)) return {};
+    return JSON.parse(readFileSync(statePath, "utf8")) as WatchStateMap;
   } catch {
     return {};
   }
 };
 
-const saveWatchState = (state: WatchStateMap): void => {
-  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(WATCH_STATE_PATH, `${JSON.stringify(state, null, 2)}\n`, {
+export const mergeWatchProjectState = (
+  disk: WatchProjectState | undefined,
+  next: WatchProjectState,
+): WatchProjectState => {
+  const sameThread = Boolean(disk?.threadId && disk.threadId === next.threadId);
+  let mergedCursors: Record<string, number> | undefined;
+  if (sameThread && (disk?.agyStepCursors || next.agyStepCursors)) {
+    mergedCursors = { ...(disk?.agyStepCursors ?? {}) };
+    for (const [convId, step] of Object.entries(next.agyStepCursors ?? {})) {
+      const prev = mergedCursors[convId] ?? -1;
+      mergedCursors[convId] = Math.max(prev, step);
+    }
+  } else if (next.agyStepCursors && Object.keys(next.agyStepCursors).length > 0) {
+    mergedCursors = { ...next.agyStepCursors };
+  }
+
+  return {
+    ...(next.harness ? { harness: next.harness } : {}),
+    ...(next.threadId ? { threadId: next.threadId } : {}),
+    lastEventId: Math.max(disk?.lastEventId ?? 0, next.lastEventId),
+    ...(mergedCursors ? { agyStepCursors: mergedCursors } : {}),
+  };
+};
+
+const writeWatchStateAtomic = (state: WatchStateMap, statePath = WATCH_STATE_PATH): void => {
+  const dir = dirname(statePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
+  renameSync(tmpPath, statePath);
+};
+
+export const saveWatchProjectState = (
+  projectId: string,
+  projectState: WatchProjectState,
+  statePath = WATCH_STATE_PATH,
+): WatchProjectState => {
+  const onDisk = loadWatchState(statePath);
+  const merged = mergeWatchProjectState(onDisk[projectId], projectState);
+  onDisk[projectId] = merged;
+  writeWatchStateAtomic(onDisk, statePath);
+  return merged;
 };
 
 export interface ParsedArgs {
@@ -372,8 +419,10 @@ export const buildHarnessInvocation = (opts: {
   prompt: string;
   threadId?: string;
   worktree?: string;
+  model?: string;
+  effort?: string;
 }): { bin: string; args: string[]; stdin?: string } => {
-  const { harness, cwd, prompt, threadId, worktree } = opts;
+  const { harness, cwd, prompt, threadId, worktree, model, effort } = opts;
   switch (harness) {
     case "agy": {
       const args = [
@@ -381,6 +430,12 @@ export const buildHarnessInvocation = (opts: {
         "--output-format",
         "json",
       ];
+      if (model) {
+        args.push("--model", model);
+      }
+      if (effort) {
+        args.push("--effort", effort);
+      }
       if (threadId) {
         args.push("--conversation", threadId);
       }
@@ -396,19 +451,26 @@ export const buildHarnessInvocation = (opts: {
         "--permission-mode",
         "bypassPermissions",
       ];
+      if (model) {
+        args.push("--model", model);
+      }
       if (threadId) {
         args.push("--resume", threadId);
       }
       return { bin: "claude", args };
     }
     case "codex": {
+      const modelArgs = model ? ["--model", model] : [];
       const args = threadId
-        ? ["exec", "resume", threadId, "--json", "--full-auto", "-"]
-        : ["exec", "--json", "--full-auto", "-"];
+        ? ["exec", "resume", threadId, ...modelArgs, "--json", "--full-auto", "-"]
+        : ["exec", ...modelArgs, "--json", "--full-auto", "-"];
       return { bin: "codex", args, stdin: prompt };
     }
     case "gemini": {
       const args = ["-p", prompt, "--output-format", "json", "--yolo"];
+      if (model) {
+        args.push("--model", model);
+      }
       if (threadId) {
         args.push("--resume", threadId);
       }
@@ -416,6 +478,9 @@ export const buildHarnessInvocation = (opts: {
     }
     case "opencode": {
       const args = ["run", "--format", "json", "--auto"];
+      if (model) {
+        args.push("--model", model);
+      }
       if (threadId) {
         args.push("--session", threadId);
       } else if (worktree) {
@@ -681,6 +746,47 @@ export const extractHarnessUsageFromStdout = (
 const SUBAGENT_CONVERSATION_RE =
   /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
 
+export const getAgyThreadContextTokens = (
+  threadId: string,
+  brainDir = join(homedir(), ".gemini", "antigravity-cli", "brain"),
+): number => {
+  if (!threadId) return 0;
+  const logPath = join(
+    brainDir,
+    threadId,
+    ".system_generated",
+    "logs",
+    "transcript.jsonl",
+  );
+  if (!existsSync(logPath)) return 0;
+  let raw = "";
+  try {
+    raw = readFileSync(logPath, "utf8");
+  } catch {
+    return 0;
+  }
+  let latestContext = 0;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const stepIn = numOrZero(parsed.input_tokens);
+    const stepCacheRead = numOrZero(
+      parsed.cache_read_tokens ?? parsed.cached_tokens,
+    );
+    const ctx = stepIn + stepCacheRead;
+    if (ctx > 0) {
+      latestContext = ctx;
+    }
+  }
+  return latestContext;
+};
+
 export const collectAgyTranscriptUsageDelta = (
   rootThreadId: string,
   prevCursors: Record<string, number> = {},
@@ -688,6 +794,7 @@ export const collectAgyTranscriptUsageDelta = (
 ): {
   usage: ExtractedTurnUsage | null;
   nextCursors: Record<string, number>;
+  rootContextTokens: number;
 } => {
   const nextCursors: Record<string, number> = { ...prevCursors };
   const visited = new Set<string>();
@@ -701,6 +808,7 @@ export const collectAgyTranscriptUsageDelta = (
   let outputTokens = 0;
   let model: string | null = null;
   let activeSubagents = 0;
+  let rootContextTokens = 0;
 
   while (queue.length > 0) {
     const current = queue.shift()!;
@@ -753,15 +861,19 @@ export const collectAgyTranscriptUsageDelta = (
         }
       }
 
+      const stepIn = numOrZero(parsed.input_tokens);
+      const stepCacheRead = numOrZero(
+        parsed.cache_read_tokens ?? parsed.cached_tokens,
+      );
+      if (current.depth === 0 && stepIn + stepCacheRead > 0) {
+        rootContextTokens = stepIn + stepCacheRead;
+      }
+
       const stepIdx =
         typeof parsed.step_index === "number" ? parsed.step_index : -1;
       if (stepIdx <= prevStep) continue;
       if (stepIdx > maxStep) maxStep = stepIdx;
 
-      const stepIn = numOrZero(parsed.input_tokens);
-      const stepCacheRead = numOrZero(
-        parsed.cache_read_tokens ?? parsed.cached_tokens,
-      );
       const stepCacheWrite = numOrZero(parsed.cache_write_tokens);
       const stepOut = numOrZero(parsed.output_tokens);
       const stepSum = stepIn + stepCacheRead + stepCacheWrite + stepOut;
@@ -787,7 +899,7 @@ export const collectAgyTranscriptUsageDelta = (
 
   const total = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
   if (total <= 0) {
-    return { usage: null, nextCursors };
+    return { usage: null, nextCursors, rootContextTokens };
   }
 
   return {
@@ -802,8 +914,75 @@ export const collectAgyTranscriptUsageDelta = (
       subagentCount: activeSubagents,
     },
     nextCursors,
+    rootContextTokens,
   };
 };
+
+export class WatchWakeQueue {
+  private pending: WakeEventMsg[] = [];
+  private inFlightIds = new Set<number>();
+
+  enqueue(wake: WakeEventMsg, lastEventId: number): boolean {
+    if (wake.id <= lastEventId) return false;
+    if (this.inFlightIds.has(wake.id)) return false;
+    if (this.pending.some((p) => p.id === wake.id)) return false;
+    this.pending.push(wake);
+    this.pending.sort((a, b) => a.id - b.id);
+    return true;
+  }
+
+  takeBatch(lastEventId: number): WakeEventMsg[] {
+    this.pending = this.pending.filter(
+      (ev) => ev.id > lastEventId && !this.inFlightIds.has(ev.id),
+    );
+    if (this.pending.length === 0) return [];
+    const batch = this.pending;
+    this.pending = [];
+    for (const ev of batch) {
+      this.inFlightIds.add(ev.id);
+    }
+    return batch;
+  }
+
+  completeBatch(batch: WakeEventMsg[], newLastEventId: number): void {
+    for (const ev of batch) {
+      this.inFlightIds.delete(ev.id);
+    }
+    this.pending = this.pending.filter((ev) => ev.id > newLastEventId);
+  }
+
+  requeueBatch(batch: WakeEventMsg[], lastEventId: number): void {
+    for (const ev of batch) {
+      this.inFlightIds.delete(ev.id);
+    }
+    const byId = new Map<number, WakeEventMsg>();
+    for (const ev of [...batch, ...this.pending]) {
+      if (ev.id > lastEventId && !this.inFlightIds.has(ev.id)) {
+        byId.set(ev.id, ev);
+      }
+    }
+    this.pending = Array.from(byId.values()).sort((a, b) => a.id - b.id);
+  }
+
+  streamCursor(lastEventId: number): number {
+    let cursor = lastEventId;
+    for (const id of this.inFlightIds) {
+      if (id > cursor) cursor = id;
+    }
+    for (const ev of this.pending) {
+      if (ev.id > cursor) cursor = ev.id;
+    }
+    return cursor;
+  }
+
+  hasPending(): boolean {
+    return this.pending.length > 0;
+  }
+
+  isIdle(): boolean {
+    return this.inFlightIds.size === 0 && this.pending.length === 0;
+  }
+}
 
 const formatCompactTokens = (n: number): string => {
   if (n < 1_000) return String(n);
@@ -816,6 +995,8 @@ const dispatchToHarness = async (opts: {
   cwd: string;
   threadId?: string;
   worktree?: string;
+  model?: string;
+  effort?: string;
   prompt: string;
 }): Promise<{ threadId?: string; stdout: string }> => {
   const inv = buildHarnessInvocation(opts);
@@ -867,6 +1048,9 @@ interface WatchSingleProjectOpts {
   customCmd?: string;
   cwd: string;
   worktree?: string;
+  model?: string;
+  effort?: string;
+  maxContextTokens: number;
   debounceMs: number;
   explicitThreadId?: string;
   resetThread: boolean;
@@ -904,6 +1088,9 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     customCmd,
     cwd,
     worktree,
+    model,
+    effort,
+    maxContextTokens,
     debounceMs,
     explicitThreadId,
     resetThread,
@@ -921,12 +1108,16 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
   };
   if (harness && projectState.harness && projectState.harness !== harness) {
     delete projectState.threadId;
+    delete projectState.agyStepCursors;
   }
   if (harness) projectState.harness = harness;
   if (explicitThreadId) projectState.threadId = explicitThreadId;
-  if (resetThread) delete projectState.threadId;
+  if (resetThread) {
+    delete projectState.threadId;
+    delete projectState.agyStepCursors;
+  }
 
-  let pendingEvents: WakeEventMsg[] = [];
+  const wakeQueue = new WatchWakeQueue();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
   let stopped = false;
@@ -942,10 +1133,29 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
   signal.addEventListener("abort", stopLocal, { once: true });
 
   const flushBatch = async () => {
-    if (stopped || flushing || pendingEvents.length === 0) return;
+    if (stopped || flushing || !wakeQueue.hasPending()) return;
+    const batch = wakeQueue.takeBatch(projectState.lastEventId);
+    if (batch.length === 0) return;
     flushing = true;
-    const batch = pendingEvents;
-    pendingEvents = [];
+
+    // Rotate already-oversized agy thread before dispatching so the next wake starts slim
+    if (
+      !customCmd &&
+      harness === "agy" &&
+      projectState.threadId &&
+      !explicitThreadId &&
+      maxContextTokens > 0
+    ) {
+      const existingCtx = getAgyThreadContextTokens(projectState.threadId);
+      if (existingCtx >= maxContextTokens) {
+        process.stderr.write(
+          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (context ${formatCompactTokens(existingCtx)} >= ${formatCompactTokens(maxContextTokens)} limit); starting fresh\n`,
+        );
+        delete projectState.threadId;
+        delete projectState.agyStepCursors;
+      }
+    }
+
     const isNewThread = !projectState.threadId;
     const prompt = buildWakePrompt(projectId, batch, {
       isNewThread,
@@ -959,6 +1169,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         `${prefix} waking ${customCmd ? "custom cmd" : harness} with ${batch.length} event(s) (up to #${maxId})...\n`,
       );
       let turnUsage: ExtractedTurnUsage | null = null;
+      let rootContextTokens = 0;
       if (customCmd) {
         await dispatchToCustomCmd({
           cmd: customCmd,
@@ -973,22 +1184,28 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           cwd,
           threadId: projectState.threadId,
           worktree,
+          model,
+          effort,
           prompt,
         });
         if (res.threadId && res.threadId !== projectState.threadId) {
           projectState.threadId = res.threadId;
+          delete projectState.agyStepCursors;
           process.stderr.write(
             `${prefix} bound -> ${harness} thread ${res.threadId}\n`,
           );
         }
         turnUsage = extractHarnessUsageFromStdout(harness, res.stdout);
-        if (!turnUsage && harness === "agy" && projectState.threadId) {
+        if (harness === "agy" && projectState.threadId) {
           const agyRes = collectAgyTranscriptUsageDelta(
             projectState.threadId,
             projectState.agyStepCursors ?? {},
           );
           projectState.agyStepCursors = agyRes.nextCursors;
-          turnUsage = agyRes.usage;
+          rootContextTokens = agyRes.rootContextTokens;
+          if (!turnUsage) {
+            turnUsage = agyRes.usage;
+          }
         }
       }
       consecutiveFailures = 0;
@@ -1004,9 +1221,24 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       process.stderr.write(
         `${prefix} turn finished in ${elapsedSec}s (up to #${maxId})${usageNote}\n`,
       );
+      const usageThreadId = projectState.threadId ?? null;
+      if (
+        !customCmd &&
+        harness === "agy" &&
+        projectState.threadId &&
+        !explicitThreadId &&
+        maxContextTokens > 0 &&
+        rootContextTokens >= maxContextTokens
+      ) {
+        process.stderr.write(
+          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (context ${formatCompactTokens(rootContextTokens)} >= ${formatCompactTokens(maxContextTokens)} limit); next wake starts fresh\n`,
+        );
+        delete projectState.threadId;
+        delete projectState.agyStepCursors;
+      }
       projectState.lastEventId = Math.max(projectState.lastEventId, maxId);
-      stateMap[projectId] = projectState;
-      saveWatchState(stateMap);
+      wakeQueue.completeBatch(batch, projectState.lastEventId);
+      stateMap[projectId] = saveWatchProjectState(projectId, projectState);
       await Promise.all([
         apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
           body: { eventId: projectState.lastEventId },
@@ -1016,7 +1248,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
               body: {
                 harness: turnUsage.harness,
                 model: turnUsage.model,
-                threadId: projectState.threadId ?? null,
+                threadId: usageThreadId,
                 inputTokens: turnUsage.inputTokens,
                 cacheReadTokens: turnUsage.cacheReadTokens,
                 cacheWriteTokens: turnUsage.cacheWriteTokens,
@@ -1033,10 +1265,10 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       process.stderr.write(
         `${prefix} dispatch failed: ${err instanceof Error ? err.message : String(err)}\n`,
       );
-      pendingEvents = [...batch, ...pendingEvents];
+      wakeQueue.requeueBatch(batch, projectState.lastEventId);
     } finally {
       flushing = false;
-      if (pendingEvents.length > 0 && !stopped && !signal.aborted) {
+      if (wakeQueue.hasPending() && !stopped && !signal.aborted) {
         const delay =
           consecutiveFailures > 0
             ? Math.min(60_000, Math.max(debounceMs, 5_000) * 2 ** (consecutiveFailures - 1))
@@ -1071,6 +1303,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
 
   while (!stopped && !signal.aborted) {
     try {
+      const streamCursor = wakeQueue.streamCursor(projectState.lastEventId);
       const streamParams = new URLSearchParams({
         watcherId,
         watcherLabel,
@@ -1078,8 +1311,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       if (takeoverOnConnect) {
         streamParams.set("takeover", "true");
       }
-      if (projectState.lastEventId > 0) {
-        streamParams.set("afterId", String(projectState.lastEventId));
+      if (streamCursor > 0) {
+        streamParams.set("afterId", String(streamCursor));
       }
       const res = await fetch(
         `${conn.url}/api/projects/${encodeURIComponent(projectId)}/events/stream?${streamParams.toString()}`,
@@ -1089,8 +1322,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             Authorization: `Bearer ${conn.token}`,
             Accept: "text/event-stream",
             "X-Declare-Agent": watcherLabel,
-            ...(projectState.lastEventId > 0
-              ? { "Last-Event-ID": String(projectState.lastEventId) }
+            ...(streamCursor > 0
+              ? { "Last-Event-ID": String(streamCursor) }
               : {}),
           },
         },
@@ -1131,20 +1364,16 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           }
           if (evName === "connected") {
             const latestId = Number(parsed.latestId ?? 0);
-            if (latestId > projectState.lastEventId) {
+            if (latestId > projectState.lastEventId && wakeQueue.isIdle()) {
               projectState.lastEventId = latestId;
-              stateMap[projectId] = projectState;
-              saveWatchState(stateMap);
+              stateMap[projectId] = saveWatchProjectState(projectId, projectState);
             }
             return;
           }
           if (evName === "wake") {
             const wake = parsed as unknown as WakeEventMsg;
-            if (wake.id > projectState.lastEventId) {
-              if (!pendingEvents.some((p) => p.id === wake.id)) {
-                pendingEvents.push(wake);
-                scheduleFlush();
-              }
+            if (wakeQueue.enqueue(wake, projectState.lastEventId)) {
+              scheduleFlush();
             }
           }
         } catch {
@@ -1217,6 +1446,16 @@ const runWatchLoop = async (
   const resetThread = boolFlag(flags, "new-thread");
   const inlineSkill = boolFlag(flags, "inline-skill");
   const takeoverOnConnect = boolFlag(flags, "takeover", "force");
+  const model = strFlag(flags, "model") || process.env.DECLARE_MODEL;
+  const effort = strFlag(flags, "effort") || process.env.DECLARE_EFFORT;
+  const rawMaxContext =
+    strFlag(flags, "max-context") ?? process.env.DECLARE_MAX_CONTEXT;
+  const parsedMaxContext =
+    rawMaxContext !== undefined ? Number(rawMaxContext) : DEFAULT_MAX_CONTEXT_TOKENS;
+  const maxContextTokens =
+    Number.isFinite(parsedMaxContext) && parsedMaxContext >= 0
+      ? Math.floor(parsedMaxContext)
+      : DEFAULT_MAX_CONTEXT_TOKENS;
   const skillPath = resolveSkillPath();
   const inlineSkillText =
     inlineSkill && existsSync(skillPath) ? readFileSync(skillPath, "utf8") : null;
@@ -1274,6 +1513,9 @@ const runWatchLoop = async (
       customCmd,
       cwd,
       worktree,
+      model,
+      effort,
+      maxContextTokens,
       debounceMs,
       explicitThreadId,
       resetThread,
@@ -1340,6 +1582,9 @@ const runWatchLoop = async (
           customCmd,
           cwd,
           worktree,
+          model,
+          effort,
+          maxContextTokens,
           debounceMs,
           explicitThreadId: undefined,
           resetThread,
@@ -1444,7 +1689,7 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish --summary "..." [--active-issues 1,2]
-  dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--debounce 5] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--debounce 5] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl skill install [--dir <path>]
 `;
 
@@ -1837,7 +2082,12 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
         st.agyStepCursors ?? {},
       );
       st.agyStepCursors = res.nextCursors;
-      if (!res.usage) continue;
+      if (!res.usage) {
+        if (Object.keys(res.nextCursors).length > 0) {
+          saveWatchProjectState(pid, st);
+        }
+        continue;
+      }
       await apiCall(conn, `/api/projects/${encodeURIComponent(pid)}/usage`, {
         body: {
           harness: res.usage.harness,
@@ -1851,6 +2101,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           subagentCount: res.usage.subagentCount,
         },
       });
+      saveWatchProjectState(pid, st);
       synced.push({
         projectId: pid,
         inputTokens: res.usage.inputTokens,
@@ -1859,7 +2110,6 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
         subagentCount: res.usage.subagentCount,
       });
     }
-    saveWatchState(stateMap);
     printJson({ ok: true, synced });
     return;
   }

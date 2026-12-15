@@ -1,10 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildHarnessInvocation,
   collectAgyTranscriptUsageDelta,
   extractHarnessUsageFromStdout,
+  getAgyThreadContextTokens,
+  mergeWatchProjectState,
+  saveWatchProjectState,
+  WatchWakeQueue,
+  type WakeEventMsg,
 } from "../cli/declare";
 import { formatTokenCount, formatUsdCost } from "../src/lib/format";
 import { summarizeUsageRows } from "../worker/lib/usage";
@@ -237,10 +243,13 @@ describe("collectAgyTranscriptUsageDelta", () => {
         subagentCount: 1,
       });
       expect(first.nextCursors).toEqual({ [rootId]: 2, [childId]: 1 });
+      expect(first.rootContextTokens).toBe(6000);
+      expect(getAgyThreadContextTokens(rootId, dir)).toBe(6000);
 
       // Second read with saved cursors yields no duplicate usage
       const second = collectAgyTranscriptUsageDelta(rootId, first.nextCursors, dir);
       expect(second.usage).toBeNull();
+      expect(second.rootContextTokens).toBe(6000);
 
       // New step appended to root is picked up cleanly
       writeLog(rootId, [
@@ -274,8 +283,173 @@ describe("collectAgyTranscriptUsageDelta", () => {
         costUsd: null,
         subagentCount: 0,
       });
+      expect(third.rootContextTokens).toBe(9300);
+      expect(getAgyThreadContextTokens(rootId, dir)).toBe(9300);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+const makeWake = (id: number): WakeEventMsg => ({
+  id,
+  projectId: "prj_1",
+  kind: "issue.human_replied",
+  actor: "uri@example.com",
+  summary: `Reply #${id}`,
+  payload: null,
+  createdAt: id * 1000,
+});
+
+describe("WatchWakeQueue", () => {
+  it("prevents duplicate re-delivery when SSE reconnects mid-turn", () => {
+    const q = new WatchWakeQueue();
+    let lastEventId = 160;
+
+    expect(q.isIdle()).toBe(true);
+    expect(q.enqueue(makeWake(163), lastEventId)).toBe(true);
+    expect(q.enqueue(makeWake(163), lastEventId)).toBe(false);
+    expect(q.streamCursor(lastEventId)).toBe(163);
+
+    // Start flushing #163 (in flight)
+    const batch1 = q.takeBatch(lastEventId);
+    expect(batch1.map((e) => e.id)).toEqual([163]);
+    expect(q.isIdle()).toBe(false);
+    expect(q.hasPending()).toBe(false);
+
+    // SSE reconnects after 25s while #163 is still running:
+    // streamCursor covers in-flight #163, AND even if server replays #163 it is rejected!
+    expect(q.streamCursor(lastEventId)).toBe(163);
+    expect(q.enqueue(makeWake(163), lastEventId)).toBe(false);
+
+    // Meanwhile a brand-new event #164 arrives during #163
+    expect(q.enqueue(makeWake(164), lastEventId)).toBe(true);
+    expect(q.streamCursor(lastEventId)).toBe(164);
+
+    // Turn 1 finishes -> lastEventId advances to 163, only #164 remains pending
+    lastEventId = 163;
+    q.completeBatch(batch1, lastEventId);
+    expect(q.hasPending()).toBe(true);
+    const batch2 = q.takeBatch(lastEventId);
+    expect(batch2.map((e) => e.id)).toEqual([164]);
+
+    lastEventId = 164;
+    q.completeBatch(batch2, lastEventId);
+    expect(q.isIdle()).toBe(true);
+    expect(q.hasPending()).toBe(false);
+  });
+
+  it("requeues failed batches cleanly without duplicating newly arrived events", () => {
+    const q = new WatchWakeQueue();
+    const lastEventId = 10;
+    q.enqueue(makeWake(11), lastEventId);
+    const batch = q.takeBatch(lastEventId);
+    q.enqueue(makeWake(12), lastEventId);
+
+    q.requeueBatch(batch, lastEventId);
+    expect(q.hasPending()).toBe(true);
+    const retryBatch = q.takeBatch(lastEventId);
+    expect(retryBatch.map((e) => e.id)).toEqual([11, 12]);
+  });
+});
+
+describe("mergeWatchProjectState & saveWatchProjectState", () => {
+  it("merges cursors without clobbering sibling projects or regressing step cursors", () => {
+    const dir = mkdtempSync(join(tmpdir(), "declare-watch-state-"));
+    const statePath = join(dir, "watch-state.json");
+    try {
+      saveWatchProjectState(
+        "prj_a",
+        {
+          harness: "agy",
+          threadId: "t_a",
+          lastEventId: 10,
+          agyStepCursors: { t_a: 50, sub_1: 12 },
+        },
+        statePath,
+      );
+      saveWatchProjectState(
+        "prj_b",
+        {
+          harness: "agy",
+          threadId: "t_b",
+          lastEventId: 20,
+          agyStepCursors: { t_b: 30 },
+        },
+        statePath,
+      );
+
+      // Update prj_a without agyStepCursors (e.g. from connected/lastEventId update): preserves disk cursors
+      const merged = saveWatchProjectState(
+        "prj_a",
+        {
+          harness: "agy",
+          threadId: "t_a",
+          lastEventId: 15,
+        },
+        statePath,
+      );
+      expect(merged).toEqual({
+        harness: "agy",
+        threadId: "t_a",
+        lastEventId: 15,
+        agyStepCursors: { t_a: 50, sub_1: 12 },
+      });
+
+      // Rotating thread clears stale agyStepCursors cleanly
+      const rotated = mergeWatchProjectState(merged, {
+        harness: "agy",
+        lastEventId: 16,
+      });
+      expect(rotated).toEqual({
+        harness: "agy",
+        lastEventId: 16,
+      });
+
+      // Sibling project prj_b was untouched on disk
+      const onDisk = JSON.parse(readFileSync(statePath, "utf8")) as Record<string, unknown>;
+      expect(onDisk.prj_b).toEqual({
+        harness: "agy",
+        threadId: "t_b",
+        lastEventId: 20,
+        agyStepCursors: { t_b: 30 },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("buildHarnessInvocation model & effort flags", () => {
+  it("passes --model and --effort cleanly to supported harnesses", () => {
+    const agyInv = buildHarnessInvocation({
+      harness: "agy",
+      cwd: "/tmp",
+      prompt: "hi",
+      threadId: "conv_1",
+      model: "gemini-4-flash",
+      effort: "medium",
+    });
+    expect(agyInv.args).toEqual([
+      "--dangerously-skip-permissions",
+      "--output-format",
+      "json",
+      "--model",
+      "gemini-4-flash",
+      "--effort",
+      "medium",
+      "--conversation",
+      "conv_1",
+      "--print=hi",
+    ]);
+
+    const claudeInv = buildHarnessInvocation({
+      harness: "claude",
+      cwd: "/tmp",
+      prompt: "hi",
+      model: "claude-sonnet-4",
+    });
+    expect(claudeInv.args).toContain("--model");
+    expect(claudeInv.args).toContain("claude-sonnet-4");
   });
 });
