@@ -240,7 +240,7 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
                   {hovered.cachedTokens > 0
                     ? ` · ${formatTokenCount(hovered.cachedTokens)} cached`
                     : ""}{" "}
-                  · {hovered.turns}t
+                  · {hovered.turns} {hovered.turns === 1 ? "turn" : "turns"}
                 </span>
               )}
             </div>
