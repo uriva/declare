@@ -1,5 +1,11 @@
 import type { Context, Hono } from "hono";
-import type { AssigneeType, IssueKind, Project, ProjectMemberRole } from "../../src/types";
+import type {
+  ApiTokenScope,
+  AssigneeType,
+  IssueKind,
+  Project,
+  ProjectMemberRole,
+} from "../../src/types";
 import {
   normalizeAgentMarkdown,
   normalizeEscapedNewlines,
@@ -34,6 +40,7 @@ import {
   renewProjectLock,
   revokeApiToken,
   sanitizeAgentName,
+  sanitizeApiTokenScope,
   sanitizeInjectedEventInput,
   updateProjectWebhook,
   verifyWebhookHmacSha256,
@@ -85,6 +92,7 @@ import { notifyUserAssignedPush } from "./webPush";
 export type WorkerVariables = {
   userEmail: string;
   tokenProjectId?: string | null;
+  tokenScope?: ApiTokenScope | null;
 };
 
 export type AppContext = Context<{ Bindings: Env; Variables: WorkerVariables }>;
@@ -865,16 +873,21 @@ export const registerControlPlaneRoutes = (
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       projectId?: string | null;
+      scope?: ApiTokenScope;
     };
     const projectId = body.projectId ? String(body.projectId).trim() : null;
     if (projectId) {
       const access = await deps.getProjectAccess(c, projectId);
       if (!access) return c.json({ error: "Project not found" }, 404);
     }
+    const scope = sanitizeApiTokenScope(body.scope);
     const created = await createApiToken(c.env.DB, {
       userEmail,
       projectId,
-      name: body.name || "CLI token",
+      name:
+        body.name?.trim() ||
+        (scope === "human" ? "Human API token" : "CLI token"),
+      scope,
     });
     return c.json(created, 201);
   });

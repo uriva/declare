@@ -1264,6 +1264,21 @@ export const getIssueByNumber = async (
   return issue;
 };
 
+export const resolveIssueByRef = async (
+  db: D1Database,
+  projectId: string,
+  ref: string,
+): Promise<Issue | null> => {
+  const clean = ref.trim();
+  if (!clean) return null;
+  if (/^#?\d+$/.test(clean)) {
+    const num = Number(clean.replace(/^#/, ""));
+    if (!Number.isInteger(num) || num <= 0) return null;
+    return getIssueByNumber(db, projectId, num);
+  }
+  return getIssueById(db, projectId, clean);
+};
+
 const resolveNextWakeAt = (
   assigneeType: AssigneeType,
   waitHours?: number | null,
@@ -1592,6 +1607,60 @@ export const addIssueComment = async (
   return { comment, issue, event };
 };
 
+const recordIssueClosure = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issue: Issue;
+    actor: string;
+    commentBody: string;
+    closureReceipt: string;
+    eventSummary: string;
+  },
+): Promise<{ issue: Issue; event: LedgerEvent }> => {
+  const now = Date.now();
+  await db
+    .prepare(
+      `UPDATE issues
+       SET status = 'closed', closure_receipt = ?, next_wake_at = NULL, closed_at = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(input.closureReceipt, now, now, input.issue.id)
+    .run();
+
+  await db
+    .prepare(
+      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      newId("cmt"),
+      input.issue.id,
+      input.projectId,
+      input.actor,
+      input.commentBody,
+      input.closureReceipt,
+      now,
+    )
+    .run();
+
+  const event = await appendEvent(db, {
+    projectId: input.projectId,
+    actor: input.actor,
+    action: "issue.closed",
+    summary: input.eventSummary,
+    targetType: "issue",
+    targetId: input.issue.id,
+    metadata: {
+      issueNumber: input.issue.number,
+      closureReceipt: input.closureReceipt,
+    },
+  });
+
+  const issue = (await getIssueById(db, input.projectId, input.issue.id))!;
+  return { issue, event };
+};
+
 export const closeIssueByClaire = async (
   db: D1Database,
   input: {
@@ -1614,40 +1683,46 @@ export const closeIssueByClaire = async (
     throw new Error(`Issue #${existing.number} is already ${existing.status}`);
   }
 
-  const actor = input.actor?.trim() || "claire";
-  const now = Date.now();
-  await db
-    .prepare(
-      `UPDATE issues
-       SET status = 'closed', closure_receipt = ?, next_wake_at = NULL, closed_at = ?, updated_at = ?
-       WHERE id = ?`,
-    )
-    .bind(receipt, now, now, existing.id)
-    .run();
-
-  await db
-    .prepare(
-      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(newId("cmt"), existing.id, input.projectId, actor, `Closed: ${input.summary.trim()}`, receipt, now)
-    .run();
-
-  const event = await appendEvent(db, {
+  return recordIssueClosure(db, {
     projectId: input.projectId,
-    actor,
-    action: "issue.closed",
-    summary: `Closed #${existing.number} "${existing.title}" (receipt: ${receipt.slice(0, 80)})`,
-    targetType: "issue",
-    targetId: existing.id,
-    metadata: {
-      issueNumber: existing.number,
-      closureReceipt: receipt,
-    },
+    issue: existing,
+    actor: input.actor?.trim() || "claire",
+    commentBody: `Closed: ${input.summary.trim()}`,
+    closureReceipt: receipt,
+    eventSummary: `Closed #${existing.number} "${existing.title}" (receipt: ${receipt.slice(0, 80)})`,
   });
+};
 
-  const issue = (await getIssueById(db, input.projectId, existing.id))!;
-  return { issue, event };
+export const closeIssueByHuman = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    actorEmail: string;
+    summary: string;
+    closureReceipt?: string | null;
+  },
+): Promise<{ issue: Issue; event: LedgerEvent }> => {
+  const existing = await getIssueById(db, input.projectId, input.issueId);
+  if (!existing) throw new Error(`Issue ${input.issueId} not found`);
+  if (existing.status !== "open") {
+    throw new Error(`Issue #${existing.number} is already ${existing.status}`);
+  }
+  const summary = input.summary.trim();
+  if (summary.length < 3) {
+    throw new Error("Closing an issue requires a brief summary (min 3 characters).");
+  }
+  const actor = input.actorEmail.trim().toLowerCase();
+  const receipt = input.closureReceipt?.trim() || `Closed by ${actor}: ${summary}`;
+
+  return recordIssueClosure(db, {
+    projectId: input.projectId,
+    issue: existing,
+    actor,
+    commentBody: `Closed: ${summary}`,
+    closureReceipt: receipt,
+    eventSummary: `Closed #${existing.number} "${existing.title}": ${summary.slice(0, 120)}`,
+  });
 };
 
 export const closeIssueByAgent = closeIssueByClaire;

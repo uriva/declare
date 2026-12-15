@@ -2822,6 +2822,7 @@ export const App = () => {
       {showConnectAgentModal && project && (
         <ConnectAgentModal
           project={project}
+          viewerRole={detail?.viewerRole ?? "admin"}
           locks={detail?.locks ?? []}
           connectedWatchers={detail?.connectedWatchers ?? []}
           webhooks={detail?.webhooks ?? []}

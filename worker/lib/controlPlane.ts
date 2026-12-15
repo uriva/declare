@@ -2,8 +2,11 @@ import { builtinUnaryFields, interpret, parse, tokenize } from "@uri/safescript"
 import type {
   AgentWatcher,
   ApiTokenInfo,
+  ApiTokenScope,
+  AssigneeType,
   ProjectLock,
   ProjectSchedule,
+  ProjectStatus,
   ProjectWebhook,
   WakeEvent,
 } from "../../src/types";
@@ -49,11 +52,75 @@ export const clampLockTtlSeconds = (raw: unknown): number => {
 
 // --- API Tokens ---
 
+export const sanitizeApiTokenScope = (raw: unknown): ApiTokenScope =>
+  String(raw ?? "").trim().toLowerCase() === "human" ? "human" : "agent";
+
+const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
+  { method: "GET", match: /^\/api\/health$/ },
+  { method: "GET", match: /^\/api\/auth\/me$/ },
+  { method: "GET", match: /^\/api\/tokens$/ },
+  { method: "GET", match: /^\/api\/projects$/ },
+  { method: "GET", match: /^\/api\/projects\/[^/]+$/ },
+  { method: "GET", match: /^\/api\/projects\/[^/]+\/(state|doc)$/ },
+  { method: "POST", match: /^\/api\/projects\/[^/]+\/doc$/ },
+  { method: "GET", match: /^\/api\/projects\/[^/]+\/issues\/[^/]+$/ },
+  { method: "POST", match: /^\/api\/projects\/[^/]+\/issues$/ },
+  { method: "POST", match: /^\/api\/projects\/[^/]+\/issues\/read-all$/ },
+  {
+    method: "POST",
+    match: /^\/api\/projects\/[^/]+\/issues\/[^/]+\/(comments|close|override|read|unread)$/,
+  },
+  { method: "POST", match: /^\/api\/projects\/[^/]+\/(wake|claire\/wake)$/ },
+  { method: "POST", match: /^\/api\/projects\/[^/]+\/widgets\/run$/ },
+];
+
+export const isAllowedForHumanToken = (
+  method: string,
+  path: string,
+): boolean => {
+  const m = method.trim().toUpperCase();
+  const cleanPath = path.length > 1 ? path.replace(/\/+$/, "") : path;
+  return HUMAN_TOKEN_ALLOWED_PATTERNS.some(
+    (rule) => rule.method === m && rule.match.test(cleanPath),
+  );
+};
+
+export const mentionsClaire = (text: string): boolean =>
+  /(?:^|[^\w])@claire\b/i.test(text);
+
+export const shouldWakeClaireOnHumanComment = (input: {
+  projectStatus: ProjectStatus;
+  resultingAssigneeType: AssigneeType;
+  body: string;
+  wakeClaire?: boolean;
+}): boolean => {
+  if (input.projectStatus !== "active") return false;
+  if (input.wakeClaire === false) return false;
+  if (input.resultingAssigneeType === "bot") return true;
+  if (input.wakeClaire === true) return true;
+  return mentionsClaire(input.body);
+};
+
+export const shouldWakeClaireOnHumanIssueOpen = (input: {
+  projectStatus: ProjectStatus;
+  assigneeType: AssigneeType;
+  title: string;
+  body: string;
+  wakeClaire?: boolean;
+}): boolean => {
+  if (input.projectStatus !== "active") return false;
+  if (input.wakeClaire === false) return false;
+  if (input.assigneeType === "bot") return true;
+  if (input.wakeClaire === true) return true;
+  return mentionsClaire(input.title) || mentionsClaire(input.body);
+};
+
 const mapApiToken = (r: Row): ApiTokenInfo => ({
   id: String(r.id),
   userEmail: String(r.user_email),
   projectId: r.project_id ? String(r.project_id) : null,
   name: String(r.name),
+  scope: sanitizeApiTokenScope(r.scope),
   tokenPrefix: String(r.token_prefix),
   lastUsedAt: r.last_used_at == null ? null : Number(r.last_used_at),
   createdAt: Number(r.created_at),
@@ -66,9 +133,12 @@ export const createApiToken = async (
     userEmail: string;
     projectId?: string | null;
     name: string;
+    scope?: ApiTokenScope;
   },
 ): Promise<{ token: string; info: ApiTokenInfo }> => {
-  const cleanName = input.name.trim().slice(0, 80) || "CLI token";
+  const scope = sanitizeApiTokenScope(input.scope);
+  const defaultName = scope === "human" ? "Human API token" : "CLI token";
+  const cleanName = input.name.trim().slice(0, 80) || defaultName;
   const email = input.userEmail.trim().toLowerCase();
   const id = newId("tok");
   const rawToken = `dcl_${randomToken(24)}`;
@@ -79,14 +149,15 @@ export const createApiToken = async (
   await db
     .prepare(
       `INSERT INTO api_tokens
-       (id, user_email, project_id, name, token_hash, token_prefix, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_email, project_id, name, scope, token_hash, token_prefix, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
       email,
       input.projectId ?? null,
       cleanName,
+      scope,
       tokenHash,
       tokenPrefix,
       now,
@@ -100,6 +171,7 @@ export const createApiToken = async (
       userEmail: email,
       projectId: input.projectId ?? null,
       name: cleanName,
+      scope,
       tokenPrefix,
       lastUsedAt: null,
       createdAt: now,
@@ -1493,24 +1565,190 @@ Write-Host "  dcl watch"
 `;
 };
 
-export const buildLlmsTxt = (skillMarkdown: string, origin: string): string => {
-  const cleanOrigin = origin.replace(/\/+$/, "");
-  const body = skillMarkdown
+const stripFrontmatter = (skillMarkdown: string, cleanOrigin: string): string =>
+  skillMarkdown
     .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "")
     .replace(/https:\/\/your-declare-url/g, cleanOrigin)
     .trim();
 
+export const buildHumanLlmsTxt = (origin: string): string => {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  return [
+    "# declare — Human Collaborator & Personal Assistant API",
+    "",
+    `> Participate in a Declare project strictly as yourself using a \`human\`-scoped API token on ${cleanOrigin}.`,
+    "",
+    "## When to use this guide",
+    "- You are a human project owner or collaborator interacting via scripts, curl, or your own personal AI assistant on your behalf.",
+    "- Every mutation using a `human`-scoped token is attributed to **your email** (`author: <your-email>`). You cannot call `/agent/*`, manage locks/webhooks/schedules/Vault secrets, or act as Claire.",
+    "",
+    "## 1. Authentication (`human`-scoped token)",
+    "1. Open any project in Declare, click the terminal/API icon, pick **Human API**, and create a token (`dcl_...`).",
+    "2. Pass it as `Authorization: Bearer dcl_...`.",
+    "3. Confirm your identity and token scope anytime:",
+    "```bash",
+    `curl -s -H "Authorization: Bearer dcl_..." ${cleanOrigin}/api/auth/me`,
+    "# -> {\"authenticated\":true,\"email\":\"you@example.com\",\"authType\":\"token\",\"tokenScope\":\"human\"}",
+    "```",
+    "",
+    "## 2. Reading projects, documents, and issues",
+    "Project `:id` accepts either the project ID (`prj_...`) or slug (e.g. `agent-fomo`). Issue `:ref` accepts either an issue number (`54` or `#54`) or issue ID (`iss_...`).",
+    "",
+    "| Endpoint | Purpose |",
+    "|---|---|",
+    "| `GET /api/projects` | List all projects you belong to (with `latestVersion`, open counts, and `viewerRole`) |",
+    "| `GET /api/projects/:id` | Project metadata, `members`, active locks/webhooks/schedules, recent versions & issues |",
+    "| `GET /api/projects/:id/state` | Compact live snapshot (document summary, open/closed issues, members, events); `?includeFullDocument=true` for full raw doc |",
+    "| `GET /api/projects/:id/doc` | Read raw document or single page (`?page=Basics`, `?version=N`, `?offset=`, `?limit=`) |",
+    "| `GET /api/projects/:id/issues/:ref` | Read one issue thread (`?commentOffset=0&commentLimit=50&includeProposedDocEdit=true`) |",
+    "| `POST /api/projects/:id/widgets/run` | Re-run/evaluate a Safescript widget block (`{\"code\":\"...\",\"forceRefresh\":true}`) |",
+    "",
+    "## 3. Participating as a Human (Issues, Comments & Docs)",
+    "",
+    "### Open an issue (`POST /api/projects/:id/issues`)",
+    "Defaults to `assignee: \"human\"` assigned to you (or another project member via `assigneeEmail`). Pass `assignee: \"bot\"` to assign the issue to Claire (`claire`).",
+    "```bash",
+    `curl -s -X POST "${cleanOrigin}/api/projects/PRJ_ID/issues" \\`,
+    `  -H "Authorization: Bearer dcl_..." \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"title":"Track partner payout terms","body":"Follow up with top providers on rev-share.","assignee":"human","tagLabel":"partnerships"}'`,
+    "```",
+    "Optional fields: `parentIssueNumber` / `parentIssueId`, `assigneeEmail`, `tagLabel`, `tagColor`, `kind` (`goal_blocker` | `rule_violation`), `wakeClaire` (`boolean`).",
+    "",
+    "### Comment & reassign (`POST /api/projects/:id/issues/:ref/comments`)",
+    "```bash",
+    `curl -s -X POST "${cleanOrigin}/api/projects/PRJ_ID/issues/54/comments" \\`,
+    `  -H "Authorization: Bearer dcl_..." \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"body":"Reached out to 3 providers; waiting on replies."}'`,
+    "```",
+    "- **Claire respects human-owned issues:** Commenting on an issue assigned to a human keeps it assigned to that human and **does not** wake Claire.",
+    "- To hand work to Claire or ask her to chime in: pass `\"reassignTo\": \"bot\"` (or `\"reassignToClaire\": true`), mention `@claire` in `body`, or pass `\"wakeClaire\": true`.",
+    "- To hand an issue to a teammate: pass `\"reassignTo\": \"human\", \"assigneeEmail\": \"teammate@example.com\"`.",
+    "",
+    "### Close or override an issue",
+    "- Complete and close cleanly: `POST /api/projects/:id/issues/:ref/close` with `{\"summary\":\"...\",\"closureReceipt?\":\"...\"}`.",
+    "- Override/dismiss an issue: `POST /api/projects/:id/issues/:ref/override` with `{\"reason\":\"...\"}`.",
+    "",
+    "### Mark issues read / unread & edit the document",
+    "- `POST /api/projects/:id/issues/:ref/read`, `POST /api/projects/:id/issues/:ref/unread`, `POST /api/projects/:id/issues/read-all`.",
+    "- `POST /api/projects/:id/doc` with `{\"content\":\"...\",\"baseVersion\":36,\"commitMessage\":\"...\",\"reason?\":\"...\",\"wakeClaire?\":true}` (automatic 3-way merge when `baseVersion` is supplied).",
+    "- Explicitly wake Claire on demand (active projects only): `POST /api/projects/:id/wake` with `{\"prompt\":\"...\"}`.",
+    "",
+    "## 4. What `human`-scoped tokens block (`403`)",
+    "`human` tokens intentionally reject agent/admin control-plane endpoints: `/api/projects/:id/agent/*`, `/events*`, `/locks*`, `/webhooks*`, `/schedules*`, `/vault*`, `/usage*`, `/members*`, `/secrets*`, `/settings`, `POST /api/projects`, `DELETE /api/projects/:id`, and token creation/revocation.",
+    "",
+    "## Related Docs",
+    `- Overview: ${cleanOrigin}/llms.txt`,
+    `- Project Coordinator Agent (Claire / \`dcl watch\`): ${cleanOrigin}/llms-agent.txt`,
+    `- External Events, Webhooks, Schedules & Vault Proxy: ${cleanOrigin}/llms-integrations.txt`,
+    "",
+  ].join("\n");
+};
+
+export const buildAgentLlmsTxt = (
+  skillMarkdown: string,
+  origin: string,
+): string => {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const body = stripFrontmatter(skillMarkdown, cleanOrigin);
+  return [
+    "# declare — Project Coordinator Agent (Claire) & CLI Reference",
+    "",
+    `> Coordinator agent specification for \`dcl watch\` and \`agent\`-scoped API tokens on ${cleanOrigin}.`,
+    "",
+    "## Quick Links",
+    `- Overview: ${cleanOrigin}/llms.txt`,
+    `- Human Collaborator API Guide: ${cleanOrigin}/llms-human.txt`,
+    `- External Events, Webhooks & Vault Guide: ${cleanOrigin}/llms-integrations.txt`,
+    `- Raw Skill: ${cleanOrigin}/cli/SKILL.md`,
+    `- CLI Source: ${cleanOrigin}/cli/dcl.ts`,
+    "",
+    "> Coordinator agents require an **Agent / CLI (`agent`-scoped)** token (not a `human`-scoped token).",
+    "",
+    "---",
+    "",
+    body,
+    "",
+  ].join("\n");
+};
+
+export const buildIntegrationsLlmsTxt = (origin: string): string => {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  return [
+    "# declare — External Events, Hosted Webhooks, Schedules & Vault Proxy",
+    "",
+    `> Automation & integration reference for \`agent\`-scoped API tokens on ${cleanOrigin}.`,
+    "",
+    "## 1. Inject External Events (Quiet by Default)",
+    "- Endpoint: `POST /api/projects/:id/events`",
+    "- Record CI deployments, alerts, or external state into a project's Event Log with zero LLM tokens (`wake: false` default), or pass `wake: true` when Claire should inspect immediately:",
+    "```bash",
+    `curl -s -X POST "${cleanOrigin}/api/projects/PRJ_ID/events" \\`,
+    `  -H "Authorization: Bearer dcl_..." \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"summary":"Production deploy v1.42 finished","action":"deploy.finished","actor":"github-actions","targetType":"release","targetId":"v1.42","wake":false}'`,
+    "```",
+    "",
+    "## 2. Hosted Webhooks (`POST /hooks/:token`)",
+    "- Create: `POST /api/projects/:id/webhooks` with `{\"name\":\"github\",\"secretName?\":\"GITHUB_WEBHOOK_SECRET\",\"signatureHeader?\":\"x-hub-signature-256\",\"filterCode?\":\"...\"}`.",
+    "- Update filter in-place (keeps webhook URL unchanged): `PATCH /api/projects/:id/webhooks/:webhookId`.",
+    "- List / Delete: `GET /api/projects/:id/webhooks`, `DELETE /api/projects/:id/webhooks/:webhookId`.",
+    "- Safescript filters can return `{ log: true, notify: false, summary: \"...\" }` to log events cleanly without waking the agent.",
+    "",
+    "## 3. Recurring Schedules",
+    "- List / Create / Delete: `GET /api/projects/:id/schedules`, `POST /api/projects/:id/schedules` (`name`, `prompt`, `intervalMinutes >= 5`), `DELETE /api/projects/:id/schedules/:scheduleId`.",
+    "",
+    "## 4. Host-Scoped Vault HTTP Proxy",
+    "- List secret names & allowed hosts (values are never returned): `GET /api/projects/:id/vault`.",
+    "- Execute server-side HTTPS call with `{{SECRET_NAME}}` or `{{base64:SECRET_NAME:}}` substitution: `POST /api/projects/:id/vault/proxy` with JSON `{\"url\":\"https://api.example.com/...\",\"method\":\"GET\",\"headers\":{},\"body\":null}` or raw streaming mode via `X-Declare-Proxy-Url`.",
+    "",
+    "## 5. Cooperative TTL Locks",
+    "- List / Acquire / Renew / Release: `GET /api/projects/:id/locks`, `POST /api/projects/:id/locks/{acquire,renew,release}`, `DELETE /api/projects/:id/locks/:scope`.",
+    "",
+    "## Related Docs",
+    `- Overview: ${cleanOrigin}/llms.txt`,
+    `- Human Collaborator API Guide: ${cleanOrigin}/llms-human.txt`,
+    `- Coordinator Agent Guide: ${cleanOrigin}/llms-agent.txt`,
+    "",
+  ].join("\n");
+};
+
+export const buildLlmsTxt = (skillMarkdown: string, origin: string): string => {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const body = stripFrontmatter(skillMarkdown, cleanOrigin);
+
   return [
     "# declare",
     "",
-    "> Declarative project control plane — living Goals/Constraints/Strategy documents, plain-English issues, host-scoped Vault HTTP proxy, Event Log injection, hosted webhooks, and recurring schedules.",
+    "> Declarative project control plane — living Goals/Constraints/Strategy documents, plain-English issues, human & agent collaboration, host-scoped Vault HTTP proxy, Event Log injection, hosted webhooks, and recurring schedules.",
+    "",
+    "## Use Cases & Focused Guides",
+    `Choose the guide matching how you are connecting to ${cleanOrigin}:`,
+    `- **Human Collaborator / Personal AI Assistant (\`human\`-scoped token):** ${cleanOrigin}/llms-human.txt — read projects/docs/issues, open/comment/close/override issues strictly under your own email, edit docs with 3-way merge, and optionally mention \`@claire\` or reassign to wake the agent.`,
+    `- **Project Coordinator Agent (\`claire\` / \`dcl watch\` with \`agent\`-scoped token):** ${cleanOrigin}/llms-agent.txt — autonomous coordinator protocol, \`dcl\` CLI workflows, plain-English rules, Safescript widgets, and human-owned issue boundaries.`,
+    `- **External Events, Webhooks, Schedules & Vault Proxy (\`agent\`-scoped token):** ${cleanOrigin}/llms-integrations.txt — CI/external event injection (\`POST /events\`), \`/hooks/:token\` Safescript filters, recurring D1 schedules, cooperative locks, and Vault HTTP proxy.`,
     "",
     "## Quick Links",
     `- Instance: ${cleanOrigin}`,
+    `- Human API Guide: ${cleanOrigin}/llms-human.txt`,
+    `- Agent Coordinator Guide: ${cleanOrigin}/llms-agent.txt`,
+    `- Integrations & Vault Guide: ${cleanOrigin}/llms-integrations.txt`,
     `- Agent Skill (raw): ${cleanOrigin}/cli/SKILL.md`,
     `- CLI source: ${cleanOrigin}/cli/dcl.ts`,
     `- Install (macOS / Linux): \`curl -fsSL ${cleanOrigin}/install.sh | sh\``,
     `- Install (Windows PowerShell): \`irm ${cleanOrigin}/install.ps1 | iex\``,
+    "",
+    "## Human Collaborator Quickstart (`human`-scoped token)",
+    "| Action | Endpoint | Notes |",
+    "|---|---|---|",
+    "| Check identity & scope | `GET /api/auth/me` | Returns `{ email, authType, tokenScope }` |",
+    "| List / inspect projects | `GET /api/projects`, `GET /api/projects/:id/state` | `:id` accepts ID or slug |",
+    "| Read / edit document | `GET /api/projects/:id/doc`, `POST /api/projects/:id/doc` | Pass `baseVersion` for 3-way merge |",
+    "| Read issue | `GET /api/projects/:id/issues/:ref` | `:ref` accepts number (`54`) or ID (`iss_...`) |",
+    "| Open issue as human | `POST /api/projects/:id/issues` | Defaults `assignee: \"human\"` (caller or `assigneeEmail`) |",
+    "| Comment / reassign | `POST /api/projects/:id/issues/:ref/comments` | Human-owned comments never wake Claire unless `@claire` / `reassignTo: \"bot\"` / `wakeClaire: true` |",
+    "| Close / override issue | `POST /api/projects/:id/issues/:ref/close`, `.../override` | Human attribution (`summary` or `reason`) |",
     "",
     "---",
     "",

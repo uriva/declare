@@ -24,6 +24,10 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
      2. Read the target repository's `AGENTS.md` (or `CLAUDE.md`) before editing code or tests — **NEVER copy real customer PII** (emails, usernames, phone numbers, personal names) from bug reports or logs into code, tests, or comments; always invent synthetic fixtures.
      3. Verify cleanly before pushing (formatter, lint, typecheck, build, and tests — re-run after any rebase or sync from `main`), and keep PR titles/bodies clean plain Markdown with zero raw ANSI escape codes.
    - **Coordinator owns human handoffs & `dcl finish`:** Subagents execute and return verified receipts to the coordinator — **subagents must NEVER call `dcl finish`** (only the main project coordinator calls `dcl finish --summary "..." [--active-issues ...]`). Whenever follow-up work changes reality on an open issue (especially one assigned to a human), immediately update or close that issue so humans never see stale blockers.
+   - **Respect human-owned issues (STRICT):**
+     - Open issues assigned to a human (`assigneeType: "human"`, such as the project owner or a collaborator) belong to that human — they may be waiting for a human decision OR represent active work a collaborator is personally owning and executing.
+     - **Never** autonomously execute, take over, reassign to `bot`, or close a human-owned issue unless a human explicitly reassigns it to `bot` (`claire`), mentions `@claire`, or asks you to help.
+     - If a human mentions `@claire` on their issue for a specific assist (for example, pulling data or answering a question), help only with that request and leave the issue assigned to that human unless told otherwise.
    - **Keep coordinator context slim & protect token efficiency (HARD PRIORITY):** Every wake and token comes out of the owner's real quota/budget. Treat token efficiency as a first-class invariant:
      - Do not read large source files, multi-hundred-line git diffs, or bulky logs directly in the coordinator thread — delegate code inspection, diff review, and research to focused subagents (using a lighter model when the task is simple checks or research).
      - Never let a spammy webhook, recurring schedule, or external trigger wake you repeatedly on noise. If you receive a `wake.storm_detected` alert (or notice frequent low-value wakes), **immediately** tighten the webhook filter with `dcl webhook update <id> --filter-file ...`, downgrade informational events to `{ log: true, notify: false }`, or delete/disable the noisy webhook (`dcl webhook delete <id>`) or schedule.
@@ -94,7 +98,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Close resolved asks instead of morphing them:** When a human finishes what an issue asked for and you verify it works, close that issue with the verification receipt — open a fresh issue if a separate new blocker shows up afterward.
 - **Explicit reporting rules ALWAYS win:** If the project document declares a reporting rule (e.g., analyze and report every new paying customer or cancellation in its own issue), obey it literally — never dismiss it as "routine". Also open a crisp human-assigned FYI (`--tag "heads up"` or `"milestone"`) for genuinely big metric jumps/drops, revenue milestones, or critical outages.
 - **Quiet notifications vs. `--urgent` email:** Normal human-assigned issues use quiet app/push notifications. Pass `--urgent` **only** for genuinely urgent blockers (outages, broken checkout/billing, security incidents, runaway spend).
-- **Collaborator routing:** Check `project.members` from `dcl state` and pass `--assignee-email` when routing a human issue to a specific collaborator (omitting it defaults to `ownerEmail`).
+- **Collaborator routing:** Check `project.members` from `dcl state` and pass `--assignee-email` when routing a human issue to a specific collaborator (omitting it defaults to `ownerEmail`). Issues assigned to a collaborator belong to them — do not do their job or take over their issues unless they ask `@claire` or reassign the issue to `bot`.
 
 ### 6. Autonomous Document Upkeep vs. Owner Approval
 - **Commit directly via `dcl doc update` (NO approval issue needed):**
@@ -218,30 +222,43 @@ dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] 
 
 Base URL: `https://your-declare-url`
 
-Authenticate all `/api/*` endpoints with an API token created in **Account → API Tokens**:
+Focused guides by use case:
+- **Overview:** `https://your-declare-url/llms.txt`
+- **Human Collaborator / Personal AI (`human`-scoped token):** `https://your-declare-url/llms-human.txt`
+- **Coordinator Agent (`agent`-scoped token):** `https://your-declare-url/llms-agent.txt`
+- **External Events, Webhooks & Vault (`agent`-scoped token):** `https://your-declare-url/llms-integrations.txt`
+
+Authenticate all `/api/*` endpoints with an API token created in the project terminal/API dialog (**Agent / CLI** scope `agent`, or **Human API** scope `human`):
 ```http
 Authorization: Bearer dcl_...
 ```
-Optional header: `X-Declare-Agent: <name>`. Project `:id` accepts either the project ID (`prj_...`) or project slug.
+Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` accepts either the project ID (`prj_...`) or project slug.
+
+- **`human`-scoped tokens** let collaborators (or their personal AI assistants) participate strictly under their own email on human endpoints: `GET /api/auth/me`, `GET /api/projects`, `GET /api/projects/:id`, `GET /api/projects/:id/state`, `GET|POST /api/projects/:id/doc`, `GET /api/projects/:id/issues/:ref`, `POST /api/projects/:id/issues`, `POST /api/projects/:id/issues/:ref/{comments,close,override,read,unread}`, `POST /api/projects/:id/issues/read-all`, `POST /api/projects/:id/wake`, and `POST /api/projects/:id/widgets/run`. Commenting on a human-assigned issue does **not** wake Claire unless you reassign (`reassignTo: "bot"` / `reassignToClaire: true`), mention `@claire`, or pass `wakeClaire: true`. Human tokens reject (`403`) `/agent/*`, `/locks/*`, `/webhooks/*`, `/schedules/*`, `/vault/*`, `/events*`, `/members*`, `/settings`, and token mutation.
 
 | Endpoint | Purpose |
 |---|---|
+| `GET /api/auth/me` | Inspect authenticated email and token scope (`agent` or `human`) |
 | `GET /api/projects` | List projects you have access to (includes status, issue counts, and usage rollups) |
 | `GET /api/projects/:id/state` | Compact project state (document, open issues, locks, webhooks, schedules, recent events); `?includeFullDocument=true` for full raw doc |
-| `PATCH /api/projects/:id/settings` | Update project settings or pause/resume (`{"status":"paused"}` or `{"status":"active"}`) |
-| `GET /api/projects/:id/doc` | Read document (`?page=...`, `?version=N`, `?offset=`, `?limit=`) |
-| `GET /api/projects/:id/issues/:ref` | Read issue by number or ID (`?includeProposedDocEdit=true`) |
-| `POST /api/projects/:id/agent/:action` | Agent actions: `update_document`, `open_issue`, `comment_issue`, `close_issue`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` |
-| `POST /api/projects/:id/events` | Inject an external event into the Event Log (`{"summary":"...", "action?":"external.event", "actor?":"...", "targetType?":"...", "targetId?":"...", "metadata?":{...}, "wake?":false}`) — quiet by default (0 agent tokens) |
-| `GET /api/projects/:id/events/wake` | Poll wake events (`?afterId=N&limit=50`) |
-| `GET /api/projects/:id/events/stream` | Single-agent SSE wake stream (`?watcherId=...&watcherLabel=...&afterId=N&takeover=true`) |
-| `POST /api/projects/:id/events/ack` | Advance server-side event cursor (`{"eventId":N}`) |
-| `POST /api/projects/:id/events/disconnect` | Release active watcher lease (`{"watcherId":"..."}`) |
-| `GET /api/projects/:id/vault` | List Vault secret names and allowed hosts (values are never returned) |
-| `POST /api/projects/:id/vault/proxy` | Host-scoped HTTPS proxy with `{{SECRET_NAME}}` / `{{base64:...}}` substitution, response scrubbing, and Event Log audit |
-| `GET /api/projects/:id/usage` | Per-project token usage summary (24h, 7d, all time, per-model breakdown) |
-| `POST /api/projects/:id/usage` | Record turn token usage (`harness`, `model`, `inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, `costUsd?`, `durationMs?`, `subagentCount?`) |
-| `GET /api/projects/:id/locks` | List active cooperative TTL locks |
-| `POST /api/projects/:id/locks/{acquire,renew,release}` | Manage cooperative TTL locks (`{"scope":"...", "note?":"...", "ttlSeconds?":900, "force?":false}`) |
-| `GET / POST / PATCH / DELETE /api/projects/:id/webhooks` | Manage hosted webhooks (`PATCH .../webhooks/:webhookId` updates `filterCode`/metadata in-place without changing URL; `POST /hooks/:token` public receiver with optional HMAC + Safescript filter; return `{ log: true, notify: false, summary: "..." }` to log without waking) |
-| `GET / POST / DELETE /api/projects/:id/schedules` | Manage recurring D1 schedules (`name`, `prompt`, `intervalMinutes`) |
+| `PATCH /api/projects/:id/settings` | Update project settings or pause/resume (`{"status":"paused"}` or `{"status":"active"}`) *(admin / agent token)* |
+| `GET / / POST /api/projects/:id/doc` | Read document (`?page=...`, `?version=N`, `?offset=`, `?limit=`) or commit human edit with optional `baseVersion` 3-way merge and `wakeClaire?` |
+| `GET /api/projects/:id/issues/:ref` | Read issue by number (`54`) or ID (`iss_...`) (`?includeProposedDocEdit=true`) |
+| `POST /api/projects/:id/issues` | Open an issue as human (`assignee?: "human"|"bot"`, `assigneeEmail?`, `parentIssueNumber?`, `tagLabel?`, `tagColor?`, `wakeClaire?`) |
+| `POST /api/projects/:id/issues/:ref/comments` | Reply/reassign as human (`body`, `reassignTo?`, `reassignToClaire?`, `assigneeEmail?`, `wakeClaire?`) |
+| `POST /api/projects/:id/issues/:ref/close` | Close an issue as human (`summary`, `closureReceipt?`) |
+| `POST /api/projects/:id/issues/:ref/override` | Override/dismiss an issue as human (`reason`) |
+| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `update_document`, `open_issue`, `comment_issue`, `close_issue`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` |
+| `POST /api/projects/:id/events` | Inject an external event into the Event Log *(agent token only; quiet by default)* |
+| `GET /api/projects/:id/events/wake` | Poll wake events *(agent token only)* (`?afterId=N&limit=50`) |
+| `GET /api/projects/:id/events/stream` | Single-agent SSE wake stream *(agent token only)* (`?watcherId=...&watcherLabel=...&afterId=N&takeover=true`) |
+| `POST /api/projects/:id/events/ack` | Advance server-side event cursor *(agent token only)* (`{"eventId":N}`) |
+| `POST /api/projects/:id/events/disconnect` | Release active watcher lease *(agent token only)* (`{"watcherId":"..."}`) |
+| `GET /api/projects/:id/vault` | List Vault secret names and allowed hosts *(agent token only)* |
+| `POST /api/projects/:id/vault/proxy` | Host-scoped HTTPS proxy with `{{SECRET_NAME}}` / `{{base64:...}}` substitution *(agent token only)* |
+| `GET /api/projects/:id/usage` | Per-project token usage summary *(agent token only)* |
+| `POST /api/projects/:id/usage` | Record turn token usage *(agent token only)* |
+| `GET /api/projects/:id/locks` | List active cooperative TTL locks *(agent token only)* |
+| `POST /api/projects/:id/locks/{acquire,renew,release}` | Manage cooperative TTL locks *(agent token only)* |
+| `GET / POST / PATCH / DELETE /api/projects/:id/webhooks` | Manage hosted webhooks *(agent token only; `POST /hooks/:token` public receiver)* |
+| `GET / POST / DELETE /api/projects/:id/schedules` | Manage recurring D1 schedules *(agent token only)* |

@@ -4,14 +4,17 @@ import { api } from "../api";
 import type {
   AgentWatcher,
   ApiTokenInfo,
+  ApiTokenScope,
   Project,
   ProjectLock,
+  ProjectMemberRole,
   ProjectSchedule,
   ProjectWebhook,
 } from "../types";
 
 interface ConnectAgentModalProps {
   project: Project;
+  viewerRole?: ProjectMemberRole;
   locks: ProjectLock[];
   connectedWatchers: AgentWatcher[];
   webhooks: ProjectWebhook[];
@@ -22,6 +25,7 @@ interface ConnectAgentModalProps {
 
 export const ConnectAgentModal = ({
   project,
+  viewerRole = "admin",
   locks,
   connectedWatchers,
   webhooks,
@@ -32,8 +36,14 @@ export const ConnectAgentModal = ({
   const [tokens, setTokens] = useState<ApiTokenInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [tokenName, setTokenName] = useState("");
+  const [tokenScope, setTokenScope] = useState<ApiTokenScope>(
+    viewerRole === "member" ? "human" : "agent",
+  );
   const [creating, setCreating] = useState(false);
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [newTokenScope, setNewTokenScope] = useState<ApiTokenScope>(
+    viewerRole === "member" ? "human" : "agent",
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [installOs, setInstallOs] = useState<"unix" | "windows">(() => {
@@ -90,9 +100,13 @@ export const ConnectAgentModal = ({
     setError(null);
     try {
       const res = await api.createToken({
-        name: tokenName.trim() || "My machine CLI",
+        name:
+          tokenName.trim() ||
+          (tokenScope === "human" ? "Human API token" : "My machine CLI"),
+        scope: tokenScope,
       });
       setNewToken(res.token);
+      setNewTokenScope(res.info.scope);
       setTokenName("");
       await loadTokens();
     } catch (err) {
@@ -138,12 +152,15 @@ export const ConnectAgentModal = ({
     }
   };
 
+  const activeScope = newToken ? newTokenScope : tokenScope;
   const installCmd =
     installOs === "windows"
       ? `irm ${origin}/install.ps1 | iex`
       : `curl -fsSL ${origin}/install.sh | sh`;
   const loginCmd = `dcl login --url ${origin} --token ${newToken ?? "<YOUR_TOKEN>"}`;
   const watchCmd = `dcl watch`;
+  const humanDocsUrl = `${origin}/llms-human.txt`;
+  const humanCurlCmd = `curl -s -H "Authorization: Bearer ${newToken ?? "<YOUR_TOKEN>"}" ${origin}/api/projects/${project.id}/state`;
 
   return (
     <div
@@ -163,10 +180,10 @@ export const ConnectAgentModal = ({
             <Terminal className="w-4 h-4 text-neutral-500" />
             <div>
               <h2 className="text-base font-medium tracking-tight">
-                Connect agent
+                Connect agent &amp; API
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Use your own Antigravity, Claude Code, Codex, or Gemini subscription via the declare CLI.
+                Create an Agent/CLI token for Claire or a Human API token to participate strictly as yourself.
               </p>
             </div>
           </div>
@@ -219,15 +236,45 @@ export const ConnectAgentModal = ({
 
           {/* Create API token */}
           <form onSubmit={handleCreate} className="space-y-2.5">
-            <label className="text-xs font-mono uppercase tracking-wider text-neutral-400">
-              CLI Token
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-mono uppercase tracking-wider text-neutral-400">
+                API Token
+              </label>
+              <div className="inline-flex items-center rounded-full border border-neutral-200 dark:border-neutral-800 p-0.5 text-[11px] font-mono">
+                <button
+                  type="button"
+                  onClick={() => setTokenScope("agent")}
+                  className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+                    tokenScope === "agent"
+                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                      : "text-neutral-500 hover:text-black dark:hover:text-white"
+                  }`}
+                >
+                  Agent / CLI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTokenScope("human")}
+                  className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+                    tokenScope === "human"
+                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                      : "text-neutral-500 hover:text-black dark:hover:text-white"
+                  }`}
+                >
+                  Human API
+                </button>
+              </div>
+            </div>
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={tokenName}
                 onChange={(e) => setTokenName(e.target.value)}
-                placeholder="e.g. ZenBook Antigravity"
+                placeholder={
+                  tokenScope === "human"
+                    ? "e.g. Nitzan personal assistant"
+                    : "e.g. ZenBook Antigravity"
+                }
                 className="flex-1 px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
               />
               <button
@@ -239,6 +286,11 @@ export const ConnectAgentModal = ({
                 {creating ? "Creating…" : "Create token"}
               </button>
             </div>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              {tokenScope === "human"
+                ? "Human API tokens act strictly under your email and cannot call agent, Vault, webhook, or admin endpoints."
+                : "Agent / CLI tokens run dcl watch, webhooks, schedules, locks, and Vault proxy."}
+            </p>
           </form>
 
           {newToken && (
@@ -267,6 +319,62 @@ export const ConnectAgentModal = ({
           )}
 
           {/* Quickstart commands */}
+          {activeScope === "human" ? (
+            <div className="space-y-2.5">
+              <div className="text-xs font-mono uppercase tracking-wider text-neutral-400">
+                Human API quickstart
+              </div>
+              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#0d0d0d] p-3 space-y-2 font-mono text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <code className="truncate text-neutral-800 dark:text-neutral-200">
+                    {humanDocsUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void copyText("human-docs", humanDocsUrl)}
+                    className="p-1 text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer shrink-0"
+                    title="Copy human API guide URL"
+                  >
+                    {copiedKey === "human-docs" ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <code className="truncate text-neutral-800 dark:text-neutral-200">
+                    {humanCurlCmd}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void copyText("human-curl", humanCurlCmd)}
+                    className="p-1 text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer shrink-0"
+                    title="Copy sample curl request"
+                  >
+                    {copiedKey === "human-curl" ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                Point your script or personal AI at{" "}
+                <a
+                  href={`${origin}/llms-human.txt`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline font-mono"
+                >
+                  /llms-human.txt
+                </a>{" "}
+                with this Bearer token. Mutations are attributed to you cleanly without waking Claire on your own issues unless you mention{" "}
+                <code className="font-mono">@claire</code> or reassign.
+              </p>
+            </div>
+          ) : (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-mono uppercase tracking-wider text-neutral-400">
@@ -363,6 +471,7 @@ export const ConnectAgentModal = ({
               <code className="font-mono">dcl watch</code> connects to all your active projects automatically (pass <code className="font-mono">--project {project.id}</code> to watch only this one) and auto-detects whichever agent CLI you have installed (<code className="font-mono">agy</code>, <code className="font-mono">claude</code>, <code className="font-mono">codex</code>, <code className="font-mono">gemini</code>, <code className="font-mono">opencode</code>, or <code className="font-mono">t3</code>). Only one active agent may watch a project at a time (use <code className="font-mono">--takeover</code> to switch machines).
             </p>
           </div>
+          )}
 
           {/* Hosted webhooks */}
           {webhooks.length > 0 && (
@@ -491,6 +600,9 @@ export const ConnectAgentModal = ({
                       </span>
                       <span className="font-mono text-neutral-400">
                         {t.tokenPrefix}…
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
+                        {t.scope === "human" ? "human" : "agent"}
                       </span>
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
                         {t.projectId ? "this project" : "all projects"}

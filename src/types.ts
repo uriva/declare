@@ -288,11 +288,14 @@ export interface ScheduledWakeup {
   recurrence?: string | null;
 }
 
+export type ApiTokenScope = "agent" | "human";
+
 export interface ApiTokenInfo {
   id: string;
   userEmail: string;
   projectId: string | null;
   name: string;
+  scope: ApiTokenScope;
   tokenPrefix: string;
   lastUsedAt: number | null;
   createdAt: number;

@@ -1,6 +1,7 @@
 import type {
   AgentRun,
   ApiTokenInfo,
+  ApiTokenScope,
   AssignedIssueSummary,
   BillingStatus,
   DocVersion,
@@ -77,7 +78,11 @@ export const api = {
         ? `/api/tokens?projectId=${encodeURIComponent(projectId)}`
         : "/api/tokens",
     ),
-  createToken: (input: { name: string; projectId?: string | null }) =>
+  createToken: (input: {
+    name: string;
+    projectId?: string | null;
+    scope?: ApiTokenScope;
+  }) =>
     request<{ token: string; info: ApiTokenInfo }>("/api/tokens", {
       method: "POST",
       body: JSON.stringify(input),

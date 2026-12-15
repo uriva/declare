@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { getVaultKey, type Env } from "./types";
 import type {
+  AssigneeType,
+  IssueKind,
   ProjectDetail,
   ProjectMemberRole,
   ScheduledWakeup,
@@ -46,15 +48,21 @@ import {
   type WorkerVariables,
 } from "./lib/agentApi";
 import {
+  buildAgentLlmsTxt,
   buildCliInstallPowerShellScript,
   buildCliInstallScript,
+  buildHumanLlmsTxt,
+  buildIntegrationsLlmsTxt,
   buildLlmsTxt,
   getLatestWakeEventId,
+  isAllowedForHumanToken,
   listActiveProjectLocks,
   listConnectedAgentWatchers,
   listProjectSchedules,
   listProjectWebhooks,
   resolveApiToken,
+  shouldWakeClaireOnHumanComment,
+  shouldWakeClaireOnHumanIssueOpen,
 } from "./lib/controlPlane";
 import {
   sendCollaboratorInviteEmail,
@@ -65,7 +73,7 @@ import {
   getProjectUsageSummary,
   getUsageByProjectIds,
 } from "./lib/usage";
-import { getOrCreateVapidKeys } from "./lib/webPush";
+import { getOrCreateVapidKeys, notifyUserAssignedPush } from "./lib/webPush";
 import {
   buildDirectWakePayload,
   deleteProject,
@@ -78,6 +86,7 @@ import { runProjectDocumentWidget } from "./lib/widgets";
 import {
   addIssueComment,
   appendEvent,
+  closeIssueByHuman,
   commitDocVersion,
   consumeMagicLinkQuota,
   countActiveOwnedProjects,
@@ -111,11 +120,13 @@ import {
   markAllIssuesRead,
   markIssueRead,
   markIssueUnread,
+  openIssue,
   overrideIssueByHuman,
   recordUserLogin,
   recordUserPresence,
   removeProjectMember,
   renameProject,
+  resolveIssueByRef,
   updateProjectMemberRole,
   updateVaultSecretHosts,
   upsertPushSubscription,
@@ -238,6 +249,22 @@ app.get("/auth/magic", async (c) => {
 });
 
 app.get("/api/auth/me", async (c) => {
+  const authHeader = c.req.header("authorization") ?? "";
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const rawToken = bearerMatch?.[1]?.trim();
+  if (rawToken) {
+    const resolved = await resolveApiToken(c.env.DB, rawToken);
+    if (!resolved) {
+      return c.json({ error: "Invalid or revoked API token" }, 401);
+    }
+    return c.json({
+      authenticated: true,
+      email: normalizeEmail(resolved.userEmail),
+      authType: "token",
+      tokenScope: resolved.scope,
+      tokenProjectId: resolved.projectId,
+    });
+  }
   const email = await getSessionEmail(c.env.DB, getCookie(c, SESSION_COOKIE));
   return c.json({ authenticated: Boolean(email), email });
 });
@@ -333,6 +360,21 @@ app.use("/api/*", async (c, next) => {
     }
     c.set("userEmail", normalizeEmail(resolved.userEmail));
     c.set("tokenProjectId", resolved.projectId);
+    c.set("tokenScope", resolved.scope);
+    if (
+      resolved.scope === "human" &&
+      !isAllowedForHumanToken(c.req.method, path)
+    ) {
+      c.header("Cache-Control", "no-store");
+      return c.json(
+        {
+          error:
+            "This API token is human-scoped and cannot call agent or admin endpoints. Use human endpoints (/api/projects, /state, /doc, /issues, /issues/:ref/comments, /issues/:ref/close, /issues/:ref/override, /wake) — see /llms-human.txt.",
+          code: "human_token_scope_restricted",
+        },
+        403,
+      );
+    }
     await next();
     c.header("Cache-Control", "no-store");
     return;
@@ -345,6 +387,7 @@ app.use("/api/*", async (c, next) => {
   }
   c.set("userEmail", normalizeEmail(email));
   c.set("tokenProjectId", null);
+  c.set("tokenScope", null);
   await next();
   c.header("Cache-Control", "no-store");
 });
@@ -1572,25 +1615,174 @@ app.delete("/api/projects/:id", async (c) => {
   return c.json({ ok: true, deletedId: project.id });
 });
 
+app.post("/api/projects/:id/issues", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot open issues on a killed project" }, 400);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    title?: string;
+    body?: string;
+    assignee?: "human" | "bot" | "claire";
+    assigneeType?: "human" | "bot";
+    assigneeEmail?: string;
+    parentIssueId?: string;
+    parentIssueNumber?: number | string;
+    tagLabel?: string | null;
+    tagColor?: string | null;
+    kind?: "goal_blocker" | "rule_violation";
+    wakeClaire?: boolean;
+  };
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  if (!title) {
+    return c.json({ error: "Issue title is required" }, 400);
+  }
+
+  const rawAssignee = String(body.assignee ?? body.assigneeType ?? "human")
+    .trim()
+    .toLowerCase();
+  const assigneeType: AssigneeType =
+    rawAssignee === "bot" || rawAssignee === "claire" ? "bot" : "human";
+  const assigneeLabel =
+    assigneeType === "bot"
+      ? "claire"
+      : body.assigneeEmail?.trim() || actorEmail;
+
+  const parentRef =
+    body.parentIssueId?.trim() ||
+    (body.parentIssueNumber != null && String(body.parentIssueNumber).trim() !== ""
+      ? String(body.parentIssueNumber).trim()
+      : "");
+  let resolvedParentId: string | null = null;
+  if (parentRef) {
+    const parent = await resolveIssueByRef(c.env.DB, project.id, parentRef);
+    if (!parent) {
+      return c.json({ error: `Parent issue ${parentRef} not found` }, 404);
+    }
+    resolvedParentId = parent.id;
+  }
+
+  const kind: IssueKind =
+    body.kind === "rule_violation" ? "rule_violation" : "goal_blocker";
+  const issueBody = typeof body.body === "string" ? body.body.trim() : "";
+
+  const res = await openIssue(c.env.DB, {
+    project,
+    actor: actorEmail,
+    title,
+    body: issueBody,
+    kind,
+    tagLabel: body.tagLabel ?? null,
+    tagColor: body.tagColor ?? null,
+    assigneeType,
+    assigneeLabel,
+    parentIssueId: resolvedParentId,
+    bypassWip: true,
+  });
+
+  await Promise.all([
+    markIssueRead(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: res.issue.id,
+      readAt: res.issue.createdAt,
+    }),
+    recordUserPresence(c.env.DB, actorEmail),
+  ]);
+
+  if (
+    res.issue.assigneeType === "human" &&
+    res.issue.assigneeLabel.toLowerCase() !== actorEmail.toLowerCase()
+  ) {
+    runInBackground(
+      c,
+      notifyUserAssignedPush(c.env, {
+        project,
+        issue: res.issue,
+        reason: "opened",
+        toEmail: res.issue.assigneeLabel,
+      }),
+    );
+  }
+
+  const wokeClaire = shouldWakeClaireOnHumanIssueOpen({
+    projectStatus: project.status,
+    assigneeType: res.issue.assigneeType,
+    title: res.issue.title,
+    body: res.issue.body,
+    wakeClaire: body.wakeClaire,
+  });
+
+  if (wokeClaire) {
+    const ownershipNote =
+      res.issue.assigneeType === "human"
+        ? `\n\nNote: This issue belongs to human ${res.issue.assigneeLabel}. Help only with what was asked and do NOT take over or close their issue unless explicitly told.`
+        : "";
+    await wakeProjectAgents(c.env, project, {
+      kind: "issue.human_opened",
+      reason: `Opened #${res.issue.number}: ${res.issue.title.slice(0, 100)}`,
+      actorEmail,
+      causeEventId: res.event.id,
+      eventMetadata: {
+        issueId: res.issue.id,
+        issueNumber: res.issue.number,
+        issueTitle: res.issue.title,
+        assigneeType: res.issue.assigneeType,
+        assigneeLabel: res.issue.assigneeLabel,
+      },
+      taskDescription: `${actorEmail} opened issue #${res.issue.number} ("${res.issue.title}")${res.issue.assigneeType === "bot" ? " assigned to you" : ` (${res.issue.assigneeLabel})`}:\n\n"${res.issue.body}"${ownershipNote}`,
+    });
+  }
+
+  return c.json({ ...res, wokeClaire }, 201);
+});
+
 app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
   const body = (await c.req.json()) as {
     body?: string;
     reassignToClaire?: boolean;
+    reassignTo?: AssigneeType;
+    assigneeEmail?: string;
+    wakeClaire?: boolean;
   };
   if (!body.body?.trim()) {
     return c.json({ error: "Comment body is required" }, 400);
   }
 
+  const reassignTo: AssigneeType | undefined =
+    body.reassignTo === "bot" || body.reassignTo === "human"
+      ? body.reassignTo
+      : body.reassignToClaire
+        ? "bot"
+        : undefined;
+  const reassignLabel =
+    reassignTo === "bot"
+      ? "claire"
+      : body.assigneeEmail?.trim()
+        ? body.assigneeEmail.trim()
+        : undefined;
+
   const res = await addIssueComment(c.env.DB, {
     projectId: project.id,
-    issueId: c.req.param("issueId"),
+    issueId: existing.id,
     author: actorEmail,
     body: body.body,
-    reassignTo: body.reassignToClaire ? "bot" : undefined,
-    reassignLabel: body.reassignToClaire ? "claire" : undefined,
+    reassignTo,
+    reassignLabel,
   });
 
   await Promise.all([
@@ -1603,7 +1795,36 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
     recordUserPresence(c.env.DB, actorEmail),
   ]);
 
-  if (project.status === "active") {
+  if (
+    res.issue.assigneeType === "human" &&
+    res.issue.assigneeLabel.toLowerCase() !== actorEmail.toLowerCase() &&
+    (reassignTo === "human" ||
+      existing.assigneeLabel.toLowerCase() !== res.issue.assigneeLabel.toLowerCase())
+  ) {
+    runInBackground(
+      c,
+      notifyUserAssignedPush(c.env, {
+        project,
+        issue: res.issue,
+        comment: res.comment,
+        reason: "reassigned",
+        toEmail: res.issue.assigneeLabel,
+      }),
+    );
+  }
+
+  const wokeClaire = shouldWakeClaireOnHumanComment({
+    projectStatus: project.status,
+    resultingAssigneeType: res.issue.assigneeType,
+    body: body.body,
+    wakeClaire: body.wakeClaire,
+  });
+
+  if (wokeClaire) {
+    const ownershipNote =
+      res.issue.assigneeType === "human"
+        ? `\n\nNote: Issue #${res.issue.number} remains assigned to human ${res.issue.assigneeLabel}. Help only with what was asked and do NOT take over or close their issue unless explicitly told.`
+        : "";
     await wakeProjectAgents(c.env, project, {
       kind: "issue.human_replied",
       reason: `Reply on #${res.issue.number}: ${body.body.trim().slice(0, 100)}`,
@@ -1614,23 +1835,82 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
         issueNumber: res.issue.number,
         issueTitle: res.issue.title,
         commentId: res.comment.id,
+        assigneeType: res.issue.assigneeType,
+        assigneeLabel: res.issue.assigneeLabel,
       },
-      taskDescription: `${actorEmail} replied on issue #${res.issue.number} ("${res.issue.title}"):\n\n"${body.body.trim()}"`,
+      taskDescription: `${actorEmail} replied on issue #${res.issue.number} ("${res.issue.title}"):\n\n"${body.body.trim()}"${ownershipNote}`,
     });
   }
 
-  return c.json(res, 201);
+  return c.json({ ...res, wokeClaire }, 201);
+});
+
+app.post("/api/projects/:id/issues/:issueId/close", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    summary?: string;
+    reason?: string;
+    closureReceipt?: string;
+  };
+  const summary = (body.summary ?? body.reason ?? "").trim();
+  try {
+    const res = await closeIssueByHuman(c.env.DB, {
+      projectId: project.id,
+      issueId: existing.id,
+      actorEmail,
+      summary,
+      closureReceipt: body.closureReceipt ?? null,
+    });
+    await Promise.all([
+      finishAgentRun(c.env.DB, {
+        projectId: project.id,
+        role: "worker",
+        issueId: res.issue.id,
+        status: "done",
+        summary: `Closed by ${actorEmail}`,
+      }),
+      markIssueRead(c.env.DB, {
+        userEmail: actorEmail,
+        projectId: project.id,
+        issueId: res.issue.id,
+      }),
+    ]);
+    return c.json(res);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
 });
 
 app.post("/api/projects/:id/issues/:issueId/override", async (c) => {
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
   const body = (await c.req.json()) as { reason?: string };
   try {
     const res = await overrideIssueByHuman(c.env.DB, {
       projectId: project.id,
-      issueId: c.req.param("issueId"),
+      issueId: existing.id,
       actorEmail,
       reason: body.reason ?? "",
     });
@@ -1669,11 +1949,19 @@ app.post("/api/projects/:id/issues/:issueId/read", async (c) => {
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
   try {
     const lastReadAt = await markIssueRead(c.env.DB, {
       userEmail: actorEmail,
       projectId: project.id,
-      issueId: c.req.param("issueId"),
+      issueId: existing.id,
     });
     return c.json({ ok: true, lastReadAt });
   } catch (err) {
@@ -1688,11 +1976,19 @@ app.post("/api/projects/:id/issues/:issueId/unread", async (c) => {
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
   try {
     await markIssueUnread(c.env.DB, {
       userEmail: actorEmail,
       projectId: project.id,
-      issueId: c.req.param("issueId"),
+      issueId: existing.id,
     });
     return c.json({ ok: true });
   } catch (err) {
@@ -1913,22 +2209,45 @@ app.get("/install.ps1", (c) => {
   });
 });
 
-// LLM-friendly documentation generated directly from the single-source SKILL.md
-app.get("/llms.txt", async (c) => {
-  const skillUrl = new URL("/cli/SKILL.md", c.req.url);
-  const assetRes = await c.env.ASSETS.fetch(new Request(skillUrl.toString()));
-  if (!assetRes.ok) {
-    return c.text("Documentation unavailable", 503);
-  }
-  const skillMarkdown = await assetRes.text();
-  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
-  return new Response(buildLlmsTxt(skillMarkdown, origin), {
+const respondLlmsMarkdown = (markdown: string) =>
+  new Response(markdown, {
     status: 200,
     headers: {
       "Content-Type": "text/markdown; charset=utf-8",
       "Cache-Control": "public, max-age=300",
     },
   });
+
+const fetchSkillMarkdown = async (c: AppContext): Promise<string | null> => {
+  const skillUrl = new URL("/cli/SKILL.md", c.req.url);
+  const assetRes = await c.env.ASSETS.fetch(new Request(skillUrl.toString()));
+  if (!assetRes.ok) return null;
+  return assetRes.text();
+};
+
+// LLM-friendly documentation generated directly from the single-source SKILL.md
+app.get("/llms.txt", async (c) => {
+  const skillMarkdown = await fetchSkillMarkdown(c);
+  if (!skillMarkdown) return c.text("Documentation unavailable", 503);
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return respondLlmsMarkdown(buildLlmsTxt(skillMarkdown, origin));
+});
+
+app.get("/llms-human.txt", (c) => {
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return respondLlmsMarkdown(buildHumanLlmsTxt(origin));
+});
+
+app.get("/llms-agent.txt", async (c) => {
+  const skillMarkdown = await fetchSkillMarkdown(c);
+  if (!skillMarkdown) return c.text("Documentation unavailable", 503);
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return respondLlmsMarkdown(buildAgentLlmsTxt(skillMarkdown, origin));
+});
+
+app.get("/llms-integrations.txt", (c) => {
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return respondLlmsMarkdown(buildIntegrationsLlmsTxt(origin));
 });
 
 // Fallback to static SPA assets
