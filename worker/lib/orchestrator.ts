@@ -130,6 +130,11 @@ export const deleteProject = async (
     env.DB.prepare("DELETE FROM events WHERE project_id = ?").bind(project.id),
     env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
   ]);
+  await env.DB
+    .prepare("DELETE FROM project_usage WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
 };
 
 export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => {

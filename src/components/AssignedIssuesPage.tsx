@@ -1,8 +1,12 @@
 import { useMemo, useState } from "react";
-import { ArrowUpRight, Check, Link2, MessageSquare } from "lucide-react";
-import type { AssignedIssueSummary } from "../types";
+import { ArrowUpRight, Check, Link2, MessageSquare, Pause, Play } from "lucide-react";
+import type { AssignedIssueSummary, ProjectSummary } from "../types";
 import { sortAssignedIssues } from "../lib/assignedIssues";
-import { formatFullTimestamp, formatTimestamp } from "../lib/format";
+import {
+  formatFullTimestamp,
+  formatTimestamp,
+  formatTokenCount,
+} from "../lib/format";
 import {
   getTagBadgePresentation,
   resolveIssueTag,
@@ -12,11 +16,16 @@ import { buildIssuePath, buildIssueUrl } from "../lib/urls";
 
 interface AssignedIssuesPageProps {
   issues: AssignedIssueSummary[];
+  projects?: ProjectSummary[];
   projectsCount: number;
   activeProjectsCount: number;
   shortcutLabel: string;
   onOpenIssue: (issue: AssignedIssueSummary) => void;
   onOpenProject: (projectId: string) => void;
+  onToggleProjectStatus?: (
+    projectId: string,
+    nextStatus: "active" | "paused",
+  ) => Promise<void>;
   onPrefetchIssue?: (issue: AssignedIssueSummary) => void;
   onCopyLink: (issue: AssignedIssueSummary) => void;
   onMarkAllRead: (issues: AssignedIssueSummary[]) => void;
@@ -53,11 +62,13 @@ const IssueTagBadge = ({ tag }: { tag: ResolvedIssueTag }) => {
 
 export const AssignedIssuesPage = ({
   issues,
+  projects = [],
   projectsCount,
   activeProjectsCount,
   shortcutLabel,
   onOpenIssue,
   onOpenProject,
+  onToggleProjectStatus,
   onPrefetchIssue,
   onCopyLink,
   onMarkAllRead,
@@ -65,12 +76,77 @@ export const AssignedIssuesPage = ({
   onOpenBroadcast,
 }: AssignedIssuesPageProps) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [view, setView] = useState<"issues" | "projects">("issues");
+  const [usageWindow, setUsageWindow] = useState<"24h" | "7d" | "all">("7d");
+  const [togglingProjectId, setTogglingProjectId] = useState<string | null>(
+    null,
+  );
 
   const sorted = useMemo(() => sortAssignedIssues(issues), [issues]);
   const unreadIssues = useMemo(
     () => sorted.filter((issue) => issue.isUnread),
     [sorted],
   );
+
+  const getWindowTokens = (p: ProjectSummary) => {
+    if (usageWindow === "24h") {
+      return {
+        total: p.usage24hTokens ?? 0,
+        uncached: p.usage24hUncachedTokens ?? 0,
+      };
+    }
+    if (usageWindow === "7d") {
+      return {
+        total: p.usage7dTokens ?? 0,
+        uncached: p.usage7dUncachedTokens ?? 0,
+      };
+    }
+    return {
+      total: p.usageTotalTokens ?? 0,
+      uncached: p.usageTotalUncachedTokens ?? 0,
+    };
+  };
+
+  const sortedProjects = useMemo(() => {
+    return [...projects].sort((a, b) => {
+      const aTok = getWindowTokens(a).total;
+      const bTok = getWindowTokens(b).total;
+      if (bTok !== aTok) return bTok - aTok;
+      if (a.status !== b.status) {
+        const rank = (s: ProjectSummary["status"]) =>
+          s === "active" ? 0 : s === "paused" ? 1 : 2;
+        return rank(a.status) - rank(b.status);
+      }
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [projects, usageWindow]);
+
+  const totalWindowTokens = useMemo(
+    () =>
+      sortedProjects.reduce((sum, p) => sum + getWindowTokens(p).total, 0),
+    [sortedProjects, usageWindow],
+  );
+  const maxProjectTokens = useMemo(
+    () =>
+      sortedProjects.reduce(
+        (max, p) => Math.max(max, getWindowTokens(p).total),
+        0,
+      ),
+    [sortedProjects, usageWindow],
+  );
+
+  const handleToggleStatus = async (
+    proj: ProjectSummary,
+    nextStatus: "active" | "paused",
+  ) => {
+    if (!onToggleProjectStatus || togglingProjectId) return;
+    setTogglingProjectId(proj.id);
+    try {
+      await onToggleProjectStatus(proj.id, nextStatus);
+    } finally {
+      setTogglingProjectId(null);
+    }
+  };
 
   const handleCopyLink = async (issue: AssignedIssueSummary) => {
     const url = buildIssueUrl(
@@ -94,24 +170,48 @@ export const AssignedIssuesPage = ({
     <div className="flex-1 flex flex-col min-h-0">
       {/* Sub-header */}
       <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            {unreadIssues.length > 0 && (
-              <span
-                aria-hidden="true"
-                className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
-              />
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setView("issues")}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                view === "issues"
+                  ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+              }`}
+            >
+              {unreadIssues.length > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                />
+              )}
+              <span>Assigned to you</span>
+              <span className="font-mono text-xs opacity-70 tabular-nums">
+                {sorted.length}
+              </span>
+            </button>
+            {projects.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setView("projects")}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  view === "projects"
+                    ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                    : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                }`}
+              >
+                <span>Projects &amp; usage</span>
+                <span className="font-mono text-xs opacity-70 tabular-nums">
+                  {projects.length}
+                </span>
+              </button>
             )}
-            <h1 className="text-sm font-medium text-neutral-950 dark:text-white truncate">
-              Assigned to you
-            </h1>
-            <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 tabular-nums shrink-0">
-              {sorted.length}
-            </span>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            {unreadIssues.length > 0 && (
+            {view === "issues" && unreadIssues.length > 0 && (
               <button
                 type="button"
                 onClick={() => onMarkAllRead(unreadIssues)}
@@ -119,6 +219,24 @@ export const AssignedIssuesPage = ({
               >
                 Mark all read
               </button>
+            )}
+            {view === "projects" && (
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
+                {(["24h", "7d", "all"] as const).map((win) => (
+                  <button
+                    key={win}
+                    type="button"
+                    onClick={() => setUsageWindow(win)}
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-mono transition-colors cursor-pointer ${
+                      usageWindow === win
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                    }`}
+                  >
+                    {win}
+                  </button>
+                ))}
+              </div>
             )}
             {activeProjectsCount > 0 && (
               <button
@@ -138,10 +256,126 @@ export const AssignedIssuesPage = ({
         </div>
       </div>
 
-      {/* Assigned issues list */}
+      {/* Content */}
       <main className="flex-1 overflow-y-auto">
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-6 space-y-3">
-          {sorted.length === 0 ? (
+          {view === "projects" ? (
+            <>
+              <div className="flex items-center justify-between gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-500 pb-1">
+                <span>
+                  {activeProjectsCount} active ·{" "}
+                  {projects.filter((p) => p.status === "paused").length} paused
+                </span>
+                <span>
+                  {totalWindowTokens > 0
+                    ? `${formatTokenCount(totalWindowTokens)} tokens (${usageWindow})`
+                    : `No usage recorded (${usageWindow})`}
+                </span>
+              </div>
+              {sortedProjects.map((proj) => {
+                const win = getWindowTokens(proj);
+                const cached = Math.max(0, win.total - win.uncached);
+                const pct =
+                  maxProjectTokens > 0 && win.total > 0
+                    ? Math.max(4, Math.round((win.total / maxProjectTokens) * 100))
+                    : 0;
+                const isPaused = proj.status === "paused";
+                const isKilled = proj.status === "killed";
+                const isAdmin = proj.viewerRole === "admin";
+                const isBusy = togglingProjectId === proj.id;
+                return (
+                  <div
+                    key={proj.id}
+                    className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] px-4 sm:px-5 py-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => onOpenProject(proj.id)}
+                        className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
+                      >
+                        <span
+                          className={`text-sm font-medium truncate group-hover:underline underline-offset-2 ${
+                            isPaused || isKilled
+                              ? "text-neutral-500 dark:text-neutral-400"
+                              : "text-neutral-950 dark:text-white"
+                          }`}
+                        >
+                          {proj.name}
+                        </span>
+                        {isPaused && (
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                            paused
+                          </span>
+                        )}
+                        {isKilled && (
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-neutral-200 dark:bg-neutral-800 text-neutral-500 shrink-0">
+                            killed
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="text-xs font-mono tabular-nums text-neutral-700 dark:text-neutral-300">
+                          {win.total > 0 ? formatTokenCount(win.total) : "0"}
+                        </span>
+                        {isAdmin && !isKilled && onToggleProjectStatus && (
+                          <button
+                            type="button"
+                            disabled={Boolean(togglingProjectId)}
+                            onClick={() =>
+                              void handleToggleStatus(
+                                proj,
+                                isPaused ? "active" : "paused",
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                              isPaused
+                                ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90"
+                                : "border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-600 dark:hover:text-white"
+                            }`}
+                          >
+                            {isPaused ? (
+                              <>
+                                <Play className="w-3 h-3" />
+                                {isBusy ? "Resuming…" : "Resume"}
+                              </>
+                            ) : (
+                              <>
+                                <Pause className="w-3 h-3" />
+                                {isBusy ? "Pausing…" : "Pause"}
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {win.total > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="h-1.5 w-full rounded-full bg-neutral-100 dark:bg-neutral-800/90 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              isPaused
+                                ? "bg-neutral-400 dark:bg-neutral-600"
+                                : "bg-neutral-900 dark:bg-neutral-200"
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
+                          {formatTokenCount(win.uncached)} in/out
+                          {cached > 0
+                            ? ` · ${formatTokenCount(cached)} cached`
+                            : ""}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ) : sorted.length === 0 ? (
             <div className="text-center py-16 px-4 space-y-3 text-sm text-neutral-400 dark:text-neutral-500">
               <p>
                 {projectsCount === 0

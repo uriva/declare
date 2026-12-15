@@ -70,6 +70,10 @@ import {
   updateClaireRunStep,
 } from "./store";
 import {
+  getProjectUsageSummary,
+  recordProjectUsage,
+} from "./usage";
+import {
   executeVaultProxyRequest,
   type VaultProxyRequestInput,
 } from "./vaultProxy";
@@ -963,6 +967,14 @@ export const registerControlPlaneRoutes = (
   app.get("/api/projects/:id/events/stream", async (c) => {
     const access = await deps.getProjectAccess(c, c.req.param("id"));
     if (!access) return c.json({ error: "Project not found" }, 404);
+    if (access.project.status !== "active") {
+      return c.json(
+        {
+          error: `Project is ${access.project.status}; agent watchers only connect to active projects.`,
+        },
+        409,
+      );
+    }
 
     const projectId = access.project.id;
     const db = c.env.DB;
@@ -1480,9 +1492,11 @@ export const registerControlPlaneRoutes = (
   app.post("/api/projects/:id/vault/proxy", async (c) => {
     const access = await deps.getProjectAccess(c, c.req.param("id"));
     if (!access) return c.json({ error: "Project not found" }, 404);
-    if (access.project.status === "killed") {
+    if (access.project.status !== "active") {
       return c.json(
-        { error: "Cannot proxy Vault requests on a killed project" },
+        {
+          error: `Cannot proxy Vault requests while project is ${access.project.status}`,
+        },
         400,
       );
     }
@@ -1639,5 +1653,57 @@ export const registerControlPlaneRoutes = (
       body: new TextDecoder("utf-8", { fatal: false }).decode(result.body),
       secretsUsed: result.secretsUsed,
     });
+  });
+
+  // --- Per-Project Token Usage Telemetry ---
+  app.get("/api/projects/:id/usage", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const usage = await getProjectUsageSummary(c.env.DB, access.project.id);
+    return c.json({ usage });
+  });
+
+  app.post("/api/projects/:id/usage", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => null)) as {
+      harness?: string;
+      model?: string | null;
+      threadId?: string | null;
+      inputTokens?: number;
+      cacheReadTokens?: number;
+      cacheWriteTokens?: number;
+      outputTokens?: number;
+      costUsd?: number | null;
+      durationMs?: number | null;
+      subagentCount?: number;
+      createdAt?: number;
+    } | null;
+    if (!body || typeof body !== "object") {
+      return c.json({ error: "JSON usage payload is required" }, 400);
+    }
+    const totalCheck =
+      Number(body.inputTokens ?? 0) +
+      Number(body.cacheReadTokens ?? 0) +
+      Number(body.cacheWriteTokens ?? 0) +
+      Number(body.outputTokens ?? 0);
+    if (!Number.isFinite(totalCheck) || totalCheck <= 0) {
+      return c.json({ ok: true, skipped: true });
+    }
+    const res = await recordProjectUsage(c.env.DB, {
+      projectId: access.project.id,
+      harness: String(body.harness ?? "unknown"),
+      model: body.model ?? null,
+      threadId: body.threadId ?? null,
+      inputTokens: Number(body.inputTokens ?? 0),
+      cacheReadTokens: Number(body.cacheReadTokens ?? 0),
+      cacheWriteTokens: Number(body.cacheWriteTokens ?? 0),
+      outputTokens: Number(body.outputTokens ?? 0),
+      costUsd: body.costUsd ?? null,
+      durationMs: body.durationMs ?? null,
+      subagentCount: Number(body.subagentCount ?? 0),
+      createdAt: body.createdAt,
+    });
+    return c.json({ ok: true, id: res.id, totalTokens: res.totalTokens }, 201);
   });
 };

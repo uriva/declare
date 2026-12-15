@@ -15,6 +15,7 @@ interface WatchProjectState {
   harness?: SupportedHarness;
   threadId?: string;
   lastEventId: number;
+  agyStepCursors?: Record<string, number>;
 }
 
 type WatchStateMap = Record<string, WatchProjectState>;
@@ -505,13 +506,318 @@ const detectHarnessJsonError = (stdout: string): string | null => {
   return !sawSuccess && lastError ? lastError : null;
 };
 
+export interface ExtractedTurnUsage {
+  harness: SupportedHarness;
+  model: string | null;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+  subagentCount: number;
+}
+
+const numOrZero = (val: unknown): number => {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+};
+
+const floatOrNull = (val: unknown): number | null => {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+const parseJsonObjects = (stdout: string): Array<Record<string, unknown>> => {
+  const trimmed = stdout.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return [parsed as Record<string, unknown>];
+    }
+  } catch {
+    // Fall through to JSONL
+  }
+  const out: Array<Record<string, unknown>> = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const s = line.trim();
+    if (!s.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        out.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // ignore non-JSON line
+    }
+  }
+  return out;
+};
+
+export const extractHarnessUsageFromStdout = (
+  harness: SupportedHarness,
+  stdout: string,
+): ExtractedTurnUsage | null => {
+  const objs = parseJsonObjects(stdout);
+  if (objs.length === 0) return null;
+
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let costUsd: number | null = null;
+  let model: string | null = null;
+
+  const addCost = (c: number | null) => {
+    if (c === null) return;
+    costUsd = (costUsd ?? 0) + c;
+  };
+
+  if (harness === "claude") {
+    for (const obj of objs) {
+      const u = obj.usage as Record<string, unknown> | undefined;
+      if (u && typeof u === "object") {
+        inputTokens += numOrZero(u.input_tokens);
+        cacheReadTokens += numOrZero(u.cache_read_input_tokens);
+        cacheWriteTokens += numOrZero(u.cache_creation_input_tokens);
+        outputTokens += numOrZero(u.output_tokens);
+      }
+      addCost(floatOrNull(obj.total_cost_usd ?? obj.cost_usd));
+      if (typeof obj.model === "string" && obj.model.trim()) {
+        model = obj.model.trim();
+      } else if (obj.modelUsage && typeof obj.modelUsage === "object") {
+        const keys = Object.keys(obj.modelUsage as Record<string, unknown>);
+        if (keys.length > 0) model = keys[0];
+      }
+    }
+  } else if (harness === "codex") {
+    for (const obj of objs) {
+      if (typeof obj.model === "string" && obj.model.trim()) {
+        model = obj.model.trim();
+      }
+      if (obj.type === "turn.completed" || obj.usage) {
+        const u = obj.usage as Record<string, unknown> | undefined;
+        if (u && typeof u === "object") {
+          const rawIn = numOrZero(u.input_tokens);
+          const cached = numOrZero(u.cached_input_tokens);
+          inputTokens += Math.max(0, rawIn - cached);
+          cacheReadTokens += cached;
+          outputTokens += numOrZero(u.output_tokens);
+        }
+      }
+    }
+  } else if (harness === "gemini") {
+    for (const obj of objs) {
+      const stats = obj.stats as Record<string, unknown> | undefined;
+      const models = stats?.models as Record<string, Record<string, unknown>> | undefined;
+      if (models && typeof models === "object") {
+        for (const [mName, mData] of Object.entries(models)) {
+          const tok = mData?.tokens as Record<string, unknown> | undefined;
+          if (!tok || typeof tok !== "object") continue;
+          model = mName;
+          const prompt = numOrZero(tok.prompt ?? tok.input);
+          const cached = numOrZero(tok.cached);
+          inputTokens += Math.max(0, prompt - cached);
+          cacheReadTokens += cached;
+          outputTokens +=
+            numOrZero(tok.candidates ?? tok.output) + numOrZero(tok.thoughts);
+        }
+      }
+    }
+  } else if (harness === "opencode") {
+    for (const obj of objs) {
+      const part = (obj.part ?? obj) as Record<string, unknown>;
+      if (typeof part.modelID === "string" && part.modelID.trim()) {
+        model = part.modelID.trim();
+      } else if (typeof part.model === "string" && part.model.trim()) {
+        model = part.model.trim();
+      }
+      const tok = part.tokens as Record<string, unknown> | undefined;
+      if (tok && typeof tok === "object") {
+        const cache = tok.cache as Record<string, unknown> | undefined;
+        inputTokens += numOrZero(tok.input);
+        outputTokens += numOrZero(tok.output) + numOrZero(tok.reasoning);
+        cacheReadTokens += numOrZero(cache?.read);
+        cacheWriteTokens += numOrZero(cache?.write);
+      }
+      addCost(floatOrNull(part.cost));
+    }
+  } else if (harness === "agy") {
+    for (const obj of objs) {
+      if (typeof obj.model === "string" && obj.model.trim()) {
+        model = obj.model.trim();
+      }
+      const u = (obj.usage ?? obj) as Record<string, unknown>;
+      if (
+        u &&
+        typeof u === "object" &&
+        ("input_tokens" in u || "output_tokens" in u || "cache_read_tokens" in u)
+      ) {
+        inputTokens += numOrZero(u.input_tokens);
+        cacheReadTokens += numOrZero(u.cache_read_tokens ?? u.cached_tokens);
+        cacheWriteTokens += numOrZero(u.cache_write_tokens);
+        outputTokens += numOrZero(u.output_tokens);
+      }
+      addCost(floatOrNull(obj.cost_usd ?? obj.total_cost_usd));
+    }
+  }
+
+  const total = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  if (total <= 0) return null;
+
+  return {
+    harness,
+    model,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    costUsd,
+    subagentCount: 0,
+  };
+};
+
+const SUBAGENT_CONVERSATION_RE =
+  /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
+
+export const collectAgyTranscriptUsageDelta = (
+  rootThreadId: string,
+  prevCursors: Record<string, number> = {},
+  brainDir = join(homedir(), ".gemini", "antigravity-cli", "brain"),
+): {
+  usage: ExtractedTurnUsage | null;
+  nextCursors: Record<string, number>;
+} => {
+  const nextCursors: Record<string, number> = { ...prevCursors };
+  const visited = new Set<string>();
+  const queue: Array<{ id: string; depth: number }> = [
+    { id: rootThreadId, depth: 0 },
+  ];
+
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let model: string | null = null;
+  let activeSubagents = 0;
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (!current.id || visited.has(current.id)) continue;
+    visited.add(current.id);
+
+    const logPath = join(
+      brainDir,
+      current.id,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    if (!existsSync(logPath)) continue;
+
+    let raw = "";
+    try {
+      raw = readFileSync(logPath, "utf8");
+    } catch {
+      continue;
+    }
+
+    const prevStep = nextCursors[current.id] ?? -1;
+    let maxStep = prevStep;
+    let convAddedTokens = 0;
+
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("{")) continue;
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      if (current.depth < 4) {
+        const searchText =
+          typeof parsed.content === "string" ? parsed.content : trimmed;
+        if (searchText.includes("conversationId")) {
+          SUBAGENT_CONVERSATION_RE.lastIndex = 0;
+          let match: RegExpExecArray | null;
+          while ((match = SUBAGENT_CONVERSATION_RE.exec(searchText)) !== null) {
+            const childId = match[1];
+            if (childId && !visited.has(childId)) {
+              queue.push({ id: childId, depth: current.depth + 1 });
+            }
+          }
+        }
+      }
+
+      const stepIdx =
+        typeof parsed.step_index === "number" ? parsed.step_index : -1;
+      if (stepIdx <= prevStep) continue;
+      if (stepIdx > maxStep) maxStep = stepIdx;
+
+      const stepIn = numOrZero(parsed.input_tokens);
+      const stepCacheRead = numOrZero(
+        parsed.cache_read_tokens ?? parsed.cached_tokens,
+      );
+      const stepCacheWrite = numOrZero(parsed.cache_write_tokens);
+      const stepOut = numOrZero(parsed.output_tokens);
+      const stepSum = stepIn + stepCacheRead + stepCacheWrite + stepOut;
+      if (stepSum > 0) {
+        inputTokens += stepIn;
+        cacheReadTokens += stepCacheRead;
+        cacheWriteTokens += stepCacheWrite;
+        outputTokens += stepOut;
+        convAddedTokens += stepSum;
+        if (typeof parsed.model === "string" && parsed.model.trim()) {
+          model = parsed.model.trim();
+        }
+      }
+    }
+
+    if (maxStep > prevStep) {
+      nextCursors[current.id] = maxStep;
+    }
+    if (current.depth > 0 && convAddedTokens > 0) {
+      activeSubagents += 1;
+    }
+  }
+
+  const total = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  if (total <= 0) {
+    return { usage: null, nextCursors };
+  }
+
+  return {
+    usage: {
+      harness: "agy",
+      model,
+      inputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      outputTokens,
+      costUsd: null,
+      subagentCount: activeSubagents,
+    },
+    nextCursors,
+  };
+};
+
+const formatCompactTokens = (n: number): string => {
+  if (n < 1_000) return String(n);
+  if (n < 1_000_000) return `${(n / 1_000).toFixed(1)}K`;
+  return `${(n / 1_000_000).toFixed(2)}M`;
+};
+
 const dispatchToHarness = async (opts: {
   harness: SupportedHarness;
   cwd: string;
   threadId?: string;
   worktree?: string;
   prompt: string;
-}): Promise<string | undefined> => {
+}): Promise<{ threadId?: string; stdout: string }> => {
   const inv = buildHarnessInvocation(opts);
   const { stdout } = await runHarnessProcess({
     bin: inv.bin,
@@ -524,7 +830,7 @@ const dispatchToHarness = async (opts: {
     throw new Error(`${opts.harness} error: ${jsonErr}`);
   }
   const id = extractThreadId(stdout) ?? opts.threadId;
-  return id || undefined;
+  return { threadId: id || undefined, stdout };
 };
 
 const dispatchToCustomCmd = async (opts: {
@@ -652,6 +958,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       process.stderr.write(
         `${prefix} waking ${customCmd ? "custom cmd" : harness} with ${batch.length} event(s) (up to #${maxId})...\n`,
       );
+      let turnUsage: ExtractedTurnUsage | null = null;
       if (customCmd) {
         await dispatchToCustomCmd({
           cmd: customCmd,
@@ -661,31 +968,66 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           prompt,
         });
       } else if (harness) {
-        const nextThreadId = await dispatchToHarness({
+        const res = await dispatchToHarness({
           harness,
           cwd,
           threadId: projectState.threadId,
           worktree,
           prompt,
         });
-        if (nextThreadId && nextThreadId !== projectState.threadId) {
-          projectState.threadId = nextThreadId;
+        if (res.threadId && res.threadId !== projectState.threadId) {
+          projectState.threadId = res.threadId;
           process.stderr.write(
-            `${prefix} bound -> ${harness} thread ${nextThreadId}\n`,
+            `${prefix} bound -> ${harness} thread ${res.threadId}\n`,
           );
+        }
+        turnUsage = extractHarnessUsageFromStdout(harness, res.stdout);
+        if (!turnUsage && harness === "agy" && projectState.threadId) {
+          const agyRes = collectAgyTranscriptUsageDelta(
+            projectState.threadId,
+            projectState.agyStepCursors ?? {},
+          );
+          projectState.agyStepCursors = agyRes.nextCursors;
+          turnUsage = agyRes.usage;
         }
       }
       consecutiveFailures = 0;
-      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+      const durationMs = Date.now() - startedAt;
+      const elapsedSec = (durationMs / 1000).toFixed(1);
+      const usageNote = turnUsage
+        ? ` · ${formatCompactTokens(turnUsage.inputTokens + turnUsage.outputTokens)} in/out${
+            turnUsage.cacheReadTokens > 0
+              ? `, ${formatCompactTokens(turnUsage.cacheReadTokens)} cached`
+              : ""
+          }`
+        : "";
       process.stderr.write(
-        `${prefix} turn finished in ${elapsedSec}s (up to #${maxId})\n`,
+        `${prefix} turn finished in ${elapsedSec}s (up to #${maxId})${usageNote}\n`,
       );
       projectState.lastEventId = Math.max(projectState.lastEventId, maxId);
       stateMap[projectId] = projectState;
       saveWatchState(stateMap);
-      await apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
-        body: { eventId: projectState.lastEventId },
-      }).catch(() => {});
+      await Promise.all([
+        apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
+          body: { eventId: projectState.lastEventId },
+        }).catch(() => {}),
+        turnUsage
+          ? apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/usage`, {
+              body: {
+                harness: turnUsage.harness,
+                model: turnUsage.model,
+                threadId: projectState.threadId ?? null,
+                inputTokens: turnUsage.inputTokens,
+                cacheReadTokens: turnUsage.cacheReadTokens,
+                cacheWriteTokens: turnUsage.cacheWriteTokens,
+                outputTokens: turnUsage.outputTokens,
+                costUsd: turnUsage.costUsd,
+                durationMs,
+                subagentCount: turnUsage.subagentCount,
+              },
+            }).catch(() => {})
+          : Promise.resolve(),
+      ]);
     } catch (err) {
       consecutiveFailures += 1;
       process.stderr.write(
@@ -1085,6 +1427,10 @@ Usage:
   dcl issue close <number-or-id> --summary "..." --closure-receipt "..."
   dcl vault list
   dcl vault proxy <https-url> [-X METHOD] [-H "Header: {{SECRET}}"] [-d '<body|json>' | --data-file <path> | -F key=val | -F file=@path] [-i] [-f] [-o <path>] [--json]
+  dcl usage [--project <id>]
+  dcl usage sync [--project <id>]
+  dcl pause [--project <id>]
+  dcl resume [--project <id>]
   dcl lock list
   dcl lock acquire <scope> [--note "..."] [--ttl <sec>] [--force]
   dcl lock renew <scope> [--note "..."] [--ttl <sec>]
@@ -1471,8 +1817,80 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     return;
   }
 
+  if (cmd === "usage" && sub === "sync") {
+    const stateMap = loadWatchState();
+    const targetProject = (
+      strFlag(flags, "project", "project-id") || ""
+    ).trim();
+    const synced: Array<{
+      projectId: string;
+      inputTokens: number;
+      cacheReadTokens: number;
+      outputTokens: number;
+      subagentCount: number;
+    }> = [];
+    for (const [pid, st] of Object.entries(stateMap)) {
+      if (targetProject && pid !== targetProject) continue;
+      if (st.harness !== "agy" || !st.threadId) continue;
+      const res = collectAgyTranscriptUsageDelta(
+        st.threadId,
+        st.agyStepCursors ?? {},
+      );
+      st.agyStepCursors = res.nextCursors;
+      if (!res.usage) continue;
+      await apiCall(conn, `/api/projects/${encodeURIComponent(pid)}/usage`, {
+        body: {
+          harness: res.usage.harness,
+          model: res.usage.model,
+          threadId: st.threadId,
+          inputTokens: res.usage.inputTokens,
+          cacheReadTokens: res.usage.cacheReadTokens,
+          cacheWriteTokens: res.usage.cacheWriteTokens,
+          outputTokens: res.usage.outputTokens,
+          costUsd: res.usage.costUsd,
+          subagentCount: res.usage.subagentCount,
+        },
+      });
+      synced.push({
+        projectId: pid,
+        inputTokens: res.usage.inputTokens,
+        cacheReadTokens: res.usage.cacheReadTokens,
+        outputTokens: res.usage.outputTokens,
+        subagentCount: res.usage.subagentCount,
+      });
+    }
+    saveWatchState(stateMap);
+    printJson({ ok: true, synced });
+    return;
+  }
+
   const projectId = requireProjectId(conn.projectId);
   const p = encodeURIComponent(projectId);
+
+  if (cmd === "usage") {
+    printJson(await apiCall(conn, `/api/projects/${p}/usage`));
+    return;
+  }
+
+  if (cmd === "pause") {
+    printJson(
+      await apiCall(conn, `/api/projects/${p}/settings`, {
+        method: "PATCH",
+        body: { status: "paused" },
+      }),
+    );
+    return;
+  }
+
+  if (cmd === "resume") {
+    printJson(
+      await apiCall(conn, `/api/projects/${p}/settings`, {
+        method: "PATCH",
+        body: { status: "active" },
+      }),
+    );
+    return;
+  }
 
   if (cmd === "vault") {
     if (sub === "list") {

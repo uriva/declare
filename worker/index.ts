@@ -60,6 +60,10 @@ import {
   sendMagicLinkEmail,
   sendNewSignupAlertEmail,
 } from "./lib/email";
+import {
+  getProjectUsageSummary,
+  getUsageByProjectIds,
+} from "./lib/usage";
 import { getOrCreateVapidKeys } from "./lib/webPush";
 import {
   buildDirectWakePayload,
@@ -700,9 +704,26 @@ app.get("/api/projects", async (c) => {
     listProjects(c.env.DB, viewerEmail),
     listAssignedIssues(c.env.DB, viewerEmail),
   ]);
-  const projects = tokenProjectId
+  const rawProjects = tokenProjectId
     ? allProjects.filter((p) => p.id === tokenProjectId)
     : allProjects;
+  const usageByProject = await getUsageByProjectIds(
+    c.env.DB,
+    rawProjects.map((p) => p.id),
+  );
+  const projects = rawProjects.map((p) => {
+    const u = usageByProject.get(p.id);
+    if (!u) return p;
+    return {
+      ...p,
+      usage24hTokens: u.usage24hTokens,
+      usage7dTokens: u.usage7dTokens,
+      usageTotalTokens: u.usageTotalTokens,
+      usage24hUncachedTokens: u.usage24hUncachedTokens,
+      usage7dUncachedTokens: u.usage7dUncachedTokens,
+      usageTotalUncachedTokens: u.usageTotalUncachedTokens,
+    };
+  });
   const assignedIssues = tokenProjectId
     ? allAssignedIssues.filter((i) => i.projectId === tokenProjectId)
     : allAssignedIssues;
@@ -799,6 +820,7 @@ app.get("/api/projects/:id", async (c) => {
     schedules,
     connectedWatchers,
     latestWakeEventId,
+    usage,
   ] = await Promise.all([
     getDocVersions(c.env.DB, project.id),
     getIssuesWithComments(c.env.DB, project.id, actorEmail),
@@ -812,6 +834,7 @@ app.get("/api/projects/:id", async (c) => {
     listProjectSchedules(c.env.DB, project.id),
     listConnectedAgentWatchers(c.env.DB, project.id),
     getLatestWakeEventId(c.env.DB, project.id),
+    getProjectUsageSummary(c.env.DB, project.id),
   ]);
 
   const scheduledWakeups: ScheduledWakeup[] =
@@ -848,6 +871,7 @@ app.get("/api/projects/:id", async (c) => {
     movieHighlights,
     scheduledWakeups,
     latestWakeEventId,
+    usage,
   };
   return c.json(detail);
 });
@@ -1150,14 +1174,61 @@ app.patch("/api/projects/:id", async (c) => {
 });
 
 app.patch("/api/projects/:id/settings", async (c) => {
-  const project = await getOwnedProject(c, c.req.param("id"));
-  if (!project) return c.json({ error: "Project not found" }, 404);
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.role !== "admin") {
+    return c.json({ error: "Only project admins can change project settings" }, 403);
+  }
+  const { project } = access;
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot modify a killed project" }, 400);
+  }
   const body = (await c.req.json()) as {
     repoSlug?: string | null;
     maxOpenIssues?: number;
     maxHumanIssues?: number;
     status?: "active" | "paused";
   };
+
+  if (
+    body.status !== undefined &&
+    body.status !== "active" &&
+    body.status !== "paused"
+  ) {
+    return c.json({ error: 'Invalid status; expected "active" or "paused".' }, 400);
+  }
+
+  const nextStatus = body.status ?? project.status;
+  const actorEmail = c.get("userEmail");
+
+  if (project.status === "paused" && nextStatus === "active") {
+    const stripeConfigured = Boolean(c.env.STRIPE_SECRET_KEY?.trim());
+    const adminEmail = c.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
+    if (
+      stripeConfigured &&
+      !isUnlimitedUserEmail(project.ownerEmail, adminEmail, c.env.UNLIMITED_EMAILS)
+    ) {
+      const [billing, activeCount] = await Promise.all([
+        getUserBilling(c.env.DB, project.ownerEmail),
+        countActiveOwnedProjects(c.env.DB, project.ownerEmail),
+      ]);
+      const effectivePlan = resolveEffectivePlanId(billing);
+      const planSpec = getPlanSpec(effectivePlan);
+      if (
+        planSpec.maxActiveProjects !== null &&
+        activeCount >= planSpec.maxActiveProjects
+      ) {
+        return c.json(
+          {
+            error:
+              "Free plan includes 1 active project. Pause another project or upgrade to Pro ($5/mo) to resume this one.",
+            code: "project_limit_reached",
+          },
+          402,
+        );
+      }
+    }
+  }
 
   const now = Date.now();
   await c.env.DB
@@ -1170,18 +1241,38 @@ app.patch("/api/projects/:id/settings", async (c) => {
       body.repoSlug !== undefined ? body.repoSlug?.trim() || null : project.repoSlug,
       body.maxOpenIssues ?? project.maxOpenIssues,
       body.maxHumanIssues ?? project.maxHumanIssues,
-      body.status ?? project.status,
+      nextStatus,
       now,
       project.id,
     )
     .run();
 
-  const actorEmail = c.get("userEmail");
+  if (project.status === "active" && nextStatus === "paused") {
+    await c.env.DB
+      .prepare("DELETE FROM agent_watchers WHERE project_id = ?")
+      .bind(project.id)
+      .run()
+      .catch(() => {});
+  }
+
+  const action =
+    project.status === "active" && nextStatus === "paused"
+      ? "project.paused"
+      : project.status === "paused" && nextStatus === "active"
+        ? "project.resumed"
+        : "project.updated";
+  const summary =
+    action === "project.paused"
+      ? "Paused project"
+      : action === "project.resumed"
+        ? "Resumed project"
+        : "Updated project settings";
+
   await appendEvent(c.env.DB, {
     projectId: project.id,
     actor: actorEmail,
-    action: "project.updated",
-    summary: "Updated project settings",
+    action,
+    summary,
     targetType: "project",
     targetId: project.id,
   });

@@ -119,6 +119,35 @@ export interface ProjectSummary extends Project {
   humanIssuesCount: number;
   unreadIssuesCount: number;
   viewerRole: ProjectMemberRole;
+  usage24hTokens?: number;
+  usage7dTokens?: number;
+  usageTotalTokens?: number;
+  usage24hUncachedTokens?: number;
+  usage7dUncachedTokens?: number;
+  usageTotalUncachedTokens?: number;
+}
+
+export interface TokenUsageTotals {
+  turns: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+}
+
+export interface ModelUsageBreakdown extends TokenUsageTotals {
+  model: string;
+  harness: string;
+}
+
+export interface ProjectUsageSummary {
+  last24h: TokenUsageTotals;
+  last7d: TokenUsageTotals;
+  allTime: TokenUsageTotals;
+  byModel: ModelUsageBreakdown[];
+  lastTurnAt: number | null;
 }
 
 export interface AssignedIssueSummary {
@@ -347,4 +376,5 @@ export interface ProjectDetail {
   movieHighlights: ProjectMovieHighlights[];
   scheduledWakeups?: ScheduledWakeup[];
   latestWakeEventId?: number;
+  usage?: ProjectUsageSummary;
 }

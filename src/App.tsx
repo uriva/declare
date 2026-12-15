@@ -14,7 +14,9 @@ import {
   MessageSquare,
   Moon,
   MoreHorizontal,
+  Pause,
   Pencil,
+  Play,
   Plus,
   Sun,
   Terminal,
@@ -194,6 +196,7 @@ export const App = () => {
   const [deleteConfirmName, setDeleteConfirmName] = useState("");
   const [deletingProject, setDeletingProject] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [togglingPause, setTogglingPause] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showTour, setShowTour] = useState(false);
@@ -1276,6 +1279,32 @@ export const App = () => {
     return "saved";
   };
 
+  const handleToggleProjectStatus = async (
+    targetProjectId: string,
+    nextStatus: "active" | "paused",
+  ) => {
+    if (togglingPause) return;
+    setTogglingPause(true);
+    try {
+      await api.updateSettings(targetProjectId, { status: nextStatus });
+      await Promise.all([
+        loadProjects(),
+        selectedId === targetProjectId
+          ? loadDetail(targetProjectId, false)
+          : Promise.resolve(),
+      ]);
+      flash(nextStatus === "paused" ? "Project paused" : "Project resumed");
+    } catch (err) {
+      flash(
+        err instanceof Error
+          ? err.message
+          : `Could not ${nextStatus === "paused" ? "pause" : "resume"} project`,
+      );
+    } finally {
+      setTogglingPause(false);
+    }
+  };
+
   const handleRenameProject = async (nextName: string) => {
     if (!project) return;
     const res = await api.renameProject(project.id, nextName);
@@ -1567,7 +1596,11 @@ export const App = () => {
               >
                 {p.unreadIssuesCount > 0 ? "● " : ""}
                 {p.name}
-                {p.status === "killed" ? " (killed)" : ""}
+                {p.status === "paused"
+                  ? " (paused)"
+                  : p.status === "killed"
+                    ? " (killed)"
+                    : ""}
               </option>
             ))}
           </select>
@@ -1665,6 +1698,40 @@ export const App = () => {
               >
                 <HelpCircle className="w-4 h-4" />
               </button>
+
+              {isProjectAdmin && project.status !== "killed" && (
+                <button
+                  type="button"
+                  disabled={togglingPause}
+                  onClick={() =>
+                    void handleToggleProjectStatus(
+                      project.id,
+                      project.status === "paused" ? "active" : "paused",
+                    )
+                  }
+                  className={`p-2 rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
+                    project.status === "paused"
+                      ? "text-amber-600 hover:text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:hover:text-amber-300 dark:hover:bg-amber-950/40"
+                      : "text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900"
+                  }`}
+                  title={
+                    project.status === "paused"
+                      ? "Resume project"
+                      : "Pause project"
+                  }
+                  aria-label={
+                    project.status === "paused"
+                      ? "Resume project"
+                      : "Pause project"
+                  }
+                >
+                  {project.status === "paused" ? (
+                    <Play className="w-4 h-4" />
+                  ) : (
+                    <Pause className="w-4 h-4" />
+                  )}
+                </button>
+              )}
 
               {isProjectAdmin && (
                 <button
@@ -2057,6 +2124,32 @@ export const App = () => {
               {project && isProjectAdmin && (
                 <>
                   <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+                  {project.status !== "killed" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={togglingPause}
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        void handleToggleProjectStatus(
+                          project.id,
+                          project.status === "paused" ? "active" : "paused",
+                        );
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-40"
+                    >
+                      {project.status === "paused" ? (
+                        <Play className="w-4 h-4 text-neutral-400 shrink-0" />
+                      ) : (
+                        <Pause className="w-4 h-4 text-neutral-400 shrink-0" />
+                      )}
+                      <span>
+                        {project.status === "paused"
+                          ? "Resume project"
+                          : "Pause project"}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -2091,6 +2184,35 @@ export const App = () => {
           </div>
         </div>
       </header>
+
+      {project &&
+        activeDetail &&
+        project.status === "paused" && (
+          <div
+            className={`px-4 bg-neutral-100/80 dark:bg-neutral-900/80 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0 transition-[max-height,opacity,padding] duration-200 motion-reduce:transition-none sm:max-h-none sm:py-2 sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-200/80 sm:dark:border-neutral-800 sm:pointer-events-auto ${
+              isMobileChromeCollapsed
+                ? "max-h-0 py-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
+                : "max-h-28 py-2 opacity-100 border-b border-neutral-200/80 dark:border-neutral-800"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
+              <Pause className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
+              Project paused — agents, schedules, and webhooks won&apos;t run.
+            </span>
+            {isProjectAdmin && (
+              <button
+                type="button"
+                disabled={togglingPause}
+                onClick={() =>
+                  void handleToggleProjectStatus(project.id, "active")
+                }
+                className="px-2.5 py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 shrink-0"
+              >
+                {togglingPause ? "Resuming…" : "Resume"}
+              </button>
+            )}
+          </div>
+        )}
 
       {project &&
         activeDetail &&
@@ -2145,11 +2267,13 @@ export const App = () => {
       ) : appView === "assigned_issues" ? (
         <AssignedIssuesPage
           issues={mergedAssignedIssues}
+          projects={projects}
           projectsCount={projects.length}
           activeProjectsCount={projects.filter((p) => p.status === "active").length}
           shortcutLabel={shortcutLabel}
           onOpenIssue={handleOpenAssignedIssue}
           onOpenProject={handleSelectProject}
+          onToggleProjectStatus={handleToggleProjectStatus}
           onPrefetchIssue={(issue) =>
             prefetchProjectDetail(issue.projectId, issue.number)
           }
@@ -2452,6 +2576,7 @@ export const App = () => {
                 events={activeDetail.events}
                 runs={activeDetail.runs}
                 movieHighlights={activeDetail.movieHighlights}
+                usage={activeDetail.usage}
               />
             )}
           </main>

@@ -105,3 +105,25 @@ export const formatAssigneeTitle = (
   }
   return `Assigned to ${assigneeLabel}`;
 };
+
+export const formatTokenCount = (tokens: number): string => {
+  const n = Math.max(0, Math.round(tokens));
+  if (n < 1_000) return String(n);
+  if (n < 1_000_000) {
+    const val = n / 1_000;
+    return `${val >= 100 ? Math.round(val) : Number(val.toFixed(1))}K`;
+  }
+  if (n < 1_000_000_000) {
+    const val = n / 1_000_000;
+    return `${val >= 100 ? Math.round(val) : Number(val.toFixed(1))}M`;
+  }
+  const val = n / 1_000_000_000;
+  return `${Number(val.toFixed(2))}B`;
+};
+
+export const formatUsdCost = (costUsd: number | null | undefined): string | null => {
+  if (costUsd == null || !Number.isFinite(costUsd) || costUsd <= 0) return null;
+  if (costUsd < 0.01) return `<$0.01`;
+  if (costUsd < 10) return `$${costUsd.toFixed(2)}`;
+  return `$${costUsd.toFixed(1)}`;
+};

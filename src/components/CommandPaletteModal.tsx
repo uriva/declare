@@ -62,11 +62,13 @@ export const CommandPaletteModal = ({
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const isKilled = currentProject?.status === "killed";
+  const isPaused = currentProject?.status === "paused";
+  const isInactive = isKilled || isPaused;
   const activeProjects = useMemo(
     () => projects.filter((p) => p.status === "active"),
     [projects],
   );
-  const canSendToClaire = Boolean(currentProject) && !isKilled;
+  const canSendToClaire = Boolean(currentProject) && !isInactive;
   const canBroadcastAll =
     isAssignedIssuesView &&
     !currentProject &&
@@ -82,7 +84,7 @@ export const CommandPaletteModal = ({
       buildPaletteOptions({
         projects,
         currentProjectId: currentProject?.id ?? null,
-        currentProjectKilled: isKilled,
+        currentProjectKilled: isInactive,
         recentProjectIds,
         nextAssignedIssue,
         isAssignedIssuesView,
@@ -91,7 +93,7 @@ export const CommandPaletteModal = ({
     [
       projects,
       currentProject?.id,
-      isKilled,
+      isInactive,
       recentProjectIds,
       nextAssignedIssue,
       isAssignedIssuesView,
@@ -712,6 +714,11 @@ export const CommandPaletteModal = ({
                         <span className="text-sm font-medium truncate">
                           {proj.name}
                         </span>
+                        {proj.status === "paused" && (
+                          <span className="text-[11px] font-mono text-amber-600 dark:text-amber-400 shrink-0">
+                            paused
+                          </span>
+                        )}
                         {proj.status === "killed" && (
                           <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
                             killed
@@ -737,13 +744,17 @@ export const CommandPaletteModal = ({
           ) : (
             <div className="px-2.5 py-3 text-xs text-neutral-500 dark:text-neutral-400 space-y-1">
               <div>
-                {isKilled
+                {isPaused
                   ? trimmed
-                    ? "No matching results. This project is killed — Claire is inactive."
-                    : "This project is killed — Claire is inactive."
-                  : canSendToClaire
-                    ? "Type a message to send to Claire."
-                    : "No matching results."}
+                    ? "No matching results. This project is paused — resume it to wake Claire."
+                    : "This project is paused — resume it to wake Claire."
+                  : isKilled
+                    ? trimmed
+                      ? "No matching results. This project is killed — Claire is inactive."
+                      : "This project is killed — Claire is inactive."
+                    : canSendToClaire
+                      ? "Type a message to send to Claire."
+                      : "No matching results."}
               </div>
               {activeRun && canSendToClaire && (
                 <div className="flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400">

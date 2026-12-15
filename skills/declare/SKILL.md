@@ -163,6 +163,12 @@ dcl vault proxy https://api.example.com/v1/items -H "Authorization: Bearer {{MY_
 dcl vault proxy https://api.example.com/v1/upload -X POST -H "Authorization: Bearer {{MY_API_KEY}}" -F "file=@demo.mp4"
 dcl vault proxy https://api.stripe.com/v1/charges -H "Authorization: Basic {{base64:STRIPE_API_KEY:}}"
 
+# Token usage & project lifecycle
+dcl usage [--project <id>]
+dcl usage sync [--project <id>]
+dcl pause [--project <id>]
+dcl resume [--project <id>]
+
 # Cooperative TTL locks
 dcl lock list
 dcl lock acquire <scope> [--note "..."] [--ttl 900]
