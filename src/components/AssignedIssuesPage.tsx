@@ -385,7 +385,7 @@ export const AssignedIssuesPage = ({
                             </div>
                           </div>
                           <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
-                            {formatTokenCount(win.uncached)} in/out
+                            {formatTokenCount(win.uncached)} uncached
                             {cached > 0
                               ? ` · ${formatTokenCount(cached)} cached`
                               : ""}

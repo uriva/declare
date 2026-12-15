@@ -1230,7 +1230,7 @@ export const App = () => {
   const usageTooltip =
     projectUsage && projectUsage.allTime.totalTokens > 0
       ? [
-          `24h: ${formatTokenCount(projectUsage.last24h.totalTokens)} (${formatTokenCount(projectUsage.last24h.inputTokens + projectUsage.last24h.outputTokens)} in/out)`,
+          `24h: ${formatTokenCount(projectUsage.last24h.totalTokens)} (${formatTokenCount(projectUsage.last24h.inputTokens + projectUsage.last24h.outputTokens)} uncached)`,
           `7d: ${formatTokenCount(projectUsage.last7d.totalTokens)}`,
           `All time: ${formatTokenCount(projectUsage.allTime.totalTokens)}`,
         ].join(" · ")

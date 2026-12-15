@@ -188,7 +188,7 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
             )}
             <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
               {activeTotals.turns > 0
-                ? `${formatTokenCount(activeTotals.uncachedTokens)} in/out${
+                ? `${formatTokenCount(activeTotals.uncachedTokens)} uncached${
                     activeTotals.cachedTokens > 0
                       ? ` · ${formatTokenCount(activeTotals.cachedTokens)} cached`
                       : ""
@@ -236,11 +236,11 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
               </span>
               {hovered.totalTokens > 0 && (
                 <span className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
-                  {formatTokenCount(hovered.uncachedTokens)} in/out
+                  ({formatTokenCount(hovered.uncachedTokens)} uncached
                   {hovered.cachedTokens > 0
                     ? ` · ${formatTokenCount(hovered.cachedTokens)} cached`
                     : ""}{" "}
-                  · {hovered.turns} {hovered.turns === 1 ? "turn" : "turns"}
+                  · {hovered.turns} {hovered.turns === 1 ? "turn" : "turns"})
                 </span>
               )}
             </div>
@@ -291,9 +291,11 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
                 b.totalTokens > 0 ? Math.max(3, baselineY - yFor(b.totalTokens)) : 0;
               const uncachedH =
                 totalH > 0 && b.uncachedTokens > 0
-                  ? Math.min(totalH, Math.max(2, (b.uncachedTokens / b.totalTokens) * totalH))
+                  ? Math.min(totalH, Math.max(3, (b.uncachedTokens / b.totalTokens) * totalH))
                   : 0;
               const cachedH = Math.max(0, totalH - uncachedH);
+              const cachedBarH =
+                cachedH > 0 && uncachedH > 0 ? Math.max(1.5, cachedH - 1) : cachedH;
               const showXLabel = visibleXIndices.has(i);
               const xLabel =
                 window === "24h"
@@ -327,7 +329,7 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
                           x={bx}
                           y={baselineY - totalH}
                           width={barW}
-                          height={cachedH}
+                          height={cachedBarH}
                           rx={1.5}
                           className={
                             isHovered
@@ -346,7 +348,7 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
                           className={
                             isHovered
                               ? "fill-black dark:fill-white"
-                              : "fill-neutral-950 dark:fill-neutral-100 transition-colors"
+                              : "fill-neutral-950 dark:fill-white transition-colors"
                           }
                         />
                       )}
@@ -388,8 +390,8 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
       <div className="flex items-center justify-between gap-x-4 gap-y-1.5 flex-wrap text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
         <div className="flex items-center gap-3 flex-wrap">
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-[2px] bg-neutral-950 dark:bg-neutral-100 shrink-0" />
-            in/out
+            <span className="w-2 h-2 rounded-[2px] bg-neutral-950 dark:bg-white shrink-0" />
+            uncached
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-[2px] bg-neutral-300 dark:bg-neutral-700 shrink-0" />
