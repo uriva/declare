@@ -1647,6 +1647,56 @@ export const App = () => {
               <Plus className="w-4 h-4" />
             </button>
           </div>
+
+          {project && activeDetail && (
+            <div className="hidden sm:flex items-center gap-1.5 ml-1 shrink-0">
+              {primaryUsage && (
+                <button
+                  type="button"
+                  onClick={() => navigateTab("events")}
+                  title={usageTooltip}
+                  className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono tabular-nums text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                >
+                  {formatTokenCount(primaryUsage.totalTokens)} · {primaryUsage.label}
+                </button>
+              )}
+
+              {isProjectAdmin && project.status !== "killed" && (
+                <button
+                  type="button"
+                  disabled={togglingPause}
+                  onClick={() =>
+                    void handleToggleProjectStatus(
+                      project.id,
+                      project.status === "paused" ? "active" : "paused",
+                    )
+                  }
+                  title={
+                    project.status === "paused"
+                      ? "Resume project"
+                      : "Pause project"
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 shrink-0 ${
+                    project.status === "paused"
+                      ? "border-amber-300/90 bg-amber-50/70 text-amber-800 hover:bg-amber-100/80 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/50"
+                      : "border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600"
+                  }`}
+                >
+                  {project.status === "paused" ? (
+                    <>
+                      <Play className="w-3 h-3 shrink-0" />
+                      <span>{togglingPause ? "Resuming…" : "Resume"}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3 h-3 shrink-0" />
+                      <span>{togglingPause ? "Pausing…" : "Pause"}</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Desktop header actions */}
@@ -2347,7 +2397,7 @@ export const App = () => {
                       hasNotificationDot: false,
                       hasActiveDot: hasRunningAgents,
                       title: hasRunningAgents
-                        ? "Agent is active"
+                        ? (activeClaireRun?.currentStep ?? "Agent is active")
                         : undefined,
                     },
                   ]
@@ -2398,83 +2448,20 @@ export const App = () => {
                 })}
               </div>
 
-              <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-                {project.status === "active" &&
-                  (hasRunningAgents ? (
-                    <button
-                      type="button"
-                      onClick={() => navigateTab("events")}
-                      title={activeClaireRun?.currentStep ?? "Claire is working"}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
-                      />
-                      <span>Working</span>
-                    </button>
-                  ) : (
-                    <NextWakeupBadge
-                      upcomingWakeups={upcomingWakeups}
-                      isClaireActive={hasRunningAgents}
-                      now={clockNow}
-                      onOpenIssueNumber={(num) => {
-                        setActiveTab("issues");
-                        setSelectedIssueNumber(num);
-                        syncUrl(project.slug, "issues", num, "push");
-                        refreshActiveProject(project.id);
-                      }}
-                      onWakeClaire={() => setShowCommandPalette(true)}
-                    />
-                  ))}
-
-                {primaryUsage && (
-                  <button
-                    type="button"
-                    onClick={() => navigateTab("events")}
-                    title={usageTooltip}
-                    className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono tabular-nums text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
-                  >
-                    {formatTokenCount(primaryUsage.totalTokens)} · {primaryUsage.label}
-                  </button>
-                )}
-
-                {isProjectAdmin && project.status !== "killed" && (
-                  <button
-                    type="button"
-                    disabled={togglingPause}
-                    onClick={() =>
-                      void handleToggleProjectStatus(
-                        project.id,
-                        project.status === "paused" ? "active" : "paused",
-                      )
-                    }
-                    title={
-                      project.status === "paused"
-                        ? "Resume project"
-                        : "Pause project"
-                    }
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 shrink-0 ${
-                      project.status === "paused"
-                        ? "border-amber-300/90 bg-amber-50/70 text-amber-800 hover:bg-amber-100/80 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/50"
-                        : "border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600"
-                    }`}
-                  >
-                    {project.status === "paused" ? (
-                      <>
-                        <Play className="w-3 h-3 shrink-0" />
-                        <span>{togglingPause ? "Resuming…" : "Resume"}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Pause className="w-3 h-3 shrink-0" />
-                        <span>{togglingPause ? "Pausing…" : "Pause"}</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
-                {project.status === "active" ? (
+              {project.status === "active" ? (
+                <div className="hidden sm:flex items-center gap-2 shrink-0">
+                  <NextWakeupBadge
+                    upcomingWakeups={upcomingWakeups}
+                    isClaireActive={hasRunningAgents}
+                    now={clockNow}
+                    onOpenIssueNumber={(num) => {
+                      setActiveTab("issues");
+                      setSelectedIssueNumber(num);
+                      syncUrl(project.slug, "issues", num, "push");
+                      refreshActiveProject(project.id);
+                    }}
+                    onWakeClaire={() => setShowCommandPalette(true)}
+                  />
                   <button
                     type="button"
                     data-tour="ask-claire"
@@ -2488,7 +2475,9 @@ export const App = () => {
                       {shortcutLabel}
                     </kbd>
                   </button>
-                ) : projects.length > 1 ? (
+                </div>
+              ) : projects.length > 1 ? (
+                <div className="hidden sm:flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => setShowCommandPalette(true)}
@@ -2500,30 +2489,15 @@ export const App = () => {
                       {shortcutLabel}
                     </kbd>
                   </button>
-                ) : null}
-              </div>
+                </div>
+              ) : null}
             </div>
 
-            {(hasRunningAgents ||
-              Boolean(primaryUsage) ||
+            {(Boolean(primaryUsage) ||
               (isProjectAdmin && project.status === "active")) && (
               <div className="sm:hidden border-t border-neutral-100/80 dark:border-neutral-800/70">
                 <div className="max-w-3xl mx-auto px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    {project.status === "active" && hasRunningAgents && (
-                      <button
-                        type="button"
-                        onClick={() => navigateTab("events")}
-                        title={activeClaireRun?.currentStep ?? "Claire is working"}
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 cursor-pointer shrink-0"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
-                        />
-                        <span>Working</span>
-                      </button>
-                    )}
                     {primaryUsage && (
                       <button
                         type="button"
