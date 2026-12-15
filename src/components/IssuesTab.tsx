@@ -1,0 +1,1442 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowLeft, Check, Link2 } from "lucide-react";
+import type { AgentRun, DocVersion, Issue, IssueAction, IssueComment } from "../types";
+import { computeProposedDocDiff } from "../../worker/lib/diff";
+import { DiffView } from "./DiffView";
+import {
+  findLatestProposedEditTarget,
+  isIssueTitleScrolledPast,
+  matchesScrollToBottomTarget,
+  partitionComments,
+  resolveVisibleNewDivider,
+  shouldScrollIssueToBottom,
+  type IssueScrollToBottomTarget,
+} from "../lib/comments";
+import { findActiveIssueActions } from "../lib/issueActions";
+import {
+  formatAssigneeLabel,
+  formatAssigneeTitle,
+  formatFullTimestamp,
+  formatTimestamp,
+  formatUserHandle,
+} from "../lib/format";
+import {
+  buildIssueTree,
+  DEFAULT_ISSUE_FILTER,
+  filterAndSortIssues,
+  isAssignedToOwner,
+  sortSubIssues,
+  type IssueFilter,
+  type IssueTreeNode,
+} from "../lib/issues";
+import {
+  getTagBadgePresentation,
+  resolveIssueTag,
+  type ResolvedIssueTag,
+} from "../lib/issueTag";
+import { getActiveIssueRun } from "../lib/runs";
+import {
+  countNewCommentsFromDivider,
+  findFirstUnreadCommentId,
+} from "../lib/unread";
+import {
+  buildCommentHash,
+  buildIssueCommentUrl,
+  buildIssuePath,
+  buildIssueUrl,
+  parseCommentHash,
+} from "../lib/urls";
+import { Markdown } from "./Markdown";
+import { VoiceInputButton } from "./VoiceInputButton";
+
+interface IssuesTabProps {
+  projectSlug: string;
+  latestDoc: string;
+  versions?: DocVersion[];
+  issues: Issue[];
+  runs?: AgentRun[];
+  viewerEmail: string | null;
+  selectedIssueNumber: number | null;
+  scrollToBottomTarget?: IssueScrollToBottomTarget | null;
+  onSelectIssueNumber: (issueNumber: number | null) => void;
+  onCopyLink: (issueNumber: number) => void;
+  onCopyCommentLink?: (issueNumber: number) => void;
+  onReply: (issueId: string, body: string, reassignToClaire: boolean) => Promise<void>;
+  onMarkRead: (issueId: string) => void;
+  onMarkUnread: (issueId: string) => void;
+  onMarkAllRead: (issueIds: string[]) => void;
+  onTriggerKill?: () => void;
+}
+
+const IssueTagBadge = ({ tag }: { tag: ResolvedIssueTag }) => {
+  const { className, style } = getTagBadgePresentation(tag.color);
+  return (
+    <span
+      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none ${className}`}
+      style={style}
+    >
+      {tag.label}
+    </span>
+  );
+};
+
+const QuickActionButtons = ({
+  actions,
+  busy,
+  pendingLabel,
+  onSelect,
+}: {
+  actions: IssueAction[];
+  busy: boolean;
+  pendingLabel: string | null;
+  onSelect: (action: IssueAction) => void;
+}) => (
+  <div className="flex items-center flex-wrap gap-2 pt-1">
+    {actions.map((action) => {
+      const isPending = busy && pendingLabel === action.label;
+      const isPrimary = action.style === "primary";
+      return (
+        <button
+          key={action.label}
+          type="button"
+          disabled={busy}
+          onClick={() => onSelect(action)}
+          className={`px-3.5 py-1.5 rounded-2xl text-xs font-medium text-left leading-snug transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            isPrimary
+              ? "bg-neutral-950 text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200"
+              : "bg-white dark:bg-[#0f0f0f] border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-neutral-900 hover:text-black dark:hover:border-neutral-400 dark:hover:text-white"
+          }`}
+        >
+          {isPending ? "Sending..." : action.label}
+        </button>
+      );
+    })}
+  </div>
+);
+
+const findBaseDocAt = (
+  versions: DocVersion[] | undefined,
+  proposedAt: number | undefined,
+): string | null => {
+  if (!versions || versions.length === 0 || proposedAt == null) return null;
+  let best: DocVersion | null = null;
+  for (const v of versions) {
+    if (v.createdAt <= proposedAt && (!best || v.version > best.version)) {
+      best = v;
+    }
+  }
+  return best?.content ?? null;
+};
+
+const ProposedDocDiff = ({
+  latestDoc,
+  versions,
+  proposedAt,
+  proposedDocEdit,
+  docExcerpt,
+  isLatestActive,
+}: {
+  latestDoc: string;
+  versions?: DocVersion[];
+  proposedAt?: number;
+  proposedDocEdit: string;
+  docExcerpt: string | null;
+  isLatestActive: boolean;
+}) => {
+  const baseDoc = findBaseDocAt(versions, proposedAt);
+  const { items: diffItems, additions, removals } = computeProposedDocDiff(
+    latestDoc,
+    proposedDocEdit,
+    docExcerpt,
+    baseDoc,
+    2,
+  );
+
+  return (
+    <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0e0e0e] overflow-hidden">
+      <div className="px-3.5 py-2.5 border-b border-neutral-200/80 dark:border-neutral-800 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 text-xs font-mono">
+          <span className="text-neutral-600 dark:text-neutral-300">
+            Proposed document change
+          </span>
+          {additions > 0 && (
+            <span className="text-emerald-600 dark:text-emerald-400">
+              +{additions}
+            </span>
+          )}
+          {removals > 0 && (
+            <span className="text-red-600 dark:text-red-400">
+              −{removals}
+            </span>
+          )}
+        </div>
+        {isLatestActive && diffItems.length > 0 && (
+          <span className="text-xs text-neutral-400 dark:text-neutral-500 shrink-0">
+            Reply to approve · agent merges
+          </span>
+        )}
+      </div>
+
+      <div className="p-3 overflow-x-auto">
+        <DiffView
+          items={diffItems}
+          size="xs"
+          emptyMessage="Matches current document."
+        />
+      </div>
+    </div>
+  );
+};
+
+const copyText = async (text: string): Promise<void> => {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  document.body.removeChild(textarea);
+};
+
+const AssigneeBadge = ({
+  issue,
+  viewerEmail,
+  activeRun = null,
+}: {
+  issue: Issue;
+  viewerEmail: string | null;
+  activeRun?: AgentRun | null;
+}) => {
+  if (issue.status !== "open") {
+    return (
+      <span
+        title={
+          issue.status === "overridden"
+            ? "Force-closed manually without waiting for agent"
+            : undefined
+        }
+        className="text-xs font-mono text-neutral-400 dark:text-neutral-500"
+      >
+        {issue.status}
+      </span>
+    );
+  }
+
+  const label = formatAssigneeLabel(
+    issue.assigneeType,
+    issue.assigneeLabel,
+    issue.nextWakeAt,
+  );
+  const title = activeRun
+    ? `${issue.assigneeLabel} is working on this now · ${activeRun.currentStep}`
+    : formatAssigneeTitle(
+        issue.assigneeType,
+        issue.assigneeLabel,
+        issue.nextWakeAt,
+      );
+
+  if (isAssignedToOwner(issue, viewerEmail)) {
+    return (
+      <span
+        title={title}
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]"
+      >
+        <span
+          aria-hidden="true"
+          className="w-1.5 h-1.5 rounded-full bg-white dark:bg-neutral-900 shrink-0"
+        />
+        assignee: {label} (you)
+      </span>
+    );
+  }
+
+  if (activeRun) {
+    return (
+      <span
+        title={title}
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-emerald-500/35 bg-emerald-500/[0.06] text-neutral-700 dark:text-neutral-200"
+      >
+        <span
+          aria-hidden="true"
+          className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+        />
+        assignee: {label}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      title={title}
+      className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400"
+    >
+      assignee: {label}
+    </span>
+  );
+};
+
+export const IssuesTab = ({
+  projectSlug,
+  latestDoc,
+  versions,
+  issues,
+  runs = [],
+  viewerEmail,
+  selectedIssueNumber,
+  scrollToBottomTarget = null,
+  onSelectIssueNumber,
+  onCopyLink,
+  onCopyCommentLink,
+  onReply,
+  onMarkRead,
+  onMarkUnread,
+  onMarkAllRead,
+  onTriggerKill,
+}: IssuesTabProps) => {
+  const [filter, setFilter] = useState<IssueFilter>(DEFAULT_ISSUE_FILTER);
+  const [replyText, setReplyText] = useState("");
+  const [reassignToClaire, setReassignToClaire] = useState(true);
+  const [pendingActionLabel, setPendingActionLabel] = useState<string | null>(
+    null,
+  );
+  const [copiedNumber, setCopiedNumber] = useState<number | null>(null);
+  const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<
+    string | null
+  >(() =>
+    typeof window !== "undefined"
+      ? parseCommentHash(window.location.hash)
+      : null,
+  );
+  const [newCommentDividerId, setNewCommentDividerId] = useState<string | null>(
+    null,
+  );
+  const [isNewBelowFold, setIsNewBelowFold] = useState(false);
+  const [isTitleSticky, setIsTitleSticky] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [showAllComments, setShowAllComments] = useState(false);
+  const [scrollToBottomNonce, setScrollToBottomNonce] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const skipAutoReadIssueIdRef = useRef<string | null>(null);
+  const issueScrollRef = useRef<HTMLDivElement | null>(null);
+  const issueContentRef = useRef<HTMLDivElement | null>(null);
+  const issueTitleRef = useRef<HTMLHeadingElement | null>(null);
+  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const newDividerRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollToBottomRef = useRef(false);
+  const consumedScrollToBottomNonceRef = useRef<number | null>(null);
+  const scrollToBottomTargetRef = useRef<IssueScrollToBottomTarget | null>(
+    scrollToBottomTarget,
+  );
+  scrollToBottomTargetRef.current = scrollToBottomTarget;
+  const lastScrolledHighlightRef = useRef<string | null>(null);
+
+  const hasAnyRunningRow = runs.some((r) => r.status === "running");
+  useEffect(() => {
+    setNow(Date.now());
+    if (!hasAnyRunningRow) return;
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, [hasAnyRunningRow, runs]);
+
+  // Reset filter to "Assigned to you" when switching projects
+  useEffect(() => {
+    setFilter(DEFAULT_ISSUE_FILTER);
+  }, [projectSlug]);
+
+  // Reset composer, divider, and collapse state when navigating between issues
+  useEffect(() => {
+    setReplyText("");
+    setShowAllComments(false);
+    setNewCommentDividerId(null);
+    setIsNewBelowFold(false);
+    setIsTitleSticky(false);
+    pendingScrollToBottomRef.current = false;
+    lastScrolledHighlightRef.current = null;
+    if (selectedIssueNumber == null) {
+      skipAutoReadIssueIdRef.current = null;
+    }
+    const nextHighlight =
+      typeof window !== "undefined"
+        ? parseCommentHash(window.location.hash)
+        : null;
+    setHighlightedCommentId(nextHighlight);
+    const shouldKeepBottomScroll = matchesScrollToBottomTarget(
+      scrollToBottomTargetRef.current,
+      projectSlug,
+      selectedIssueNumber,
+    );
+    if (!nextHighlight && !shouldKeepBottomScroll && issueScrollRef.current) {
+      issueScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedIssueNumber, projectSlug]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      lastScrolledHighlightRef.current = null;
+      setHighlightedCommentId(parseCommentHash(window.location.hash));
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  const selectedIssue =
+    selectedIssueNumber != null
+      ? (issues.find((i) => i.number === selectedIssueNumber) ?? null)
+      : null;
+
+  const selectedCommentCount = selectedIssue?.comments?.length ?? 0;
+
+  // Automatically mark an open unread issue as read when actively viewing it
+  useEffect(() => {
+    if (!selectedIssue || !selectedIssue.isUnread) return;
+    if (skipAutoReadIssueIdRef.current === selectedIssue.id) return;
+
+    const markIfVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      if (viewerEmail) {
+        const firstNewId = findFirstUnreadCommentId(
+          selectedIssue.comments ?? [],
+          viewerEmail,
+          selectedIssue.lastReadAt ?? null,
+        );
+        if (firstNewId) {
+          setNewCommentDividerId((curr) => curr ?? firstNewId);
+        }
+      }
+      onMarkRead(selectedIssue.id);
+    };
+
+    markIfVisible();
+    document.addEventListener("visibilitychange", markIfVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", markIfVisible);
+    };
+  }, [
+    selectedIssue?.id,
+    selectedIssue?.isUnread,
+    selectedCommentCount,
+    viewerEmail,
+    onMarkRead,
+  ]);
+
+  useEffect(() => {
+    if (!selectedIssue || !highlightedCommentId) return;
+    const scrollKey = `${selectedIssue.id}:${highlightedCommentId}`;
+    if (lastScrolledHighlightRef.current === scrollKey) return;
+    const hasMatch = selectedIssue.comments?.some(
+      (c) => c.id === highlightedCommentId,
+    );
+    if (!hasMatch) return;
+    const el = document.getElementById(`comment-${highlightedCommentId}`);
+    if (el) {
+      lastScrolledHighlightRef.current = scrollKey;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [selectedIssue?.id, selectedCommentCount, highlightedCommentId]);
+
+  useLayoutEffect(() => {
+    const el = issueScrollRef.current;
+    if (!el || !selectedIssue) return;
+    if (
+      shouldScrollIssueToBottom({
+        target: scrollToBottomTarget,
+        projectSlug,
+        issueNumber: selectedIssue.number,
+        consumedNonce: consumedScrollToBottomNonceRef.current,
+        highlightedCommentId,
+      })
+    ) {
+      consumedScrollToBottomNonceRef.current = scrollToBottomTarget!.nonce;
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (!pendingScrollToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    if (!busy) {
+      pendingScrollToBottomRef.current = false;
+    }
+  }, [
+    selectedIssue?.id,
+    selectedIssue?.number,
+    selectedCommentCount,
+    scrollToBottomNonce,
+    scrollToBottomTarget,
+    projectSlug,
+    highlightedCommentId,
+    busy,
+  ]);
+
+  // Detect when the "New" horizontal divider sits below the visible scroll fold
+  useEffect(() => {
+    if (!selectedIssue || !newCommentDividerId) {
+      setIsNewBelowFold(false);
+      return;
+    }
+
+    const scrollEl = issueScrollRef.current;
+    if (!scrollEl) {
+      setIsNewBelowFold(false);
+      return;
+    }
+
+    const updateBelowFold = () => {
+      const dividerEl = newDividerRef.current;
+      if (!dividerEl) {
+        setIsNewBelowFold(false);
+        return;
+      }
+      const scrollRect = scrollEl.getBoundingClientRect();
+      const dividerRect = dividerEl.getBoundingClientRect();
+      setIsNewBelowFold(dividerRect.top > scrollRect.bottom - 20);
+    };
+
+    const rafId = window.requestAnimationFrame(updateBelowFold);
+    scrollEl.addEventListener("scroll", updateBelowFold, { passive: true });
+    window.addEventListener("resize", updateBelowFold);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(updateBelowFold);
+      ro.observe(scrollEl);
+      if (issueContentRef.current) {
+        ro.observe(issueContentRef.current);
+      }
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      scrollEl.removeEventListener("scroll", updateBelowFold);
+      window.removeEventListener("resize", updateBelowFold);
+      ro?.disconnect();
+    };
+  }, [
+    selectedIssue?.id,
+    newCommentDividerId,
+    selectedCommentCount,
+    showAllComments,
+  ]);
+
+  // Reveal compact sticky title bar once the main issue heading scrolls out of view
+  useEffect(() => {
+    if (!selectedIssue) {
+      setIsTitleSticky(false);
+      return;
+    }
+
+    const scrollEl = issueScrollRef.current;
+    if (!scrollEl) {
+      setIsTitleSticky(false);
+      return;
+    }
+
+    const updateTitleSticky = () => {
+      const titleEl = issueTitleRef.current;
+      if (!titleEl) {
+        setIsTitleSticky(false);
+        return;
+      }
+      const scrollRect = scrollEl.getBoundingClientRect();
+      const titleRect = titleEl.getBoundingClientRect();
+      setIsTitleSticky(
+        isIssueTitleScrolledPast({
+          scrollTop: scrollEl.scrollTop,
+          scrollRectTop: scrollRect.top,
+          scrollRectHeight: scrollRect.height,
+          titleRectBottom: titleRect.bottom,
+          titleRectHeight: titleRect.height,
+        }),
+      );
+    };
+
+    updateTitleSticky();
+    const rafId = window.requestAnimationFrame(updateTitleSticky);
+    scrollEl.addEventListener("scroll", updateTitleSticky, { passive: true });
+    window.addEventListener("resize", updateTitleSticky);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(updateTitleSticky);
+      ro.observe(scrollEl);
+      if (issueContentRef.current) {
+        ro.observe(issueContentRef.current);
+      }
+      if (issueTitleRef.current) {
+        ro.observe(issueTitleRef.current);
+      }
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      scrollEl.removeEventListener("scroll", updateTitleSticky);
+      window.removeEventListener("resize", updateTitleSticky);
+      ro?.disconnect();
+    };
+  }, [
+    selectedIssue?.id,
+    selectedIssue?.title,
+    selectedCommentCount,
+    showAllComments,
+    scrollToBottomTarget,
+    scrollToBottomNonce,
+  ]);
+
+  const openIssuesList = issues.filter((i) => i.status === "open");
+  const openCount = openIssuesList.length;
+  const mineIssuesList = issues.filter((i) => isAssignedToOwner(i, viewerEmail));
+  const mineCount = mineIssuesList.length;
+  const closedCount = issues.filter((i) => i.status !== "open").length;
+  const unreadMineCount = mineIssuesList.filter((i) => i.isUnread).length;
+  const unreadOpenCount = openIssuesList.filter((i) => i.isUnread).length;
+
+  const visible = filterAndSortIssues(issues, filter, viewerEmail);
+  const visibleUnreadIds = visible
+    .filter((i) => i.isUnread)
+    .map((i) => i.id);
+
+  const handleCopyLink = async (issueNumber: number) => {
+    const url = buildIssueUrl(window.location.origin, projectSlug, issueNumber);
+    try {
+      await copyText(url);
+      setCopiedNumber(issueNumber);
+      onCopyLink(issueNumber);
+      setTimeout(() => {
+        setCopiedNumber((curr) => (curr === issueNumber ? null : curr));
+      }, 1600);
+    } catch {
+      // ignore clipboard denial
+    }
+  };
+
+  const handleCopyCommentLink = async (
+    issueNumber: number,
+    commentId: string,
+  ) => {
+    const url = buildIssueCommentUrl(
+      window.location.origin,
+      projectSlug,
+      issueNumber,
+      commentId,
+    );
+    const hash = buildCommentHash(commentId);
+    window.history.replaceState(
+      null,
+      "",
+      `${buildIssuePath(projectSlug, issueNumber)}${hash}`,
+    );
+    setHighlightedCommentId(commentId);
+    try {
+      await copyText(url);
+      setCopiedCommentId(commentId);
+      onCopyCommentLink?.(issueNumber);
+      setTimeout(() => {
+        setCopiedCommentId((curr) => (curr === commentId ? null : curr));
+      }, 1600);
+    } catch {
+      // ignore clipboard denial
+    }
+  };
+
+  const clearCommentHash = () => {
+    if (
+      typeof window !== "undefined" &&
+      parseCommentHash(window.location.hash)
+    ) {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`,
+      );
+    }
+  };
+
+  const handleSendReply = async (issueId: string) => {
+    if (!replyText.trim() || busy) return;
+    setBusy(true);
+    pendingScrollToBottomRef.current = true;
+    setNewCommentDividerId(null);
+    setHighlightedCommentId(null);
+    clearCommentHash();
+    let succeeded = false;
+    try {
+      await onReply(issueId, replyText.trim(), reassignToClaire);
+      succeeded = true;
+      setReplyText("");
+      setScrollToBottomNonce((n) => n + 1);
+    } finally {
+      if (!succeeded) {
+        pendingScrollToBottomRef.current = false;
+      }
+      setBusy(false);
+    }
+  };
+
+  const handleQuickAction = async (issueId: string, action: IssueAction) => {
+    if (busy) return;
+    setBusy(true);
+    setPendingActionLabel(action.label);
+    pendingScrollToBottomRef.current = true;
+    setNewCommentDividerId(null);
+    setHighlightedCommentId(null);
+    clearCommentHash();
+    let succeeded = false;
+    try {
+      await onReply(issueId, action.label, action.reassignToClaire ?? true);
+      succeeded = true;
+      setScrollToBottomNonce((n) => n + 1);
+    } finally {
+      if (!succeeded) {
+        pendingScrollToBottomRef.current = false;
+      }
+      setPendingActionLabel(null);
+      setBusy(false);
+    }
+  };
+
+  // Single-issue focused view
+  if (selectedIssue) {
+    const parent = selectedIssue.parentIssueId
+      ? issues.find((p) => p.id === selectedIssue.parentIssueId)
+      : null;
+    const issueTag = resolveIssueTag(selectedIssue);
+    const activeActions = findActiveIssueActions(selectedIssue);
+    const selectedActiveRun = getActiveIssueRun(runs, selectedIssue, now);
+    const newCommentsCount = countNewCommentsFromDivider(
+      selectedIssue.comments ?? [],
+      newCommentDividerId,
+    );
+
+    return (
+      <div className="flex flex-col h-full">
+        <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-4">
+            <button
+              type="button"
+              onClick={() => onSelectIssueNumber(null)}
+              className="inline-flex items-center gap-1.5 text-sm text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Issues
+            </button>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {isAssignedToOwner(selectedIssue, viewerEmail) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    skipAutoReadIssueIdRef.current = selectedIssue.id;
+                    onMarkUnread(selectedIssue.id);
+                    onSelectIssueNumber(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-blue-500"
+                  />
+                  Mark unread
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleCopyLink(selectedIssue.number)}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                {copiedNumber === selectedIssue.number ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied link
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="w-3.5 h-3.5" />
+                    Copy link
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          <div ref={issueScrollRef} className="flex-1 overflow-y-auto">
+            <div
+              aria-hidden={!isTitleSticky}
+              className="sticky top-0 z-10 h-0 overflow-visible pointer-events-none"
+            >
+              <div
+                className={`border-b border-neutral-100 dark:border-neutral-800/80 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-sm transition-all duration-150 motion-reduce:transition-none ${
+                  isTitleSticky
+                    ? "opacity-100 translate-y-0 pointer-events-auto"
+                    : "opacity-0 -translate-y-1 pointer-events-none"
+                }`}
+              >
+                <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2">
+                  <button
+                    type="button"
+                    tabIndex={isTitleSticky ? 0 : -1}
+                    onClick={() => {
+                      issueScrollRef.current?.scrollTo({
+                        top: 0,
+                        behavior: "smooth",
+                      });
+                    }}
+                    title={selectedIssue.title}
+                    className="w-full text-left flex items-center gap-2 min-w-0 group cursor-pointer"
+                  >
+                    <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                      #{selectedIssue.number}
+                    </span>
+                    <span className="text-sm font-medium text-neutral-950 dark:text-white truncate min-w-0 group-hover:underline underline-offset-2">
+                      {selectedIssue.title}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div
+              ref={issueContentRef}
+              className="max-w-3xl mx-auto px-6 py-8 space-y-6"
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2.5 flex-wrap text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                    <span>#{selectedIssue.number}</span>
+                    {issueTag && <IssueTagBadge tag={issueTag} />}
+                    {parent && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectIssueNumber(parent.number)}
+                        className="hover:text-black dark:hover:text-white hover:underline cursor-pointer"
+                        title={`Jump to parent issue #${parent.number}`}
+                      >
+                        ↳ #{parent.number}
+                      </button>
+                    )}
+                    <span title={`Opened ${formatFullTimestamp(selectedIssue.createdAt)}`}>
+                      opened {formatTimestamp(selectedIssue.createdAt)}
+                    </span>
+                    {selectedIssue.closedAt && (
+                      <span title={`Closed ${formatFullTimestamp(selectedIssue.closedAt)}`}>
+                        · closed {formatTimestamp(selectedIssue.closedAt)}
+                      </span>
+                    )}
+                  </div>
+
+                  <AssigneeBadge
+                    issue={selectedIssue}
+                    viewerEmail={viewerEmail}
+                    activeRun={selectedActiveRun}
+                  />
+                </div>
+
+              <h1
+                ref={issueTitleRef}
+                className="text-2xl font-medium tracking-tight text-neutral-950 dark:text-white leading-snug"
+              >
+                {selectedIssue.title}
+              </h1>
+
+              {selectedIssue.docExcerpt && (
+                <div className="pl-3.5 border-l-2 border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                  &ldquo;{selectedIssue.docExcerpt}&rdquo;
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 space-y-4">
+              <Markdown
+                content={selectedIssue.body}
+                size="doc"
+                projectSlug={projectSlug}
+                issues={issues}
+                onOpenIssueNumber={(num) => onSelectIssueNumber(num)}
+              />
+              {selectedIssue.status === "open" &&
+                selectedIssue.proposedDocEdit && (
+                  <ProposedDocDiff
+                    latestDoc={latestDoc}
+                    versions={versions}
+                    proposedAt={selectedIssue.createdAt}
+                    proposedDocEdit={selectedIssue.proposedDocEdit}
+                    docExcerpt={selectedIssue.docExcerpt}
+                    isLatestActive={
+                      findLatestProposedEditTarget(selectedIssue) === "issue"
+                    }
+                  />
+                )}
+              {activeActions?.target === "issue" && (
+                <QuickActionButtons
+                  actions={activeActions.actions}
+                  busy={busy}
+                  pendingLabel={pendingActionLabel}
+                  onSelect={(action) =>
+                    void handleQuickAction(selectedIssue.id, action)
+                  }
+                />
+              )}
+            </div>
+
+            {(() => {
+              const subIssues = sortSubIssues(
+                issues.filter((i) => i.parentIssueId === selectedIssue.id),
+                viewerEmail,
+              );
+              if (subIssues.length === 0) return null;
+              return (
+                <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2">
+                  <div className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                    Sub-issues
+                  </div>
+                  <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden bg-neutral-50/40 dark:bg-[#0d0d0d]">
+                    {subIssues.map((child) => {
+                      const childTag = resolveIssueTag(child);
+                      const childClosed = child.status !== "open";
+                      return (
+                        <button
+                          key={child.id}
+                          type="button"
+                          onClick={() => onSelectIssueNumber(child.number)}
+                          className="w-full px-4 py-2.5 text-left flex items-center justify-between gap-3 hover:bg-neutral-100/70 dark:hover:bg-neutral-900/70 transition-colors cursor-pointer"
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            {child.isUnread && (
+                              <span
+                                title="Unread"
+                                aria-label="Unread"
+                                className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                              />
+                            )}
+                            <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                              #{child.number}
+                            </span>
+                            {childTag && (
+                              <span className="shrink-0">
+                                <IssueTagBadge tag={childTag} />
+                              </span>
+                            )}
+                            <span
+                              className={`text-sm truncate min-w-0 ${
+                                childClosed
+                                  ? "text-neutral-400 dark:text-neutral-500 line-through"
+                                  : child.isUnread
+                                    ? "font-medium text-neutral-950 dark:text-white"
+                                    : "text-neutral-700 dark:text-neutral-300"
+                              }`}
+                            >
+                              {child.title}
+                            </span>
+                          </div>
+                          <div className="shrink-0">
+                            <AssigneeBadge
+                              issue={child}
+                              viewerEmail={viewerEmail}
+                              activeRun={getActiveIssueRun(runs, child, now)}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {selectedIssue.kind === "kill_proposal" &&
+              selectedIssue.status === "open" &&
+              onTriggerKill && (
+                <div className="p-4 rounded-2xl border border-red-200 dark:border-red-900/60 flex items-center justify-between gap-3">
+                  <span className="text-sm text-red-700 dark:text-red-400">
+                    Your agent recommends shutting down this project.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onTriggerKill}
+                    className="px-4 py-1.5 text-xs font-medium rounded-full bg-red-600 text-white hover:bg-red-700 cursor-pointer shrink-0"
+                  >
+                    Delete project
+                  </button>
+                </div>
+              )}
+
+            {selectedIssue.comments && selectedIssue.comments.length > 0 && (() => {
+              const latestProposalTarget =
+                findLatestProposedEditTarget(selectedIssue);
+              const partition = partitionComments(
+                selectedIssue.comments,
+                {
+                  expanded: showAllComments,
+                  highlightedId: highlightedCommentId,
+                },
+              );
+              const { head, hidden, tail } = partition;
+              const { visibleDividerId, hiddenNewCount } =
+                resolveVisibleNewDivider(
+                  selectedIssue.comments,
+                  partition,
+                  newCommentDividerId,
+                );
+
+              const renderComment = (cm: IssueComment) => {
+                const isHighlighted = highlightedCommentId === cm.id;
+                const isCopied = copiedCommentId === cm.id;
+                const showNewDivider = visibleDividerId === cm.id;
+                return (
+                  <div key={cm.id} className="space-y-3">
+                    {showNewDivider && (
+                      <div
+                        ref={newDividerRef}
+                        id="new-comments-divider"
+                        className="relative py-1 flex items-center justify-center scroll-mt-14"
+                      >
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-x-0 top-1/2 border-t border-blue-500/30"
+                        />
+                        <span className="relative inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white dark:bg-[#0a0a0a] text-blue-600 dark:text-blue-400">
+                          <span
+                            aria-hidden="true"
+                            className="w-1.5 h-1.5 rounded-full bg-blue-500"
+                          />
+                          New
+                        </span>
+                      </div>
+                    )}
+                    <div
+                      id={`comment-${cm.id}`}
+                      className={`p-4 rounded-2xl bg-neutral-50 dark:bg-[#141414] text-sm space-y-3 transition-shadow scroll-mt-14 ${
+                        isHighlighted
+                          ? "ring-1 ring-neutral-900 dark:ring-neutral-200"
+                          : ""
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                        <span
+                          title={cm.author}
+                          className="text-neutral-900 dark:text-neutral-100"
+                        >
+                          {formatUserHandle(cm.author)}
+                        </span>
+                        <div className="flex items-center gap-2 text-neutral-400 dark:text-neutral-500">
+                          <span title={formatFullTimestamp(cm.createdAt)}>
+                            {formatTimestamp(cm.createdAt)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyCommentLink(
+                                selectedIssue.number,
+                                cm.id,
+                              )
+                            }
+                            title="Copy link to comment"
+                            aria-label="Copy link to comment"
+                            className="inline-flex items-center gap-1 text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+                          >
+                            {isCopied ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Link2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <Markdown
+                        content={cm.body}
+                        size="compact"
+                        projectSlug={projectSlug}
+                        issues={issues}
+                        onOpenIssueNumber={(num) => onSelectIssueNumber(num)}
+                      />
+                      {selectedIssue.status === "open" && cm.proposedDocEdit && (
+                        <ProposedDocDiff
+                          latestDoc={latestDoc}
+                          versions={versions}
+                          proposedAt={cm.createdAt}
+                          proposedDocEdit={cm.proposedDocEdit}
+                          docExcerpt={selectedIssue.docExcerpt}
+                          isLatestActive={latestProposalTarget === cm.id}
+                        />
+                      )}
+                      {activeActions?.target === cm.id && (
+                        <QuickActionButtons
+                          actions={activeActions.actions}
+                          busy={busy}
+                          pendingLabel={pendingActionLabel}
+                          onSelect={(action) =>
+                            void handleQuickAction(selectedIssue.id, action)
+                          }
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              };
+
+              const items: ReactNode[] = head.map(renderComment);
+              if (hidden.length > 0) {
+                items.push(
+                  <div
+                    key="__hidden-comments__"
+                    className="relative py-1.5 flex items-center justify-center"
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-x-0 top-1/2 border-t border-neutral-200 dark:border-neutral-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAllComments(true)}
+                      className="relative inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer"
+                    >
+                      <span>
+                        Show {hidden.length} earlier{" "}
+                        {hidden.length === 1 ? "comment" : "comments"}
+                      </span>
+                      {hiddenNewCount > 0 && (
+                        <span className="text-blue-600 dark:text-blue-400">
+                          · {hiddenNewCount} new
+                        </span>
+                      )}
+                    </button>
+                  </div>,
+                );
+              }
+              for (const cm of tail) {
+                items.push(renderComment(cm));
+              }
+
+              return (
+                <div className="space-y-3 pt-2 border-t border-neutral-100 dark:border-neutral-800/80">
+                  {items}
+                </div>
+              );
+            })()}
+
+            {selectedIssue.status === "open" && (
+              <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
+                <div className="relative">
+                  <textarea
+                    ref={replyTextareaRef}
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSendReply(selectedIssue.id);
+                      }
+                    }}
+                    rows={3}
+                    placeholder="Reply to agent... (Ctrl+Enter to send)"
+                    className="w-full text-sm p-3.5 pr-11 bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-2xl focus:outline-none focus:border-black dark:focus:border-white"
+                  />
+                  <VoiceInputButton
+                    key={selectedIssue.id}
+                    value={replyText}
+                    onChange={setReplyText}
+                    inputRef={replyTextareaRef}
+                    disabled={busy}
+                    ariaLabel="Dictate reply"
+                    className="absolute right-2.5 bottom-2.5"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs text-neutral-500 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={reassignToClaire}
+                      onChange={(e) => setReassignToClaire(e.target.checked)}
+                    />
+                    Assign back to agent
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSendReply(selectedIssue.id)}
+                    disabled={!replyText.trim() || busy}
+                    className="px-4 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
+                  >
+                    Reply
+                  </button>
+                </div>
+              </div>
+            )}
+            </div>
+          </div>
+
+          {isNewBelowFold && newCommentsCount > 0 && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center z-10 px-4">
+              <button
+                type="button"
+                onClick={() => {
+                  newDividerRef.current?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "start",
+                  });
+                }}
+                className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-mono bg-white/95 dark:bg-[#141414]/95 backdrop-blur-sm border border-blue-500/35 text-blue-600 dark:text-blue-400 shadow-md shadow-black/10 dark:shadow-black/40 hover:border-blue-500/60 hover:bg-white dark:hover:bg-[#1b1b1b] transition-colors cursor-pointer"
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                />
+                {newCommentsCount === 1
+                  ? "1 new comment below"
+                  : `${newCommentsCount} new comments below`}
+                <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Issues list view
+  return (
+    <div className="flex flex-col h-full">
+      {/* Pill filters */}
+      <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
+          <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
+            {(
+              [
+                {
+                  id: "mine",
+                  label: "Assigned to you",
+                  count: mineCount,
+                  hasUnread: unreadMineCount > 0,
+                },
+                {
+                  id: "open",
+                  label: "All open",
+                  count: openCount,
+                  hasUnread: unreadOpenCount > 0,
+                },
+                {
+                  id: "closed",
+                  label: "Closed",
+                  count: closedCount,
+                  hasUnread: false,
+                },
+              ] as const
+            ).map((tab) => {
+              const active = filter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setFilter(tab.id)}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                    active
+                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                      : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                  }`}
+                >
+                  {tab.hasUnread && (
+                    <span
+                      aria-hidden="true"
+                      className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                    />
+                  )}
+                  {tab.label}
+                  <span className="font-mono text-xs opacity-70">
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {visibleUnreadIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onMarkAllRead(visibleUnreadIds)}
+              className="text-xs text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              Mark all read
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-3xl mx-auto px-6 py-6 space-y-3">
+          {visible.length === 0 ? (
+            <div className="text-center py-16 px-4 space-y-2.5 text-sm text-neutral-400 dark:text-neutral-500">
+              <p>
+                {filter === "mine"
+                  ? "Nothing assigned to you."
+                  : "No issues here."}
+              </p>
+              {filter === "mine" && openCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFilter("open")}
+                  className="text-xs font-medium text-neutral-700 dark:text-neutral-300 underline underline-offset-4 hover:text-black dark:hover:text-white cursor-pointer"
+                >
+                  View {openCount} open with agent
+                </button>
+              )}
+            </div>
+          ) : (
+            (() => {
+              const tree = buildIssueTree(visible);
+
+              const renderNode = (node: IssueTreeNode, depth: number): ReactNode => {
+                const { issue } = node;
+                const isNested = depth > 0;
+                const parent =
+                  !isNested && issue.parentIssueId
+                    ? issues.find((p) => p.id === issue.parentIssueId)
+                    : null;
+                const issueTag = resolveIssueTag(issue);
+                const assignedToMe = isAssignedToOwner(issue, viewerEmail);
+                const unread = Boolean(issue.isUnread);
+
+                return (
+                  <div key={issue.id}>
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onSelectIssueNumber(issue.number)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectIssueNumber(issue.number);
+                        }
+                      }}
+                      className={`rounded-2xl border transition-colors cursor-pointer ${
+                        isNested ? "px-4 py-3" : "px-5 py-4"
+                      } ${
+                        unread
+                          ? "bg-white dark:bg-[#111111]"
+                          : "bg-neutral-50/50 dark:bg-[#0d0d0d]"
+                      } ${
+                        assignedToMe
+                          ? "border-neutral-300 dark:border-neutral-700 border-l-[3px] border-l-black dark:border-l-white hover:border-neutral-400 dark:hover:border-neutral-600"
+                          : "border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                        <div className="flex items-center gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                          {unread && (
+                            <span
+                              title="Unread"
+                              aria-label="Unread"
+                              className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
+                            />
+                          )}
+                          <span
+                            className={
+                              unread
+                                ? "text-neutral-700 dark:text-neutral-300 font-medium"
+                                : undefined
+                            }
+                          >
+                            #{issue.number}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleCopyLink(issue.number);
+                            }}
+                            title={`Copy link to #${issue.number}`}
+                            aria-label={`Copy link to issue #${issue.number}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 -mx-0.5 rounded-md text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:text-neutral-500 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                          >
+                            {copiedNumber === issue.number ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-neutral-900 dark:text-white" />
+                                <span className="text-[11px] font-sans text-neutral-900 dark:text-white">
+                                  Copied
+                                </span>
+                              </>
+                            ) : (
+                              <Link2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          {issueTag && <IssueTagBadge tag={issueTag} />}
+                          {parent && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectIssueNumber(parent.number);
+                              }}
+                              className="hover:text-black dark:hover:text-white hover:underline cursor-pointer"
+                              title={`Jump to parent issue #${parent.number}`}
+                            >
+                              ↳ #{parent.number}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span
+                            title={
+                              issue.closedAt
+                                ? `Opened ${formatFullTimestamp(issue.createdAt)} · Closed ${formatFullTimestamp(issue.closedAt)}`
+                                : `Opened ${formatFullTimestamp(issue.createdAt)} · Updated ${formatFullTimestamp(issue.updatedAt)}`
+                            }
+                            className="text-xs font-mono text-neutral-400 dark:text-neutral-500"
+                          >
+                            {formatTimestamp(issue.closedAt ?? issue.updatedAt)}
+                          </span>
+                          <AssigneeBadge
+                            issue={issue}
+                            viewerEmail={viewerEmail}
+                            activeRun={getActiveIssueRun(runs, issue, now)}
+                          />
+                        </div>
+                      </div>
+
+                      <p
+                        className={`${isNested ? "text-sm" : "text-[15px]"} leading-snug ${
+                          unread
+                            ? "font-semibold text-neutral-950 dark:text-white"
+                            : "font-normal text-neutral-600 dark:text-neutral-400"
+                        }`}
+                      >
+                        {issue.title}
+                      </p>
+
+                      {issue.docExcerpt && (
+                        <p className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate">
+                          &ldquo;{issue.docExcerpt}&rdquo;
+                        </p>
+                      )}
+                    </div>
+
+                    {node.children.length > 0 && (
+                      <div
+                        className={`mt-2 space-y-2 ${
+                          depth < 2
+                            ? "ml-3 sm:ml-4 pl-3 sm:pl-4 border-l border-neutral-200 dark:border-neutral-800"
+                            : ""
+                        }`}
+                      >
+                        {node.children.map((child) => renderNode(child, depth + 1))}
+                      </div>
+                    )}
+                  </div>
+                );
+              };
+
+              return tree.map((node) => renderNode(node, 0));
+            })()
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

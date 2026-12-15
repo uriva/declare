@@ -1,0 +1,346 @@
+import type {
+  ApiTokenInfo,
+  AssignedIssueSummary,
+  BillingStatus,
+  DocVersion,
+  Issue,
+  Project,
+  ProjectDetail,
+  ProjectLock,
+  ProjectMember,
+  ProjectMemberRole,
+  ProjectSchedule,
+  ProjectSummary,
+  ProjectWebhook,
+  PublicMoviePayload,
+} from "./types";
+import type { WidgetMetricData } from "./lib/widgetSpec";
+
+export type CommitDocResult =
+  | {
+      status: "saved";
+      version: DocVersion;
+      merged: boolean;
+      mergedFromVersion: number | null;
+      mergedWithVersion: number | null;
+    }
+  | {
+      status: "conflict";
+      error: string;
+      latestVersion: number;
+      latestAuthor: string;
+      latestContent: string;
+      mergedContent: string;
+      conflictCount: number;
+    };
+
+const request = async <T>(
+  path: string,
+  options?: RequestInit,
+): Promise<T> => {
+  const res = await fetch(path, {
+    credentials: "include",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      ...(options?.headers ?? {}),
+    },
+    ...options,
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+};
+
+export const api = {
+  me: () => request<{ authenticated: boolean; email: string | null }>("/api/auth/me"),
+  requestMagicLink: (email: string, next?: string) =>
+    request<{ ok: boolean; email: string }>("/api/auth/request-link", {
+      method: "POST",
+      body: JSON.stringify({ email, next }),
+    }),
+  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  getBillingStatus: () => request<BillingStatus>("/api/billing/status"),
+  createCheckoutSession: (plan: "pro") =>
+    request<{ url: string }>("/api/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ plan }),
+    }),
+  createBillingPortalSession: () =>
+    request<{ url: string }>("/api/billing/portal", { method: "POST" }),
+  listTokens: (projectId?: string) =>
+    request<{ tokens: ApiTokenInfo[] }>(
+      projectId
+        ? `/api/tokens?projectId=${encodeURIComponent(projectId)}`
+        : "/api/tokens",
+    ),
+  createToken: (input: { name: string; projectId?: string | null }) =>
+    request<{ token: string; info: ApiTokenInfo }>("/api/tokens", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  revokeToken: (tokenId: string) =>
+    request<{ ok: boolean }>(`/api/tokens/${encodeURIComponent(tokenId)}`, {
+      method: "DELETE",
+    }),
+  listLocks: (projectId: string) =>
+    request<{ locks: ProjectLock[] }>(`/api/projects/${projectId}/locks`),
+  releaseLock: (projectId: string, scope: string) =>
+    request<{ released: boolean }>(`/api/projects/${projectId}/locks/release`, {
+      method: "POST",
+      body: JSON.stringify({ scope, force: true }),
+    }),
+  listWebhooks: (projectId: string) =>
+    request<{ webhooks: ProjectWebhook[] }>(`/api/projects/${projectId}/webhooks`),
+  deleteWebhook: (projectId: string, webhookId: string) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${projectId}/webhooks/${encodeURIComponent(webhookId)}`,
+      { method: "DELETE" },
+    ),
+  listSchedules: (projectId: string) =>
+    request<{ schedules: ProjectSchedule[] }>(`/api/projects/${projectId}/schedules`),
+  deleteSchedule: (projectId: string, scheduleId: string) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${projectId}/schedules/${encodeURIComponent(scheduleId)}`,
+      { method: "DELETE" },
+    ),
+  getPushPublicKey: () =>
+    request<{ publicKey: string }>("/api/push/public-key"),
+  subscribePush: (subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }) =>
+    request<{ ok: boolean }>("/api/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify(subscription),
+    }),
+  unsubscribePush: (endpoint: string) =>
+    request<{ ok: boolean }>("/api/push/subscribe", {
+      method: "DELETE",
+      body: JSON.stringify({ endpoint }),
+    }),
+
+  listProjects: () =>
+    request<{
+      projects: ProjectSummary[];
+      assignedIssues?: AssignedIssueSummary[];
+    }>("/api/projects"),
+  createProject: (input: { name: string; initialContent?: string }) =>
+    request<{ project: Project }>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  getProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}`),
+  renameProject: (projectId: string, name: string) =>
+    request<{ project: Project; changed?: boolean }>(
+      `/api/projects/${projectId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      },
+    ),
+  upsertSecret: (
+    projectId: string,
+    input: { name: string; value: string; hosts: string[] },
+  ) =>
+    request<{ secret: unknown }>(`/api/projects/${projectId}/secrets`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateSecretHosts: (projectId: string, secretId: string, hosts: string[]) =>
+    request<{ secret: unknown; changed: boolean }>(
+      `/api/projects/${projectId}/secrets/${secretId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ hosts }),
+      },
+    ),
+  deleteSecret: (projectId: string, secretId: string) =>
+    request<{ ok: boolean }>(`/api/projects/${projectId}/secrets/${secretId}`, {
+      method: "DELETE",
+    }),
+  updateSettings: (
+    id: string,
+    input: {
+      repoSlug?: string | null;
+      maxOpenIssues?: number;
+      maxHumanIssues?: number;
+      status?: "active" | "paused";
+    },
+  ) =>
+    request<{ project: Project }>(`/api/projects/${id}/settings`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+
+  commitDoc: async (
+    projectId: string,
+    input: { content: string; reason?: string; baseVersion?: number | null },
+  ): Promise<CommitDocResult> => {
+    const res = await fetch(`/api/projects/${projectId}/doc`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      version?: DocVersion;
+      merged?: boolean;
+      mergedFromVersion?: number | null;
+      mergedWithVersion?: number | null;
+      conflict?: boolean;
+      latestVersion?: number;
+      latestAuthor?: string;
+      latestContent?: string;
+      mergedContent?: string;
+      conflictCount?: number;
+    };
+    if (res.status === 409 && data.conflict && typeof data.mergedContent === "string") {
+      return {
+        status: "conflict",
+        error: data.error || "Conflicting edits detected.",
+        latestVersion: data.latestVersion ?? 0,
+        latestAuthor: data.latestAuthor ?? "someone",
+        latestContent: data.latestContent ?? "",
+        mergedContent: data.mergedContent,
+        conflictCount: data.conflictCount ?? 1,
+      };
+    }
+    if (!res.ok || !data.version) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return {
+      status: "saved",
+      version: data.version,
+      merged: Boolean(data.merged),
+      mergedFromVersion: data.mergedFromVersion ?? null,
+      mergedWithVersion: data.mergedWithVersion ?? null,
+    };
+  },
+
+  runWidget: (
+    projectId: string,
+    input: { code: string; forceRefresh?: boolean },
+  ) =>
+    request<{ widget: WidgetMetricData }>(
+      `/api/projects/${projectId}/widgets/run`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+  wakeClaire: (projectId: string, prompt?: string) =>
+    request<{ woken: boolean; message?: string }>(
+      `/api/projects/${projectId}/wake`,
+      {
+        method: "POST",
+        body: JSON.stringify({ prompt }),
+      },
+    ),
+  generateMovieHighlights: (projectId: string) =>
+    request<{ woken: boolean; message?: string }>(
+      `/api/projects/${projectId}/movie-highlights/generate`,
+      {
+        method: "POST",
+      },
+    ),
+  enableMovieShare: (projectId: string, cutId?: string, ogImage?: string) =>
+    request<{
+      cutId: string;
+      shareToken: string;
+      sharedAt: number;
+      shareUrl: string;
+    }>(`/api/projects/${projectId}/movie-share`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...(cutId ? { cutId } : {}),
+        ...(ogImage ? { ogImage } : {}),
+      }),
+    }),
+  disableMovieShare: (projectId: string, cutId?: string) =>
+    request<{ ok: boolean }>(`/api/projects/${projectId}/movie-share`, {
+      method: "DELETE",
+      body: JSON.stringify(cutId ? { cutId } : {}),
+    }),
+  getPublicMovie: (token: string) =>
+    request<{ movie: PublicMoviePayload }>(
+      `/api/public/movies/${encodeURIComponent(token)}`,
+    ),
+  deleteProject: (projectId: string, confirmName: string) =>
+    request<{ ok: boolean; deletedId: string }>(`/api/projects/${projectId}`, {
+      method: "DELETE",
+      body: JSON.stringify({ confirmName }),
+    }),
+
+  commentIssue: (
+    projectId: string,
+    issueId: string,
+    input: { body: string; reassignToClaire?: boolean },
+  ) =>
+    request<{ issue: Issue }>(
+      `/api/projects/${projectId}/issues/${issueId}/comments`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+  overrideIssue: (projectId: string, issueId: string, reason: string) =>
+    request<{ issue: Issue }>(
+      `/api/projects/${projectId}/issues/${issueId}/override`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      },
+    ),
+  markIssueRead: (projectId: string, issueId: string) =>
+    request<{ ok: boolean; lastReadAt: number }>(
+      `/api/projects/${projectId}/issues/${issueId}/read`,
+      { method: "POST" },
+    ),
+  markIssueUnread: (projectId: string, issueId: string) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${projectId}/issues/${issueId}/unread`,
+      { method: "POST" },
+    ),
+  markAllIssuesRead: (projectId: string, issueIds?: string[]) =>
+    request<{ ok: boolean; readAt: number }>(
+      `/api/projects/${projectId}/issues/read-all`,
+      {
+        method: "POST",
+        body: JSON.stringify(issueIds ? { issueIds } : {}),
+      },
+    ),
+
+  inviteMember: (
+    projectId: string,
+    input: { email: string; role?: ProjectMemberRole },
+  ) =>
+    request<{ member: ProjectMember; emailSent: boolean; emailError?: string }>(
+      `/api/projects/${projectId}/members`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+  updateMemberRole: (
+    projectId: string,
+    email: string,
+    role: ProjectMemberRole,
+  ) =>
+    request<{ member: ProjectMember }>(
+      `/api/projects/${projectId}/members/${encodeURIComponent(email)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      },
+    ),
+  removeMember: (projectId: string, email: string) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${projectId}/members/${encodeURIComponent(email)}`,
+      { method: "DELETE" },
+    ),
+};

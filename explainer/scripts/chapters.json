@@ -1,0 +1,77 @@
+{
+  "fps": 30,
+  "transitionFrames": 10,
+  "endCardTransitionFrames": 12,
+  "endCardFrames": 78,
+  "voice": {
+    "model": "fal-ai/elevenlabs/tts/turbo-v2.5",
+    "voice": "Jessica",
+    "stability": 0.36,
+    "similarity_boost": 0.78,
+    "speed": 1.08
+  },
+  "music": {
+    "model": "fal-ai/elevenlabs/music",
+    "music_length_ms": 105000,
+    "prompt": "Instrumental only, no vocals, no lyrics, no heavy drums. Bright, warm, lightly upbeat modern indie-electronic and acoustic tech explainer background groove in a warm major key at 112 BPM. Soft plucked acoustic guitar, gentle marimba pulse, warm Rhodes electric piano chords, subtle light brushed shaker. Curious, friendly, optimistic, clean minimalist editorial atmosphere with plenty of open midrange space for voiceover narration."
+  },
+  "sfx": [
+    {
+      "id": "tick",
+      "duration_seconds": 0.5,
+      "prompt": "Single crisp soft minimalist wooden marimba UI tick, clean studio sound, very short, subtle and warm"
+    },
+    {
+      "id": "confirm",
+      "duration_seconds": 0.8,
+      "prompt": "Gentle warm two-note ascending soft marimba and glass harmonic confirmation chime, subtle clean minimalist UI feedback"
+    },
+    {
+      "id": "alert",
+      "duration_seconds": 0.6,
+      "prompt": "Soft muted low double wooden tap notification sound, clean subtle UI alert, not harsh or jarring"
+    },
+    {
+      "id": "whoosh",
+      "duration_seconds": 0.6,
+      "prompt": "Soft clean airy minimalist swoosh transition sound, subtle paper-air breeze, gentle and polished"
+    }
+  ],
+  "chapters": [
+    {
+      "id": "01-hook",
+      "title": "The Imperative Loop",
+      "leadInSec": 0.22,
+      "tailSec": 0.36,
+      "narration": "An alert hits your inbox. You open a chat with your agent: there's an exception in production, fix it. It opens a PR. You merge it. CI is still red. You nudge it again. That's imperative AI. You're stuck playing the orchestrator."
+    },
+    {
+      "id": "02-living-doc",
+      "title": "The Living Spec",
+      "leadInSec": 0.20,
+      "tailSec": 0.36,
+      "narration": "Infrastructure solved this years ago. In Kubernetes, you don't restart crashed pods by hand. You declare a desired state, and a control plane reconciles reality. Declare is Kubernetes for companies. Instead of chat threads, you write one living Markdown spec of Constraints and Goals, and Claire starts reconciling immediately."
+    },
+    {
+      "id": "03-issues-and-metrics",
+      "title": "Issues & Live Metrics",
+      "leadInSec": 0.20,
+      "tailSec": 0.36,
+      "narration": "Chat threads are history logs, not current state. From your living spec, Claire detects drift and creates issues automatically: fixing the checkout crash, adding regression tests, verifying staging. She embeds live SafeScript graphs beside your rules, watching real metrics as zero-token triggers while picking up every ticket."
+    },
+    {
+      "id": "04-human-resource",
+      "title": "Human as a Resource",
+      "leadInSec": 0.20,
+      "tailSec": 0.36,
+      "narration": "Claire holds scoped vault keys to GitHub, APIs, and a browser, shipping fixes on her own. The human becomes a resource. When Claire stumbles on a blocker, like a missing Stripe webhook secret, she assigns the ticket to you. Grant it once, she resumes, and closes with a verified external receipt."
+    },
+    {
+      "id": "05-steer-and-recap",
+      "title": "Steer & Recap",
+      "leadInSec": 0.20,
+      "tailSec": 0.65,
+      "narration": "Need to steer her? No chat window. Hit Control K, type a directive, and fire-and-forget. Come back three days later, pick a date range, and watch an animated recap of the week's commits and metrics. Stop managing chat threads. Declare the state of your project."
+    }
+  ]
+}

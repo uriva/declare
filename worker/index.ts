@@ -1,0 +1,1832 @@
+import { Hono } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { getVaultKey, type Env } from "./types";
+import type {
+  ProjectDetail,
+  ProjectMemberRole,
+  ScheduledWakeup,
+} from "../src/types";
+import {
+  DEFAULT_ADMIN_EMAIL,
+  isValidEmail,
+  normalizeEmail,
+  sanitizeNextPath,
+} from "./lib/auth";
+import {
+  getPlanSpec,
+  isPaidPlanId,
+  isSubscriptionActiveStatus,
+  isUnlimitedUserEmail,
+  resolveEffectivePlanId,
+} from "../src/lib/pricing";
+import {
+  createStripeBillingPortalSession,
+  createStripeCheckoutSession,
+  extractSubscriptionPeriodMs,
+  fetchStripeSubscription,
+  inferPlanFromStripeSubscription,
+  isDeclareStripeMetadata,
+  verifyStripeWebhookSignature,
+  type StripeSubscriptionObject,
+} from "./lib/stripe";
+import {
+  createMagicToken,
+  randomToken,
+  sha256Hex,
+  verifyMagicToken,
+} from "./lib/crypto";
+import {
+  formatUnifiedDiff,
+  hasConflictMarkers,
+  mergeThreeWay,
+} from "./lib/diff";
+import {
+  registerControlPlaneRoutes,
+  type AppContext,
+  type WorkerVariables,
+} from "./lib/agentApi";
+import {
+  buildCliInstallPowerShellScript,
+  buildCliInstallScript,
+  getLatestWakeEventId,
+  listActiveProjectLocks,
+  listConnectedAgentWatchers,
+  listProjectSchedules,
+  listProjectWebhooks,
+  resolveApiToken,
+} from "./lib/controlPlane";
+import {
+  sendCollaboratorInviteEmail,
+  sendMagicLinkEmail,
+  sendNewSignupAlertEmail,
+} from "./lib/email";
+import { getOrCreateVapidKeys } from "./lib/webPush";
+import {
+  buildDirectWakePayload,
+  deleteProject,
+  MAX_DIRECT_WAKE_PROMPT_LENGTH,
+  resolveBaseUrl,
+  runCronTick,
+  wakeProjectAgents,
+} from "./lib/orchestrator";
+import { runProjectDocumentWidget } from "./lib/widgets";
+import {
+  addIssueComment,
+  appendEvent,
+  commitDocVersion,
+  consumeMagicLinkQuota,
+  countActiveOwnedProjects,
+  createProject,
+  deletePushSubscription,
+  deleteVaultSecret,
+  disableProjectMovieShare,
+  enableProjectMovieShare,
+  getUserBilling,
+  getUserBillingByStripeCustomer,
+  getUserBillingByStripeSubscription,
+  upsertUserBillingFromStripe,
+  finishAgentRun,
+  getDocVersionByNumber,
+  getDocVersions,
+  getIssuesWithComments,
+  getLatestDocVersion,
+  getProjectById,
+  getProjectMemberRole,
+  getPublicMovieByShareToken,
+  getPublicMovieMetaByShareToken,
+  getPublicMovieOgImageByShareToken,
+  inviteProjectMember,
+  listAgentRuns,
+  listAssignedIssues,
+  listEvents,
+  listProjectMembers,
+  listProjectMovieHighlights,
+  listProjects,
+  listVaultSecrets,
+  markAllIssuesRead,
+  markIssueRead,
+  markIssueUnread,
+  overrideIssueByHuman,
+  recordUserLogin,
+  recordUserPresence,
+  removeProjectMember,
+  renameProject,
+  updateProjectMemberRole,
+  updateVaultSecretHosts,
+  upsertPushSubscription,
+  upsertVaultSecret,
+} from "./lib/store";
+
+const SESSION_COOKIE = "declare_session";
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAGIC_LINK_TTL_MS = 30 * 60 * 1000;
+const INVITE_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const app = new Hono<{
+  Bindings: Env;
+  Variables: WorkerVariables;
+}>();
+
+const runInBackground = (
+  c: AppContext,
+  task: Promise<unknown>,
+) => {
+  const safe = task.catch((err) => {
+    console.error("[background]", err);
+  });
+  try {
+    c.executionCtx.waitUntil(safe);
+  } catch {
+    // Outside Worker runtime (e.g. unit tests)
+  }
+};
+
+// --- Auth helpers ---
+
+const createSession = async (
+  db: D1Database,
+  label: string,
+  email: string,
+): Promise<string> => {
+  const raw = randomToken(32);
+  const hash = await sha256Hex(raw);
+  const now = Date.now();
+  await db
+    .prepare(
+      "INSERT INTO auth_sessions (token_hash, label, email, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(hash, label, email.trim().toLowerCase(), now, now + SESSION_TTL_MS)
+    .run();
+  return raw;
+};
+
+const getSessionEmail = async (
+  db: D1Database,
+  cookieValue: string | undefined,
+): Promise<string | null> => {
+  if (!cookieValue) return null;
+  const hash = await sha256Hex(cookieValue);
+  const row = await db
+    .prepare(
+      "SELECT token_hash, email, expires_at FROM auth_sessions WHERE token_hash = ? LIMIT 1",
+    )
+    .bind(hash)
+    .first();
+  if (!row) return null;
+  if (Number(row.expires_at) <= Date.now()) return null;
+  return row.email ? String(row.email) : null;
+};
+
+const setSessionCookie = (c: AppContext, rawToken: string) => {
+  const isHttps = new URL(c.req.url).protocol === "https:";
+  setCookie(c, SESSION_COOKIE, rawToken, {
+    httpOnly: true,
+    sameSite: "Lax",
+    secure: isHttps,
+    path: "/",
+    maxAge: Math.floor(SESSION_TTL_MS / 1000),
+  });
+};
+
+const getProjectAccess = async (c: AppContext, projectId: string) => {
+  const tokenProjectId = c.get("tokenProjectId");
+  const project = await getProjectById(c.env.DB, projectId);
+  if (!project) return null;
+  if (tokenProjectId && tokenProjectId !== project.id) return null;
+  const role = await getProjectMemberRole(c.env.DB, project, c.get("userEmail"));
+  if (!role) return null;
+  return { project, role };
+};
+
+const getOwnedProject = async (c: AppContext, projectId: string) => {
+  const access = await getProjectAccess(c, projectId);
+  return access?.project ?? null;
+};
+
+// --- Auth routes ---
+
+app.get("/auth/magic", async (c) => {
+  const token = c.req.query("token") ?? "";
+  const verified = c.env.AUTH_SECRET
+    ? await verifyMagicToken(c.env.AUTH_SECRET, token)
+    : { valid: false, email: null };
+  if (!verified.valid || !verified.email) {
+    return c.redirect("/?auth_error=invalid_magic_link");
+  }
+  const email = normalizeEmail(verified.email);
+  const { isNewUser } = await recordUserLogin(c.env.DB, email);
+  const adminEmail = normalizeEmail(c.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL);
+  if (isNewUser && adminEmail && email !== adminEmail) {
+    const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+    runInBackground(
+      c,
+      sendNewSignupAlertEmail(c.env, {
+        adminEmail,
+        userEmail: email,
+        baseUrl,
+      }),
+    );
+  }
+  const session = await createSession(c.env.DB, "magic-link", email);
+  setSessionCookie(c, session);
+  return c.redirect(sanitizeNextPath(c.req.query("next")));
+});
+
+app.get("/api/auth/me", async (c) => {
+  const email = await getSessionEmail(c.env.DB, getCookie(c, SESSION_COOKIE));
+  return c.json({ authenticated: Boolean(email), email });
+});
+
+app.post("/api/auth/request-link", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    next?: string;
+  };
+  const email = normalizeEmail(body.email ?? "");
+  if (!isValidEmail(email)) {
+    return c.json({ error: "Enter a valid email address" }, 400);
+  }
+  if (!c.env.AUTH_SECRET || !c.env.FORWARD_EMAIL_API_KEY) {
+    return c.json({ error: "Email sign-in is temporarily unavailable" }, 503);
+  }
+
+  const allowed = await consumeMagicLinkQuota(c.env.DB, email);
+  if (!allowed) {
+    return c.json(
+      { error: "Too many sign-in emails sent recently. Please check your inbox or wait a few minutes." },
+      429,
+    );
+  }
+
+  const token = await createMagicToken(
+    c.env.AUTH_SECRET,
+    MAGIC_LINK_TTL_MS,
+    email,
+  );
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  const nextPath = sanitizeNextPath(body.next);
+  const params = new URLSearchParams({ token });
+  if (nextPath !== "/") {
+    params.set("next", nextPath);
+  }
+  const magicUrl = `${origin}/auth/magic?${params.toString()}`;
+
+  const sent = await sendMagicLinkEmail(c.env, {
+    to: email,
+    magicUrl,
+    ttlMinutes: Math.round(MAGIC_LINK_TTL_MS / 60000),
+  });
+  if (!sent.sent) {
+    console.error("[auth] failed sending magic link", sent);
+    return c.json(
+      { error: "Could not send sign-in email. Please try again." },
+      502,
+    );
+  }
+
+  return c.json({ ok: true, email });
+});
+
+app.post("/api/auth/logout", async (c) => {
+  const raw = getCookie(c, SESSION_COOKIE);
+  if (raw) {
+    const hash = await sha256Hex(raw);
+    await c.env.DB.prepare("DELETE FROM auth_sessions WHERE token_hash = ?")
+      .bind(hash)
+      .run();
+  }
+  deleteCookie(c, SESSION_COOKIE, { path: "/" });
+  return c.json({ ok: true });
+});
+
+// Protect all /api/* routes except /api/auth/*, /api/public/*, /api/stripe/webhook, and /api/health, and prevent stale caching
+app.use("/api/*", async (c, next) => {
+  const path = new URL(c.req.url).pathname;
+  if (
+    path.startsWith("/api/auth/") ||
+    path.startsWith("/api/public/") ||
+    path === "/api/stripe/webhook" ||
+    path === "/api/health"
+  ) {
+    await next();
+    c.header("Cache-Control", "no-store");
+    return;
+  }
+
+  // Support Bearer API tokens (`dcl_...`) for the declare CLI & agents, or browser session cookie
+  const authHeader = c.req.header("authorization") ?? "";
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const rawToken =
+    bearerMatch?.[1]?.trim() ||
+    (path.endsWith("/events/stream") ? c.req.query("token")?.trim() : undefined);
+
+  if (rawToken) {
+    const resolved = await resolveApiToken(c.env.DB, rawToken);
+    if (!resolved) {
+      c.header("Cache-Control", "no-store");
+      return c.json({ error: "Invalid or revoked API token" }, 401);
+    }
+    c.set("userEmail", normalizeEmail(resolved.userEmail));
+    c.set("tokenProjectId", resolved.projectId);
+    await next();
+    c.header("Cache-Control", "no-store");
+    return;
+  }
+
+  const email = await getSessionEmail(c.env.DB, getCookie(c, SESSION_COOKIE));
+  if (!email) {
+    c.header("Cache-Control", "no-store");
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+  c.set("userEmail", normalizeEmail(email));
+  c.set("tokenProjectId", null);
+  await next();
+  c.header("Cache-Control", "no-store");
+});
+
+app.get("/api/health", (c) => c.json({ ok: true, service: "declare" }));
+
+const syncStripeSubscriptionToUser = async (
+  env: Env,
+  sub: StripeSubscriptionObject,
+  fallbackEmail?: string | null,
+): Promise<boolean> => {
+  if (!isDeclareStripeMetadata(sub.metadata)) {
+    return false;
+  }
+  const customerId =
+    typeof sub.customer === "string" ? sub.customer : sub.customer?.id ?? null;
+  let email =
+    sub.metadata?.userEmail?.trim().toLowerCase() ||
+    fallbackEmail?.trim().toLowerCase() ||
+    null;
+  if (!email && sub.id) {
+    const existingBySub = await getUserBillingByStripeSubscription(env.DB, sub.id);
+    if (existingBySub) email = existingBySub.email;
+  }
+  if (!email && customerId) {
+    const existingByCust = await getUserBillingByStripeCustomer(env.DB, customerId);
+    if (existingByCust) email = existingByCust.email;
+  }
+  if (!email) return false;
+
+  const active = isSubscriptionActiveStatus(sub.status);
+  const plan = active ? inferPlanFromStripeSubscription(sub) : "free";
+  const { startMs, endMs } = extractSubscriptionPeriodMs(sub);
+  await upsertUserBillingFromStripe(env.DB, {
+    email,
+    plan,
+    stripeCustomerId: customerId,
+    stripeSubscriptionId: sub.id,
+    subscriptionStatus: sub.status,
+    currentPeriodStart: startMs,
+    currentPeriodEnd: endMs,
+    clearBudgetExhausted: active,
+  });
+  return true;
+};
+
+app.post("/api/stripe/webhook", async (c) => {
+  const webhookSecret = c.env.STRIPE_WEBHOOK_SECRET?.trim();
+  if (!webhookSecret) {
+    return c.json({ error: "Stripe webhook is not configured" }, 503);
+  }
+  const rawBody = await c.req.text();
+  const valid = await verifyStripeWebhookSignature({
+    rawBody,
+    signatureHeader: c.req.header("stripe-signature"),
+    webhookSecret,
+  });
+  if (!valid) {
+    return c.json({ error: "Invalid Stripe signature" }, 400);
+  }
+
+  let event: {
+    type?: string;
+    data?: { object?: Record<string, unknown> };
+  };
+  try {
+    event = JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: "Invalid JSON payload" }, 400);
+  }
+
+  const eventType = event.type ?? "";
+  const obj = event.data?.object ?? {};
+
+  if (eventType === "checkout.session.completed") {
+    if (!isDeclareStripeMetadata(obj.metadata)) {
+      return c.json({ received: true, ignored: true });
+    }
+    const email =
+      (typeof obj.client_reference_id === "string" && obj.client_reference_id) ||
+      (typeof obj.customer_email === "string" && obj.customer_email) ||
+      (typeof (obj.metadata as Record<string, unknown> | undefined)?.userEmail === "string" &&
+        String((obj.metadata as Record<string, unknown>).userEmail)) ||
+      null;
+    const customerId = typeof obj.customer === "string" ? obj.customer : null;
+    const subscriptionId =
+      typeof obj.subscription === "string" ? obj.subscription : null;
+    const metaPlan =
+      typeof (obj.metadata as Record<string, unknown> | undefined)?.plan === "string"
+        ? String((obj.metadata as Record<string, unknown>).plan)
+        : null;
+
+    if (subscriptionId && c.env.STRIPE_SECRET_KEY) {
+      const sub = await fetchStripeSubscription(
+        c.env.STRIPE_SECRET_KEY,
+        subscriptionId,
+      ).catch(() => null);
+      if (sub) {
+        await syncStripeSubscriptionToUser(c.env, sub, email);
+      } else if (email && isPaidPlanId(metaPlan)) {
+        await upsertUserBillingFromStripe(c.env.DB, {
+          email,
+          plan: metaPlan,
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: subscriptionId,
+          subscriptionStatus: "active",
+          currentPeriodStart: Date.now(),
+          clearBudgetExhausted: true,
+        });
+      }
+    } else if (email && isPaidPlanId(metaPlan)) {
+      await upsertUserBillingFromStripe(c.env.DB, {
+        email,
+        plan: metaPlan,
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: subscriptionId,
+        subscriptionStatus: "active",
+        currentPeriodStart: Date.now(),
+        clearBudgetExhausted: true,
+      });
+    }
+  } else if (
+    eventType === "customer.subscription.created" ||
+    eventType === "customer.subscription.updated" ||
+    eventType === "customer.subscription.deleted"
+  ) {
+    await syncStripeSubscriptionToUser(
+      c.env,
+      obj as unknown as StripeSubscriptionObject,
+    );
+  } else if (eventType === "invoice.paid") {
+    const subDetailsMeta =
+      (obj.subscription_details as { metadata?: unknown } | undefined)?.metadata ??
+      (
+        obj.parent as
+          | { subscription_details?: { metadata?: unknown } }
+          | undefined
+      )?.subscription_details?.metadata;
+    if (subDetailsMeta && !isDeclareStripeMetadata(subDetailsMeta)) {
+      return c.json({ received: true, ignored: true });
+    }
+    const subscriptionId =
+      typeof obj.subscription === "string"
+        ? obj.subscription
+        : typeof (
+              obj.parent as
+                | { subscription_details?: { subscription?: unknown } }
+                | undefined
+            )?.subscription_details?.subscription === "string"
+          ? String(
+              (
+                obj.parent as {
+                  subscription_details: { subscription: string };
+                }
+              ).subscription_details.subscription,
+            )
+          : null;
+    const customerEmail =
+      typeof obj.customer_email === "string" ? obj.customer_email : null;
+    if (subscriptionId && c.env.STRIPE_SECRET_KEY) {
+      const sub = await fetchStripeSubscription(
+        c.env.STRIPE_SECRET_KEY,
+        subscriptionId,
+      ).catch(() => null);
+      if (sub) {
+        await syncStripeSubscriptionToUser(c.env, sub, customerEmail);
+      }
+    }
+  }
+
+  return c.json({ received: true });
+});
+
+app.get("/api/billing/status", async (c) => {
+  const userEmail = c.get("userEmail");
+  const stripeConfigured = Boolean(c.env.STRIPE_SECRET_KEY?.trim());
+  const adminEmail = c.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
+  const isUnlimited =
+    !stripeConfigured ||
+    isUnlimitedUserEmail(userEmail, adminEmail, c.env.UNLIMITED_EMAILS);
+  const [billing, activeProjectsCount] = await Promise.all([
+    getUserBilling(c.env.DB, userEmail),
+    countActiveOwnedProjects(c.env.DB, userEmail),
+  ]);
+
+  const effectivePlan = resolveEffectivePlanId(billing);
+  const planSpec = getPlanSpec(effectivePlan);
+
+  return c.json({
+    plan: isUnlimited ? "pro" : effectivePlan,
+    planName: !stripeConfigured
+      ? "Self-hosted"
+      : isUnlimited
+        ? "Unlimited"
+        : planSpec.name,
+    isUnlimited,
+    maxActiveProjects: isUnlimited ? null : planSpec.maxActiveProjects,
+    activeProjectsCount,
+    allowCollaborators: isUnlimited ? true : planSpec.allowCollaborators,
+    currentPeriodEnd: billing.currentPeriodEnd,
+    subscriptionStatus: billing.subscriptionStatus,
+    hasStripeCustomer: Boolean(billing.stripeCustomerId),
+    stripeConfigured,
+  });
+});
+
+app.post("/api/billing/checkout", async (c) => {
+  const secretKey = c.env.STRIPE_SECRET_KEY?.trim();
+  if (!secretKey) {
+    return c.json(
+      { error: "Billing checkout is not configured on this instance." },
+      503,
+    );
+  }
+  const userEmail = c.get("userEmail");
+  const body = (await c.req.json().catch(() => ({}))) as { plan?: string };
+  if (!isPaidPlanId(body.plan)) {
+    return c.json({ error: "Choose the 'pro' plan." }, 400);
+  }
+  const billing = await getUserBilling(c.env.DB, userEmail);
+  const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  try {
+    const session = await createStripeCheckoutSession({
+      secretKey,
+      plan: "pro",
+      userEmail,
+      stripeCustomerId: billing.stripeCustomerId,
+      baseUrl,
+    });
+    return c.json({ url: session.url });
+  } catch (err) {
+    return c.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not start Stripe checkout.",
+      },
+      502,
+    );
+  }
+});
+
+app.post("/api/billing/portal", async (c) => {
+  const secretKey = c.env.STRIPE_SECRET_KEY?.trim();
+  if (!secretKey) {
+    return c.json({ error: "Billing portal is not configured yet." }, 503);
+  }
+  const userEmail = c.get("userEmail");
+  const billing = await getUserBilling(c.env.DB, userEmail);
+  if (!billing.stripeCustomerId) {
+    return c.json({ error: "No active subscription found." }, 400);
+  }
+  const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  try {
+    const portal = await createStripeBillingPortalSession({
+      secretKey,
+      stripeCustomerId: billing.stripeCustomerId,
+      baseUrl,
+    });
+    return c.json({ url: portal.url });
+  } catch (err) {
+    return c.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not open billing portal.",
+      },
+      502,
+    );
+  }
+});
+
+app.get("/api/public/movies/:token", async (c) => {
+  const token = c.req.param("token");
+  const movie = await getPublicMovieByShareToken(c.env.DB, token);
+  if (!movie) {
+    return c.json({ error: "Movie not found" }, 404);
+  }
+  return c.json({ movie });
+});
+
+app.post("/api/auth/magic-link", async (c) => {
+  const email = await getSessionEmail(c.env.DB, getCookie(c, SESSION_COOKIE));
+  if (!email) return c.json({ error: "Unauthorized" }, 401);
+  const token = await createMagicToken(
+    c.env.AUTH_SECRET,
+    7 * 24 * 60 * 60 * 1000,
+    email,
+  );
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return c.json({ url: `${origin}/auth/magic?token=${token}` });
+});
+
+// --- Founder UI API ---
+
+app.post("/api/presence", async (c) => {
+  await recordUserPresence(c.env.DB, c.get("userEmail"));
+  return c.json({ ok: true });
+});
+
+app.get("/api/push/public-key", async (c) => {
+  const vapid = await getOrCreateVapidKeys(c.env);
+  return c.json({ publicKey: vapid.publicKey });
+});
+
+app.post("/api/push/subscribe", async (c) => {
+  const userEmail = c.get("userEmail");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    endpoint?: string;
+    keys?: { p256dh?: string; auth?: string };
+  };
+  const endpoint = body.endpoint?.trim() ?? "";
+  const p256dh = body.keys?.p256dh?.trim() ?? "";
+  const auth = body.keys?.auth?.trim() ?? "";
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(endpoint);
+  } catch {
+    return c.json({ error: "Invalid push endpoint URL" }, 400);
+  }
+  if (parsedUrl.protocol !== "https:") {
+    return c.json({ error: "Push endpoint must use HTTPS" }, 400);
+  }
+  if (!p256dh || !auth || p256dh.length > 200 || auth.length > 100) {
+    return c.json({ error: "Invalid push subscription keys" }, 400);
+  }
+
+  await upsertPushSubscription(c.env.DB, {
+    userEmail,
+    endpoint,
+    p256dh,
+    auth,
+    userAgent: c.req.header("user-agent") ?? null,
+  });
+  return c.json({ ok: true });
+});
+
+app.delete("/api/push/subscribe", async (c) => {
+  const userEmail = c.get("userEmail");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    endpoint?: string;
+  };
+  const endpoint = body.endpoint?.trim() ?? "";
+  if (!endpoint) {
+    return c.json({ error: "endpoint is required" }, 400);
+  }
+  await deletePushSubscription(c.env.DB, userEmail, endpoint);
+  return c.json({ ok: true });
+});
+
+app.get("/api/projects", async (c) => {
+  const viewerEmail = c.get("userEmail");
+  const tokenProjectId = c.get("tokenProjectId");
+  const [allProjects, allAssignedIssues] = await Promise.all([
+    listProjects(c.env.DB, viewerEmail),
+    listAssignedIssues(c.env.DB, viewerEmail),
+  ]);
+  const projects = tokenProjectId
+    ? allProjects.filter((p) => p.id === tokenProjectId)
+    : allProjects;
+  const assignedIssues = tokenProjectId
+    ? allAssignedIssues.filter((i) => i.projectId === tokenProjectId)
+    : allAssignedIssues;
+  return c.json({ projects, assignedIssues });
+});
+
+app.post("/api/projects", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const body = (await c.req.json()) as {
+    name?: string;
+    initialContent?: string;
+  };
+  if (!body.name?.trim()) {
+    return c.json({ error: "Project name is required" }, 400);
+  }
+
+  const stripeConfigured = Boolean(c.env.STRIPE_SECRET_KEY?.trim());
+  const adminEmail = c.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
+  if (
+    stripeConfigured &&
+    !isUnlimitedUserEmail(actorEmail, adminEmail, c.env.UNLIMITED_EMAILS)
+  ) {
+    const [billing, activeCount] = await Promise.all([
+      getUserBilling(c.env.DB, actorEmail),
+      countActiveOwnedProjects(c.env.DB, actorEmail),
+    ]);
+    const effectivePlan = resolveEffectivePlanId(billing);
+    const planSpec = getPlanSpec(effectivePlan);
+    if (
+      planSpec.maxActiveProjects !== null &&
+      activeCount >= planSpec.maxActiveProjects
+    ) {
+      return c.json(
+        {
+          error:
+            "Free plan includes 1 active project. Upgrade to Pro ($5/mo) for unlimited projects and team collaborators.",
+          code: "project_limit_reached",
+        },
+        402,
+      );
+    }
+  }
+  const content =
+    body.initialContent?.trim() || `# ${body.name.trim()}\n\n`;
+
+  const created = await createProject(c.env.DB, {
+    name: body.name,
+    ownerEmail: actorEmail,
+    initialContent: content,
+  });
+
+  if (body.initialContent?.trim()) {
+    await wakeProjectAgents(c.env, created.project, {
+      kind: "doc.created",
+      reason: "Initial declaration (doc@v1)",
+      actorEmail,
+      causeEventId: created.event.id,
+      eventMetadata: { version: 1 },
+      taskDescription: `New project "${created.project.name}" declared (doc@v1). Review Goals, Constraints, and Strategy.`,
+    });
+  }
+
+  return c.json({ project: created.project }, 201);
+});
+
+const formatIntervalLabel = (minutes: number): string => {
+  if (minutes % (24 * 60) === 0) {
+    const days = minutes / (24 * 60);
+    return days === 1 ? "daily" : `every ${days}d`;
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 ? "hourly" : `every ${hours}h`;
+  }
+  return `every ${minutes}m`;
+};
+
+app.get("/api/projects/:id", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const { project, role: viewerRole } = access;
+
+  const [
+    versions,
+    issues,
+    members,
+    secrets,
+    runs,
+    events,
+    movieHighlights,
+    locks,
+    webhooks,
+    schedules,
+    connectedWatchers,
+    latestWakeEventId,
+  ] = await Promise.all([
+    getDocVersions(c.env.DB, project.id),
+    getIssuesWithComments(c.env.DB, project.id, actorEmail),
+    listProjectMembers(c.env.DB, project.id),
+    listVaultSecrets(c.env.DB, project.id),
+    listAgentRuns(c.env.DB, project.id, 25),
+    listEvents(c.env.DB, project.id, 150),
+    listProjectMovieHighlights(c.env.DB, project.id),
+    listActiveProjectLocks(c.env.DB, project.id),
+    listProjectWebhooks(c.env.DB, project.id),
+    listProjectSchedules(c.env.DB, project.id),
+    listConnectedAgentWatchers(c.env.DB, project.id),
+    getLatestWakeEventId(c.env.DB, project.id),
+  ]);
+
+  const scheduledWakeups: ScheduledWakeup[] =
+    project.status === "active"
+      ? schedules
+          .filter((s) => s.enabled)
+          .map((s) => ({
+            id: `schedule:${s.id}`,
+            at: s.nextRunAt,
+            source: "task" as const,
+            label: s.name,
+            issueNumber: null,
+            recurrence: formatIntervalLabel(s.intervalMinutes),
+          }))
+      : [];
+
+  const detail: ProjectDetail = {
+    project: {
+      ...project,
+      claireChatLink: null,
+      claireConversationsLink: null,
+    },
+    viewerRole,
+    members,
+    versions,
+    issues,
+    secrets,
+    runs,
+    locks,
+    webhooks,
+    schedules,
+    connectedWatchers,
+    events,
+    movieHighlights,
+    scheduledWakeups,
+    latestWakeEventId,
+  };
+  return c.json(detail);
+});
+
+app.post("/api/projects/:id/members", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.role !== "admin") {
+    return c.json({ error: "Only project admins can invite collaborators" }, 403);
+  }
+  const stripeConfigured = Boolean(c.env.STRIPE_SECRET_KEY?.trim());
+  const adminEmail = c.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
+  if (
+    stripeConfigured &&
+    !isUnlimitedUserEmail(access.project.ownerEmail, adminEmail, c.env.UNLIMITED_EMAILS)
+  ) {
+    const ownerBilling = await getUserBilling(c.env.DB, access.project.ownerEmail);
+    const ownerPlan = getPlanSpec(resolveEffectivePlanId(ownerBilling));
+    if (!ownerPlan.allowCollaborators) {
+      return c.json(
+        {
+          error: "Team collaborators require Pro ($5/mo).",
+          code: "collaborator_limit_reached",
+        },
+        402,
+      );
+    }
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    role?: ProjectMemberRole;
+  };
+  const email = normalizeEmail(body.email ?? "");
+  if (!isValidEmail(email)) {
+    return c.json({ error: "Enter a valid email address" }, 400);
+  }
+  const role: ProjectMemberRole = body.role === "admin" ? "admin" : "member";
+
+  const { member, event: inviteEvent } = await inviteProjectMember(c.env.DB, {
+    projectId: access.project.id,
+    email,
+    role,
+    invitedBy: actorEmail,
+  });
+
+  const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  const nextPath = `/projects/${encodeURIComponent(access.project.slug)}`;
+  const inviteUrl = c.env.AUTH_SECRET
+    ? `${baseUrl}/auth/magic?token=${encodeURIComponent(
+        await createMagicToken(c.env.AUTH_SECRET, INVITE_LINK_TTL_MS, email),
+      )}&next=${encodeURIComponent(nextPath)}`
+    : `${baseUrl}${nextPath}`;
+
+  const emailRes = await sendCollaboratorInviteEmail(c.env, {
+    to: email,
+    invitedBy: actorEmail,
+    projectName: access.project.name,
+    role,
+    inviteUrl,
+    ttlDays: Math.round(INVITE_LINK_TTL_MS / (24 * 60 * 60 * 1000)),
+  });
+
+  if (!emailRes.sent) {
+    console.error("[invite] failed sending invite email", {
+      projectId: access.project.id,
+      to: email,
+      ...emailRes,
+    });
+  }
+
+  await appendEvent(c.env.DB, {
+    projectId: access.project.id,
+    actor: "system",
+    action: emailRes.sent ? "email.sent" : "email.failed",
+    summary: emailRes.sent
+      ? `Emailed invite to ${email}`
+      : `Invite email to ${email} not sent (${emailRes.error ?? emailRes.skipped ?? "unknown"})`,
+    targetType: "member",
+    targetId: email,
+    causeEventId: inviteEvent.id,
+    metadata: {
+      to: email,
+      role,
+      invitedBy: actorEmail,
+      ...(emailRes.error ? { error: emailRes.error } : {}),
+      ...(emailRes.skipped ? { skipped: emailRes.skipped } : {}),
+    },
+  }).catch(() => {});
+
+  return c.json(
+    {
+      member,
+      emailSent: emailRes.sent,
+      ...(emailRes.sent
+        ? {}
+        : { emailError: emailRes.error ?? emailRes.skipped ?? "Email delivery failed" }),
+    },
+    201,
+  );
+});
+
+app.patch("/api/projects/:id/members/:email", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.role !== "admin") {
+    return c.json({ error: "Only project admins can manage collaborators" }, 403);
+  }
+  const targetEmail = normalizeEmail(decodeURIComponent(c.req.param("email")));
+  const body = (await c.req.json().catch(() => ({}))) as {
+    role?: ProjectMemberRole;
+  };
+  if (body.role !== "admin" && body.role !== "member") {
+    return c.json({ error: "Role must be 'admin' or 'member'" }, 400);
+  }
+  try {
+    const res = await updateProjectMemberRole(c.env.DB, {
+      projectId: access.project.id,
+      email: targetEmail,
+      role: body.role,
+      actorEmail,
+    });
+    return c.json({ member: res.member });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.delete("/api/projects/:id/members/:email", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.role !== "admin") {
+    return c.json({ error: "Only project admins can remove collaborators" }, 403);
+  }
+  const targetEmail = normalizeEmail(decodeURIComponent(c.req.param("email")));
+  try {
+    await removeProjectMember(c.env.DB, {
+      projectId: access.project.id,
+      email: targetEmail,
+      actorEmail,
+    });
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.post("/api/projects/:id/secrets", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot modify secrets on a killed project" }, 400);
+  }
+  const body = (await c.req.json()) as {
+    name?: string;
+    value?: string;
+    hosts?: string[];
+  };
+  try {
+    const res = await upsertVaultSecret(c.env.DB, getVaultKey(c.env), {
+      projectId: project.id,
+      actorEmail,
+      name: body.name ?? "",
+      value: body.value ?? "",
+      hosts: Array.isArray(body.hosts) ? body.hosts : [],
+    });
+
+    await recordUserPresence(c.env.DB, c.get("userEmail"));
+
+    if (project.status === "active") {
+      await wakeProjectAgents(c.env, project, {
+        kind: "vault.updated",
+        reason: `Vault secret "${res.secret.name}" added`,
+        actorEmail,
+        causeEventId: res.event.id,
+        eventMetadata: {
+          secretName: res.secret.name,
+          hosts: res.secret.hosts,
+        },
+        taskDescription: `Vault secret "${res.secret.name}"${
+          res.secret.hosts.length > 0
+            ? ` (hosts: ${res.secret.hosts.join(", ")})`
+            : ""
+        } was added for live Safescript widgets and hosted webhooks.`,
+      });
+    }
+
+    return c.json(res, 201);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.patch("/api/projects/:id/secrets/:secretId", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot modify secrets on a killed project" }, 400);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    hosts?: unknown;
+    wake?: boolean;
+  };
+  if (!Array.isArray(body.hosts)) {
+    return c.json({ error: "Allowed hosts list is required" }, 400);
+  }
+  const hosts = body.hosts.filter((h): h is string => typeof h === "string");
+  try {
+    const res = await updateVaultSecretHosts(c.env.DB, getVaultKey(c.env), {
+      projectId: project.id,
+      secretId: c.req.param("secretId"),
+      actorEmail,
+      hosts,
+    });
+
+    await recordUserPresence(c.env.DB, actorEmail);
+
+    if (res.changed && body.wake !== false && project.status === "active" && res.event) {
+      await wakeProjectAgents(c.env, project, {
+        kind: "vault.updated",
+        reason: `Vault secret "${res.secret.name}" hosts updated`,
+        actorEmail,
+        causeEventId: res.event.id,
+        eventMetadata: {
+          secretName: res.secret.name,
+          hosts: res.secret.hosts,
+        },
+      });
+    }
+
+    return c.json({
+      secret: res.secret,
+      changed: res.changed,
+      event: res.event,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return c.json({ error: message }, message === "Secret not found" ? 404 : 400);
+  }
+});
+
+app.delete("/api/projects/:id/secrets/:secretId", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  try {
+    const deleted = await deleteVaultSecret(
+      c.env.DB,
+      project.id,
+      c.req.param("secretId"),
+      actorEmail,
+    );
+    return c.json({ ok: true, event: deleted.event });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.patch("/api/projects/:id", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.role !== "admin") {
+    return c.json({ error: "Only project admins can rename a project" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    name?: unknown;
+  };
+  if (typeof body.name !== "string") {
+    return c.json({ error: "Project name is required" }, 400);
+  }
+  try {
+    const res = await renameProject(c.env.DB, {
+      project: access.project,
+      name: body.name,
+      actorEmail: c.get("userEmail"),
+    });
+    return c.json({ project: res.project, changed: res.changed });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.patch("/api/projects/:id/settings", async (c) => {
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json()) as {
+    repoSlug?: string | null;
+    maxOpenIssues?: number;
+    maxHumanIssues?: number;
+    status?: "active" | "paused";
+  };
+
+  const now = Date.now();
+  await c.env.DB
+    .prepare(
+      `UPDATE projects
+       SET repo_slug = ?, max_open_issues = ?, max_human_issues = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(
+      body.repoSlug !== undefined ? body.repoSlug?.trim() || null : project.repoSlug,
+      body.maxOpenIssues ?? project.maxOpenIssues,
+      body.maxHumanIssues ?? project.maxHumanIssues,
+      body.status ?? project.status,
+      now,
+      project.id,
+    )
+    .run();
+
+  const actorEmail = c.get("userEmail");
+  await appendEvent(c.env.DB, {
+    projectId: project.id,
+    actor: actorEmail,
+    action: "project.updated",
+    summary: "Updated project settings",
+    targetType: "project",
+    targetId: project.id,
+  });
+
+  return c.json({ project: await getProjectById(c.env.DB, project.id) });
+});
+
+app.post("/api/projects/:id/doc", async (c) => {
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot edit a killed project" }, 400);
+  }
+
+  const body = (await c.req.json()) as {
+    content?: string;
+    commitMessage?: string;
+    reason?: string;
+    wakeClaire?: boolean;
+    baseVersion?: number;
+  };
+  if (typeof body.content !== "string" || !body.content.trim()) {
+    return c.json({ error: "Document content is required" }, 400);
+  }
+  if (hasConflictMarkers(body.content)) {
+    return c.json(
+      { error: "Resolve merge conflict markers (<<<<<<< / ======= / >>>>>>>) before saving." },
+      400,
+    );
+  }
+
+  const actorEmail = c.get("userEmail");
+  await recordUserPresence(c.env.DB, actorEmail);
+
+  let contentToCommit = body.content;
+  let merged = false;
+  let mergedFromVersion: number | null = null;
+  let mergedWithVersion: number | null = null;
+
+  const baseVersion =
+    typeof body.baseVersion === "number" &&
+    Number.isInteger(body.baseVersion) &&
+    body.baseVersion > 0
+      ? body.baseVersion
+      : null;
+
+  if (baseVersion != null) {
+    const latest = await getLatestDocVersion(c.env.DB, project.id);
+    if (latest && latest.version > baseVersion) {
+      const baseDoc = await getDocVersionByNumber(
+        c.env.DB,
+        project.id,
+        baseVersion,
+      );
+      if (baseDoc) {
+        const mergeResult = mergeThreeWay(
+          baseDoc.content,
+          latest.content,
+          body.content,
+          {
+            oursLabel: "Your draft",
+            theirsLabel: `v${latest.version} (${latest.author})`,
+          },
+        );
+        if (mergeResult.hasConflicts) {
+          return c.json(
+            {
+              error: `Conflicting edits with v${latest.version} (${latest.author}). Resolve the ${mergeResult.conflictCount} conflict${mergeResult.conflictCount === 1 ? "" : "s"} in the editor and save again.`,
+              conflict: true,
+              latestVersion: latest.version,
+              latestAuthor: latest.author,
+              latestContent: latest.content,
+              mergedContent: mergeResult.merged,
+              conflictCount: mergeResult.conflictCount,
+            },
+            409,
+          );
+        }
+        contentToCommit = mergeResult.merged;
+        merged = true;
+        mergedFromVersion = baseVersion;
+        mergedWithVersion = latest.version;
+      } else {
+        return c.json(
+          {
+            error: `Document advanced to v${latest.version}. Reload and merge your changes before saving.`,
+            conflict: true,
+            latestVersion: latest.version,
+            latestAuthor: latest.author,
+            latestContent: latest.content,
+            mergedContent: `<<<<<<< Your draft\n${body.content}\n=======\n${latest.content}\n>>>>>>> v${latest.version} (${latest.author})`,
+            conflictCount: 1,
+          },
+          409,
+        );
+      }
+    }
+  }
+
+  const { version, previous, event } = await commitDocVersion(
+    c.env.DB,
+    project.id,
+    contentToCommit,
+    actorEmail,
+    {
+      message: body.commitMessage,
+      reason: body.reason,
+    },
+  );
+
+  const refreshed = (await getProjectById(c.env.DB, project.id))!;
+  const diff = previous
+    ? formatUnifiedDiff(previous.content, version.content, {
+        context: 2,
+        maxChars: 6000,
+      })
+    : version.content;
+
+  if (body.wakeClaire !== false && refreshed.status === "active") {
+    await wakeProjectAgents(c.env, refreshed, {
+      kind: "doc.updated",
+      reason: `Document updated to doc@v${version.version}`,
+      actorEmail,
+      causeEventId: event.id,
+      eventMetadata: {
+        version: version.version,
+        previousVersion: previous?.version ?? 0,
+        commitMessage: version.commitMessage,
+      },
+      taskDescription: `Document updated to doc@v${version.version} ("${version.commitMessage}").\n\nDiff from v${previous?.version ?? 0}:\n\`\`\`diff\n${diff.slice(0, 6000)}\n\`\`\``,
+    });
+  }
+
+  return c.json(
+    {
+      version,
+      event,
+      merged,
+      mergedFromVersion,
+      mergedWithVersion,
+    },
+    201,
+  );
+});
+
+app.post("/api/projects/:id/widgets/run", async (c) => {
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    code?: string;
+    forceRefresh?: boolean;
+  };
+  if (typeof body.code !== "string" || !body.code.trim()) {
+    return c.json({ error: "Widget code is required" }, 400);
+  }
+  try {
+    const widget = await runProjectDocumentWidget(c.env, {
+      projectId: project.id,
+      code: body.code,
+      forceRefresh: Boolean(body.forceRefresh),
+    });
+    return c.json({ widget });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+const handleManualWake = async (c: AppContext) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id") ?? "");
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status !== "active") {
+    return c.json(
+      { error: `Project is ${project.status}; agents cannot be woken.` },
+      400,
+    );
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { prompt?: string };
+  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  if (prompt.length > MAX_DIRECT_WAKE_PROMPT_LENGTH) {
+    return c.json(
+      {
+        error: `Message is too long (max ${MAX_DIRECT_WAKE_PROMPT_LENGTH.toLocaleString()} characters).`,
+      },
+      400,
+    );
+  }
+  const payload = buildDirectWakePayload({ actorEmail, prompt });
+  const result = await wakeProjectAgents(c.env, project, {
+    kind: prompt ? "manual.request" : "manual.ping",
+    reason: payload.reason,
+    actorEmail,
+    eventMetadata: payload.eventMetadata,
+    taskDescription: payload.taskDescription,
+  });
+  return c.json(result);
+};
+
+app.post("/api/projects/:id/wake", handleManualWake);
+app.post("/api/projects/:id/claire/wake", handleManualWake);
+
+app.post("/api/projects/:id/movie-highlights/generate", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status !== "active") {
+    return c.json(
+      { error: `Project is ${project.status}; agents cannot be woken.` },
+      400,
+    );
+  }
+  const result = await wakeProjectAgents(c.env, project, {
+    kind: "movie.highlights_requested",
+    reason: "Curate project movie highlights",
+    actorEmail,
+    eventMetadata: { requestedBy: actorEmail, kind: "movie_highlights" },
+    taskDescription: `Curate a 6–14 beat highlight reel for "${project.name}": read movie material, pick the key moments (directive, swarm, shipped, time_jump, metric, pivot) in plain English with eventIds and issueNumbers, and save them via save_movie_highlights.`,
+  });
+  return c.json(result);
+});
+
+app.post("/api/projects/:id/movie-share", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    cutId?: string;
+    ogImage?: string;
+  };
+  try {
+    const { cutId, shareToken, sharedAt } = await enableProjectMovieShare(
+      c.env.DB,
+      project.id,
+      body.cutId,
+      body.ogImage,
+    );
+    const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+    const shareUrl = `${origin}/m/${shareToken}`;
+    await appendEvent(c.env.DB, {
+      projectId: project.id,
+      actor: actorEmail,
+      action: "movie.shared",
+      summary: "Enabled public link for project movie",
+      metadata: { cutId, shareUrl },
+    });
+    return c.json({ cutId, shareToken, sharedAt, shareUrl });
+  } catch (err) {
+    return c.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not create public movie link.",
+      },
+      400,
+    );
+  }
+});
+
+app.delete("/api/projects/:id/movie-share", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as { cutId?: string };
+  await disableProjectMovieShare(c.env.DB, project.id, body.cutId);
+  await appendEvent(c.env.DB, {
+    projectId: project.id,
+    actor: actorEmail,
+    action: "movie.unshared",
+    summary: "Disabled public project movie link",
+    metadata: body.cutId ? { cutId: body.cutId } : undefined,
+  });
+  return c.json({ ok: true });
+});
+
+app.delete("/api/projects/:id", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.role !== "admin") {
+    return c.json({ error: "Only project admins can delete a project" }, 403);
+  }
+  const { project } = access;
+  const body = (await c.req.json().catch(() => ({}))) as {
+    confirmName?: string;
+  };
+  if ((body.confirmName ?? "").trim() !== project.name) {
+    return c.json(
+      { error: `Type "${project.name}" exactly to confirm permanent deletion.` },
+      400,
+    );
+  }
+  await deleteProject(c.env, project);
+  return c.json({ ok: true, deletedId: project.id });
+});
+
+app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json()) as {
+    body?: string;
+    reassignToClaire?: boolean;
+  };
+  if (!body.body?.trim()) {
+    return c.json({ error: "Comment body is required" }, 400);
+  }
+
+  const res = await addIssueComment(c.env.DB, {
+    projectId: project.id,
+    issueId: c.req.param("issueId"),
+    author: actorEmail,
+    body: body.body,
+    reassignTo: body.reassignToClaire ? "bot" : undefined,
+    reassignLabel: body.reassignToClaire ? "claire" : undefined,
+  });
+
+  await Promise.all([
+    markIssueRead(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: res.issue.id,
+      readAt: res.comment.createdAt,
+    }),
+    recordUserPresence(c.env.DB, actorEmail),
+  ]);
+
+  if (project.status === "active") {
+    await wakeProjectAgents(c.env, project, {
+      kind: "issue.human_replied",
+      reason: `Reply on #${res.issue.number}: ${body.body.trim().slice(0, 100)}`,
+      actorEmail,
+      causeEventId: res.event.id,
+      eventMetadata: {
+        issueId: res.issue.id,
+        issueNumber: res.issue.number,
+        issueTitle: res.issue.title,
+        commentId: res.comment.id,
+      },
+      taskDescription: `${actorEmail} replied on issue #${res.issue.number} ("${res.issue.title}"):\n\n"${body.body.trim()}"`,
+    });
+  }
+
+  return c.json(res, 201);
+});
+
+app.post("/api/projects/:id/issues/:issueId/override", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json()) as { reason?: string };
+  try {
+    const res = await overrideIssueByHuman(c.env.DB, {
+      projectId: project.id,
+      issueId: c.req.param("issueId"),
+      actorEmail,
+      reason: body.reason ?? "",
+    });
+    await finishAgentRun(c.env.DB, {
+      projectId: project.id,
+      role: "worker",
+      issueId: res.issue.id,
+      status: "done",
+      summary: "Overridden by owner",
+    });
+    return c.json(res);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.post("/api/projects/:id/issues/read-all", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    issueIds?: string[];
+  };
+  const readAt = await markAllIssuesRead(c.env.DB, {
+    userEmail: actorEmail,
+    projectId: project.id,
+    issueIds: Array.isArray(body.issueIds) ? body.issueIds : undefined,
+  });
+  return c.json({ ok: true, readAt });
+});
+
+app.post("/api/projects/:id/issues/:issueId/read", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  try {
+    const lastReadAt = await markIssueRead(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: c.req.param("issueId"),
+    });
+    return c.json({ ok: true, lastReadAt });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      404,
+    );
+  }
+});
+
+app.post("/api/projects/:id/issues/:issueId/unread", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  try {
+    await markIssueUnread(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: c.req.param("issueId"),
+    });
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      404,
+    );
+  }
+});
+
+// --- Agent Control Plane (tokens, state, SSE wake stream, locks, webhooks, schedules) ---
+registerControlPlaneRoutes(app, { getProjectAccess, runInBackground });
+
+const escapeHtmlAttr = (value: string): string =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+// Serve explainer video with proper HTTP Range (206 Partial Content) support for Safari/iOS seeking
+app.on(["GET", "HEAD"], "/declare-explainer.mp4", async (c) => {
+  const assetUrl = new URL("/declare-explainer.mp4", c.req.url);
+  const assetRes = await c.env.ASSETS.fetch(new Request(assetUrl.toString()));
+  if (!assetRes.ok) return assetRes;
+
+  const contentType = assetRes.headers.get("content-type") || "video/mp4";
+  const etag = assetRes.headers.get("etag");
+  const baseHeaders: Record<string, string> = {
+    "Content-Type": contentType,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "public, max-age=86400",
+    ...(etag ? { ETag: etag } : {}),
+  };
+
+  const rangeHeader = c.req.header("range");
+  if (!rangeHeader) {
+    const contentLength = assetRes.headers.get("content-length");
+    if (contentLength) baseHeaders["Content-Length"] = contentLength;
+    return new Response(c.req.method === "HEAD" ? null : assetRes.body, {
+      status: 200,
+      headers: baseHeaders,
+    });
+  }
+
+  const bytes = await assetRes.arrayBuffer();
+  const total = bytes.byteLength;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match || (!match[1] && !match[2])) {
+    return new Response(null, {
+      status: 416,
+      headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+    });
+  }
+
+  let start: number;
+  let end: number;
+  if (!match[1]) {
+    const suffix = Number.parseInt(match[2], 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) {
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+      });
+    }
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else {
+    start = Number.parseInt(match[1], 10);
+    end = match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
+  }
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
+    return new Response(null, {
+      status: 416,
+      headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+    });
+  }
+
+  const chunk = bytes.slice(start, end + 1);
+  return new Response(c.req.method === "HEAD" ? null : chunk, {
+    status: 206,
+    headers: {
+      ...baseHeaders,
+      "Content-Range": `bytes ${start}-${end}/${total}`,
+      "Content-Length": String(chunk.byteLength),
+    },
+  });
+});
+
+// Project-specific movie-frame social preview image (1200x630)
+app.get("/m/:token/og.png", async (c) => {
+  const token = c.req.param("token");
+  const img = await getPublicMovieOgImageByShareToken(c.env.DB, token).catch(
+    () => null,
+  );
+  if (img) {
+    return new Response(img.bytes.buffer as ArrayBuffer, {
+      status: 200,
+      headers: {
+        "Content-Type": img.mimeType,
+        "Cache-Control": "public, max-age=3600",
+      },
+    });
+  }
+  const fallbackUrl = new URL("/og.png", c.req.url);
+  return c.env.ASSETS.fetch(new Request(fallbackUrl.toString()));
+});
+
+// Public shared project movie link with dynamic Open Graph preview tags
+app.get("/m/:token", async (c) => {
+  const token = c.req.param("token");
+  const indexUrl = new URL("/index.html", c.req.url);
+  const assetRes = await c.env.ASSETS.fetch(new Request(indexUrl.toString()));
+  if (!assetRes.ok) return assetRes;
+
+  const meta = await getPublicMovieMetaByShareToken(c.env.DB, token).catch(
+    () => null,
+  );
+  if (!meta) return assetRes;
+
+  const html = await assetRes.text();
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  const title = `${meta.projectName} — Project Movie · declare`;
+  const description =
+    meta.subtitle ||
+    `Watch the AI-curated highlight reel of ${meta.projectName} on declare.`;
+  const shareUrl = `${origin}/m/${encodeURIComponent(token)}`;
+  const ogImageUrl = meta.hasOgImage
+    ? `${origin}/m/${encodeURIComponent(token)}/og.png?v=${meta.sharedAt || 1}`
+    : `${origin}/og.png`;
+  const ogImageType = meta.ogImageMime || "image/png";
+  const ogImageAlt = `${meta.projectName} — Project Movie frame`;
+
+  const escTitle = escapeHtmlAttr(title);
+  const escDesc = escapeHtmlAttr(description);
+  const escUrl = escapeHtmlAttr(shareUrl);
+  const escImg = escapeHtmlAttr(ogImageUrl);
+  const escImgAlt = escapeHtmlAttr(ogImageAlt);
+
+  const updatedHtml = html
+    .replace(/<title>[^<]*<\/title>/i, `<title>${escTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"[\s\S]*?\/>/i,
+      `<meta name="description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:url"[\s\S]*?\/>/i,
+      `<meta property="og:url" content="${escUrl}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:title"[\s\S]*?\/>/i,
+      `<meta property="og:title" content="${escTitle}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:description"[\s\S]*?\/>/i,
+      `<meta property="og:description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image"[\s\S]*?\/>/i,
+      `<meta property="og:image" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image:secure_url"[\s\S]*?\/>/i,
+      `<meta property="og:image:secure_url" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image:type"[\s\S]*?\/>/i,
+      `<meta property="og:image:type" content="${ogImageType}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image:alt"[\s\S]*?\/>/i,
+      `<meta property="og:image:alt" content="${escImgAlt}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:title"[\s\S]*?\/>/i,
+      `<meta name="twitter:title" content="${escTitle}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:description"[\s\S]*?\/>/i,
+      `<meta name="twitter:description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:image"[\s\S]*?\/>/i,
+      `<meta name="twitter:image" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:image:alt"[\s\S]*?\/>/i,
+      `<meta name="twitter:image:alt" content="${escImgAlt}" />`,
+    );
+
+  const headers = new Headers(assetRes.headers);
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  return new Response(updatedHtml, { status: 200, headers });
+});
+
+// CLI installer scripts (macOS/Linux: curl -fsSL <origin>/install.sh | sh, Windows: irm <origin>/install.ps1 | iex)
+app.get("/install.sh", (c) => {
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return new Response(buildCliInstallScript(origin), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/x-shellscript; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+});
+
+app.get("/install.ps1", (c) => {
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return new Response(buildCliInstallPowerShellScript(origin), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+});
+
+// Fallback to static SPA assets
+app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
+
+export default {
+  fetch: app.fetch,
+  scheduled: async (_event: ScheduledEvent, env: Env, ctx: ExecutionContext) => {
+    ctx.waitUntil(runCronTick(env));
+  },
+};

@@ -1,0 +1,871 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight,
+  CircleDot,
+  CornerDownLeft,
+  List,
+  Send,
+  X,
+} from "lucide-react";
+import type { AgentRun, AssignedIssueSummary, ProjectSummary } from "../types";
+import {
+  buildPaletteOptions,
+  findFirstEnabledOptionIndex,
+  formatAssignedIssuesLeftLabel,
+  isPaletteOptionDisabled,
+  stepEnabledOptionIndex,
+  type PaletteOption,
+} from "../lib/commandPalette";
+import { VoiceInputButton } from "./VoiceInputButton";
+
+interface CommandPaletteModalProps {
+  projects: ProjectSummary[];
+  currentProject: Pick<ProjectSummary, "id" | "name" | "status"> | null;
+  isAssignedIssuesView: boolean;
+  recentProjectIds: string[];
+  nextAssignedIssue: AssignedIssueSummary | null;
+  assignedIssuesCount: number;
+  unreadAssignedCount: number;
+  activeRun: AgentRun | null;
+  isMac: boolean;
+  onClose: () => void;
+  onSelectProject: (projectId: string) => void;
+  onJumpToIssue: (issue: AssignedIssueSummary) => void;
+  onOpenAssignedIssues: () => void;
+  onSendToClaire: (prompt: string) => Promise<void>;
+  onBroadcastToAllProjects?: (prompt: string) => Promise<void>;
+}
+
+export const CommandPaletteModal = ({
+  projects,
+  currentProject,
+  isAssignedIssuesView,
+  recentProjectIds,
+  nextAssignedIssue,
+  assignedIssuesCount,
+  unreadAssignedCount,
+  activeRun,
+  isMac,
+  onClose,
+  onSelectProject,
+  onJumpToIssue,
+  onOpenAssignedIssues,
+  onSendToClaire,
+  onBroadcastToAllProjects,
+}: CommandPaletteModalProps) => {
+  const [input, setInput] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [sending, setSending] = useState(false);
+  const [confirmingBroadcast, setConfirmingBroadcast] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const isKilled = currentProject?.status === "killed";
+  const activeProjects = useMemo(
+    () => projects.filter((p) => p.status === "active"),
+    [projects],
+  );
+  const canSendToClaire = Boolean(currentProject) && !isKilled;
+  const canBroadcastAll =
+    isAssignedIssuesView &&
+    !currentProject &&
+    activeProjects.length > 0 &&
+    Boolean(onBroadcastToAllProjects);
+  const trimmed = input.trim();
+  const isRequest = trimmed.length > 0;
+  const isMultiline = input.includes("\n");
+  const hasOtherProjects = projects.some((p) => p.id !== currentProject?.id);
+
+  const options = useMemo(
+    () =>
+      buildPaletteOptions({
+        projects,
+        currentProjectId: currentProject?.id ?? null,
+        currentProjectKilled: isKilled,
+        recentProjectIds,
+        nextAssignedIssue,
+        isAssignedIssuesView,
+        rawInput: input,
+      }),
+    [
+      projects,
+      currentProject?.id,
+      isKilled,
+      recentProjectIds,
+      nextAssignedIssue,
+      isAssignedIssuesView,
+      input,
+    ],
+  );
+
+  const firstEnabledIndex = useMemo(
+    () => findFirstEnabledOptionIndex(options),
+    [options],
+  );
+  const enabledOptionCount = useMemo(
+    () => options.filter((o) => !isPaletteOptionDisabled(o)).length,
+    [options],
+  );
+  const safeActiveIndex =
+    activeIndex >= 0 &&
+    activeIndex < options.length &&
+    !isPaletteOptionDisabled(options[activeIndex])
+      ? activeIndex
+      : firstEnabledIndex;
+  const selectedOption: PaletteOption | null =
+    safeActiveIndex >= 0 ? options[safeActiveIndex] : null;
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, []);
+
+  // Reset highlighted option and broadcast confirmation whenever the query changes
+  useEffect(() => {
+    setActiveIndex(0);
+    setConfirmingBroadcast(false);
+  }, [input]);
+
+  // Keep keyboard-selected row visible inside the scroll container
+  useEffect(() => {
+    if (safeActiveIndex < 0) return;
+    optionRefs.current[safeActiveIndex]?.scrollIntoView({ block: "nearest" });
+  }, [safeActiveIndex]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !sending) {
+        e.preventDefault();
+        if (confirmingBroadcast) {
+          setConfirmingBroadcast(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, sending, confirmingBroadcast]);
+
+  // Auto-grow textarea from 1 line up to 180px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
+
+  const canSendMessage = canSendToClaire && isRequest;
+  const canBroadcastMessage = canBroadcastAll && isRequest;
+
+  const handleSendToClaire = async () => {
+    if (sending || !canSendMessage) return;
+    setSending(true);
+    setError(null);
+    try {
+      await onSendToClaire(trimmed);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not queue message for agent.",
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleBroadcastAll = async () => {
+    if (sending || !canBroadcastMessage || !onBroadcastToAllProjects) return;
+    if (!confirmingBroadcast) {
+      setConfirmingBroadcast(true);
+      setError(null);
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      await onBroadcastToAllProjects(trimmed);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not broadcast message to all projects.",
+      );
+      setConfirmingBroadcast(false);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handlePickProject = (projectId: string) => {
+    if (sending) return;
+    onSelectProject(projectId);
+    onClose();
+  };
+
+  const handleJumpToIssue = (issue: AssignedIssueSummary) => {
+    if (sending) return;
+    onJumpToIssue(issue);
+    onClose();
+  };
+
+  const handleOpenAssignedIssues = () => {
+    if (sending) return;
+    onOpenAssignedIssues();
+    onClose();
+  };
+
+  const executeOption = (option: PaletteOption | null) => {
+    if (!option || isPaletteOptionDisabled(option)) return;
+    if (option.kind === "project") {
+      handlePickProject(option.project.id);
+    } else if (option.kind === "next_issue") {
+      if (option.issue) handleJumpToIssue(option.issue);
+    } else if (option.kind === "all_assigned_issues") {
+      handleOpenAssignedIssues();
+    } else if (option.kind === "broadcast_all") {
+      void handleBroadcastAll();
+    } else {
+      void handleSendToClaire();
+    }
+  };
+
+  const hasNavigableOptions = options.some(
+    (o) =>
+      o.kind !== "claire" &&
+      o.kind !== "broadcast_all" &&
+      !isPaletteOptionDisabled(o),
+  );
+  const hasClaireOption = options.some((o) => o.kind === "claire");
+  const hasBroadcastOption = options.some((o) => o.kind === "broadcast_all");
+  const hasIssueActions = Boolean(nextAssignedIssue) || !isAssignedIssuesView;
+  const modEnterLabel = isMac ? "⌘↵" : "Ctrl+↵";
+
+  const placeholder = canSendToClaire
+    ? hasOtherProjects && hasIssueActions
+      ? "Switch project, jump to issues, or ask agent…"
+      : hasOtherProjects
+        ? "Switch project or say something to your agent…"
+        : hasIssueActions
+          ? "Go to issues or ask agent…"
+          : "Ask your agent to check something or make a change…"
+    : canBroadcastAll
+      ? "Switch project, jump to issues, or message all active projects…"
+      : hasOtherProjects && hasIssueActions
+        ? "Switch project or jump to issues…"
+        : hasOtherProjects
+          ? "Switch project…"
+          : hasIssueActions
+            ? "Go to assigned issues…"
+            : "This project is killed — agent is inactive.";
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/35 dark:bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] sm:pt-[15vh] p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !sending) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={
+          hasOtherProjects
+            ? "Switch project or ask agent"
+            : `Ask agent about ${currentProject?.name ?? "project"}`
+        }
+        className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#111111] border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden"
+      >
+        {/* Unified input */}
+        <div className="px-4 py-3 flex items-start gap-2.5">
+          <textarea
+            ref={textareaRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (
+                e.key === "ArrowDown" &&
+                enabledOptionCount > 1 &&
+                !isMultiline
+              ) {
+                e.preventDefault();
+                setConfirmingBroadcast(false);
+                setActiveIndex(
+                  stepEnabledOptionIndex(options, safeActiveIndex, 1),
+                );
+                return;
+              }
+              if (
+                e.key === "ArrowUp" &&
+                enabledOptionCount > 1 &&
+                !isMultiline
+              ) {
+                e.preventDefault();
+                setConfirmingBroadcast(false);
+                setActiveIndex(
+                  stepEnabledOptionIndex(options, safeActiveIndex, -1),
+                );
+                return;
+              }
+              if (e.key === "Enter") {
+                if (e.metaKey || e.ctrlKey) {
+                  if (canSendMessage) {
+                    e.preventDefault();
+                    void handleSendToClaire();
+                  } else if (canBroadcastMessage) {
+                    e.preventDefault();
+                    void handleBroadcastAll();
+                  }
+                  return;
+                }
+                if (!e.shiftKey) {
+                  e.preventDefault();
+                  if (confirmingBroadcast && canBroadcastMessage) {
+                    void handleBroadcastAll();
+                  } else {
+                    executeOption(selectedOption);
+                  }
+                }
+              }
+            }}
+            disabled={
+              sending ||
+              (!canSendToClaire && !canBroadcastAll && !hasOtherProjects && !hasIssueActions)
+            }
+            rows={1}
+            placeholder={placeholder}
+            aria-label="Switch project or message agent"
+            className="flex-1 min-h-[28px] max-h-[180px] resize-none bg-transparent text-[15px] leading-7 text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none disabled:opacity-50"
+          />
+
+          <div className="flex items-center gap-1.5 pt-0.5 shrink-0">
+            <VoiceInputButton
+              value={input}
+              onChange={setInput}
+              inputRef={textareaRef}
+              disabled={
+                sending ||
+                (!canSendToClaire && !canBroadcastAll && !hasOtherProjects && !hasIssueActions)
+              }
+              ariaLabel="Dictate message or command"
+            />
+            <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono text-neutral-400 dark:text-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded">
+              Esc
+            </kbd>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={sending}
+              aria-label="Close"
+              className="p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Dynamic results & actions */}
+        <div className="border-t border-neutral-100 dark:border-neutral-800/80 max-h-[50vh] overflow-y-auto py-1.5 px-2">
+          {options.length > 0 ? (
+            <div role="listbox" aria-label="Commands and projects" className="space-y-0.5">
+              {options.map((option, idx) => {
+                const isSelected = idx === safeActiveIndex;
+                const prevKind = idx > 0 ? options[idx - 1].kind : null;
+                const isIssueOption =
+                  option.kind === "next_issue" ||
+                  option.kind === "all_assigned_issues";
+                const showIssueHeading = isIssueOption && prevKind === "project";
+                const showProjectHeading =
+                  option.kind === "project" && prevKind !== "project";
+                const showClaireHeading =
+                  (option.kind === "claire" || option.kind === "broadcast_all") &&
+                  prevKind !== null &&
+                  prevKind !== "claire" &&
+                  prevKind !== "broadcast_all";
+
+                if (option.kind === "all_assigned_issues") {
+                  return (
+                    <div key="all-assigned-issues">
+                      {showIssueHeading && (
+                        <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                          Issues
+                        </div>
+                      )}
+                      <button
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={sending}
+                        onMouseMove={() => {
+                          if (activeIndex !== idx) setActiveIndex(idx);
+                        }}
+                        onClick={handleOpenAssignedIssues}
+                        className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                          isSelected
+                            ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white"
+                            : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <List className="w-3.5 h-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                          {unreadAssignedCount > 0 && (
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
+                            />
+                          )}
+                          <span className="text-sm font-medium truncate">
+                            All issues assigned to me
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {assignedIssuesCount > 0 && (
+                            <span className="text-[11px] font-mono tabular-nums text-neutral-400 dark:text-neutral-500">
+                              {assignedIssuesCount} open
+                            </span>
+                          )}
+                          {isSelected && (
+                            <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                          )}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                }
+
+                if (option.kind === "next_issue") {
+                  const issue = option.issue;
+                  const isDisabled = sending || option.disabled || !issue;
+                  const emptyLabel =
+                    assignedIssuesCount > 0
+                      ? "No other open issues assigned to you"
+                      : "No open issues assigned to you";
+                  return (
+                    <div
+                      key={issue ? `next-issue-${issue.id}` : "next-issue-empty"}
+                    >
+                      {showIssueHeading && (
+                        <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                          Issues
+                        </div>
+                      )}
+                      <button
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected && !isDisabled}
+                        aria-disabled={isDisabled || undefined}
+                        disabled={isDisabled}
+                        onMouseMove={() => {
+                          if (!isDisabled && activeIndex !== idx) {
+                            setActiveIndex(idx);
+                          }
+                        }}
+                        onClick={() => {
+                          if (issue) handleJumpToIssue(issue);
+                        }}
+                        className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors ${
+                          isDisabled
+                            ? "text-neutral-400 dark:text-neutral-600 cursor-not-allowed opacity-60"
+                            : isSelected
+                              ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white cursor-pointer"
+                              : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70 cursor-pointer"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <CircleDot
+                            className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                              isDisabled
+                                ? "text-neutral-300 dark:text-neutral-600"
+                                : "text-neutral-500 dark:text-neutral-400"
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-sm font-medium truncate">
+                                Next issue assigned to me
+                              </span>
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-mono tabular-nums leading-none shrink-0 ${
+                                  assignedIssuesCount > 0
+                                    ? isDisabled
+                                      ? "bg-neutral-200 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                                      : "bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]"
+                                    : "border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400"
+                                }`}
+                              >
+                                {formatAssignedIssuesLeftLabel(
+                                  assignedIssuesCount,
+                                )}
+                              </span>
+                            </div>
+                            <div
+                              className={`mt-0.5 flex items-center gap-1.5 text-xs min-w-0 ${
+                                isDisabled
+                                  ? "text-neutral-400 dark:text-neutral-500"
+                                  : "text-neutral-500 dark:text-neutral-400"
+                              }`}
+                            >
+                              {issue ? (
+                                <>
+                                  {issue.isUnread && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                                    />
+                                  )}
+                                  <span className="truncate">
+                                    <span className="font-mono">
+                                      #{issue.number}
+                                    </span>{" "}
+                                    · {issue.title}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="truncate">{emptyLabel}</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {issue && (
+                            <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 max-w-[160px] truncate">
+                              {issue.projectName}
+                            </span>
+                          )}
+                          {isSelected && !isDisabled && (
+                            <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                          )}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                }
+
+                if (option.kind === "broadcast_all") {
+                  return (
+                    <div key="broadcast-all-action">
+                      {showClaireHeading && (
+                        <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                          Broadcast
+                        </div>
+                      )}
+                      <button
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={sending}
+                        onMouseMove={() => {
+                          if (activeIndex !== idx) setActiveIndex(idx);
+                        }}
+                        onClick={() => void handleBroadcastAll()}
+                        className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                          confirmingBroadcast
+                            ? "bg-amber-50 dark:bg-amber-950/30 text-amber-950 dark:text-amber-100 ring-1 ring-amber-300 dark:ring-amber-800/70"
+                            : isSelected
+                              ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white"
+                              : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Send className="w-3.5 h-3.5 mt-0.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium truncate">
+                              {sending
+                                ? `Sending to ${option.projectCount} active ${option.projectCount === 1 ? "project" : "projects"}…`
+                                : confirmingBroadcast
+                                  ? `Confirm send to all ${option.projectCount} active ${option.projectCount === 1 ? "project" : "projects"}`
+                                  : `Send to all active projects`}
+                            </div>
+                            <div className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                              {activeProjects.map((p) => p.name).join(", ")}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
+                            {option.projectCount} active
+                          </span>
+                          {isSelected && (
+                            <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                          )}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                }
+
+                if (option.kind === "claire") {
+                  return (
+                    <div key="claire-action">
+                      {showClaireHeading && (
+                        <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                          Agent
+                        </div>
+                      )}
+                      <button
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={sending}
+                        onMouseMove={() => {
+                          if (activeIndex !== idx) setActiveIndex(idx);
+                        }}
+                        onClick={() => void handleSendToClaire()}
+                        className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                          isSelected
+                            ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white"
+                            : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Send className="w-3.5 h-3.5 mt-0.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium truncate">
+                              {sending ? "Sending to agent…" : "Send to agent"}
+                            </div>
+                            {activeRun && (
+                              <div className="mt-0.5 flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                <span
+                                  aria-hidden="true"
+                                  className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                                />
+                                <span className="truncate">
+                                  Running: {activeRun.currentStep}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {currentProject && (
+                            <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 max-w-[160px] truncate">
+                              {currentProject.name}
+                            </span>
+                          )}
+                          {isSelected && (
+                            <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                          )}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                }
+
+                const proj = option.project;
+                return (
+                  <div key={proj.id}>
+                    {showProjectHeading && (
+                      <div
+                        className={`px-2.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500 ${
+                          idx > 0 ? "pt-2.5" : "pt-1"
+                        }`}
+                      >
+                        Switch project
+                      </div>
+                    )}
+                    <button
+                      ref={(el) => {
+                        optionRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      disabled={sending}
+                      onMouseMove={() => {
+                        if (activeIndex !== idx) setActiveIndex(idx);
+                      }}
+                      onClick={() => handlePickProject(proj.id)}
+                      className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                        isSelected
+                          ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white"
+                          : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
+                        {proj.unreadIssuesCount > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
+                          />
+                        )}
+                        <span className="text-sm font-medium truncate">
+                          {proj.name}
+                        </span>
+                        {proj.status === "killed" && (
+                          <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                            killed
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {proj.unreadIssuesCount > 0 && (
+                          <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
+                            {proj.unreadIssuesCount} unread
+                          </span>
+                        )}
+                        {isSelected && (
+                          <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                        )}
+                      </div>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="px-2.5 py-3 text-xs text-neutral-500 dark:text-neutral-400 space-y-1">
+              <div>
+                {isKilled
+                  ? trimmed
+                    ? "No matching results. This project is killed — Claire is inactive."
+                    : "This project is killed — Claire is inactive."
+                  : canSendToClaire
+                    ? "Type a message to send to Claire."
+                    : "No matching results."}
+              </div>
+              {activeRun && canSendToClaire && (
+                <div className="flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                  />
+                  <span className="truncate">
+                    Running: {activeRun.currentStep}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {confirmingBroadcast && canBroadcastMessage && (
+            <div className="mx-1 mt-2 mb-1 px-3 py-2.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 text-xs text-amber-950 dark:text-amber-100 space-y-1.5">
+              <div className="font-medium">
+                Double-check: send this message to all {activeProjects.length} active{" "}
+                {activeProjects.length === 1 ? "project" : "projects"}?
+              </div>
+              <div className="text-[11px] text-amber-800 dark:text-amber-300 truncate">
+                {activeProjects.map((p) => p.name).join(", ")}
+              </div>
+              <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                Press <kbd className="font-mono">↵</kbd> again or click Confirm send ·{" "}
+                <kbd className="font-mono">Esc</kbd> to cancel.
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <p className="px-2.5 pt-2 pb-1 text-xs text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 py-2.5 border-t border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/70 dark:bg-[#0d0d0d] flex items-center justify-between gap-3">
+          <span className="text-[11px] text-neutral-400 dark:text-neutral-500 truncate">
+            <span className="hidden sm:inline">
+              {confirmingBroadcast
+                ? `↵ or ${modEnterLabel} confirm broadcast · Esc cancel`
+                : hasNavigableOptions && hasClaireOption
+                  ? `↑↓ navigate · ↵ select · ${modEnterLabel} send to agent`
+                  : hasNavigableOptions && hasBroadcastOption
+                    ? `↑↓ navigate · ↵ select · ${modEnterLabel} send to all`
+                    : hasNavigableOptions
+                      ? canSendToClaire
+                        ? "↑↓ navigate · ↵ select · Type to ask agent"
+                        : canBroadcastAll
+                          ? "↑↓ navigate · ↵ select · Type to message all projects"
+                          : "↑↓ navigate · ↵ select"
+                      : hasClaireOption
+                        ? "↵ send · Shift+↵ newline · Updates post to Issues & Log"
+                        : hasBroadcastOption
+                          ? "↵ arm broadcast (requires 2nd confirmation) · Shift+↵ newline"
+                          : canSendToClaire
+                            ? "Type to ask agent · Shift+↵ newline · Updates post to Issues & Log"
+                            : "Updates post to Issues & Log"}
+            </span>
+            <span className="sm:hidden">
+              {confirmingBroadcast
+                ? "Tap Confirm send to broadcast"
+                : hasOtherProjects || hasIssueActions
+                  ? canSendToClaire
+                    ? "Tap an action or type to ask agent"
+                    : canBroadcastAll
+                      ? "Tap an action or type to message all"
+                      : "Tap an action"
+                  : "Updates post to Issues & Log"}
+            </span>
+          </span>
+
+          {canSendToClaire && (
+            <button
+              type="button"
+              onClick={() => void handleSendToClaire()}
+              disabled={sending || !isRequest}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer disabled:cursor-default shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{sending ? "Sending…" : "Send to agent"}</span>
+            </button>
+          )}
+
+          {canBroadcastAll && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {confirmingBroadcast && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingBroadcast(false)}
+                  disabled={sending}
+                  className="px-2.5 py-1.5 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleBroadcastAll()}
+                disabled={sending || !isRequest}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0 ${
+                  confirmingBroadcast
+                    ? "bg-amber-600 text-white hover:bg-amber-700"
+                    : "bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90"
+                }`}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>
+                  {sending
+                    ? "Sending…"
+                    : confirmingBroadcast
+                      ? `Confirm send (${activeProjects.length})`
+                      : `Send to all (${activeProjects.length})`}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

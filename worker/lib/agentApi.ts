@@ -1,0 +1,1459 @@
+import type { Context, Hono } from "hono";
+import type { AssigneeType, IssueKind, Project, ProjectMemberRole } from "../../src/types";
+import {
+  normalizeAgentMarkdown,
+  normalizeEscapedNewlines,
+} from "../../src/lib/markdownNormalize";
+import type { Env } from "../types";
+import { getVaultKey } from "../types";
+import {
+  ackProjectWakeEvents,
+  acquireProjectLock,
+  claimProjectWatcher,
+  createApiToken,
+  createProjectSchedule,
+  createProjectWebhook,
+  deleteProjectSchedule,
+  deleteProjectWebhook,
+  enqueueWakeEvent,
+  executeWebhookSafescriptFilter,
+  findProjectWebhookByToken,
+  getLatestWakeEventId,
+  getProjectAgentState,
+  heartbeatProjectWatcher,
+  listActiveProjectLocks,
+  listApiTokens,
+  listProjectSchedules,
+  listProjectWebhooks,
+  listRecentWakeEvents,
+  listWakeEventsAfter,
+  recordWebhookTrigger,
+  releaseProjectLock,
+  releaseProjectWatcher,
+  renewProjectLock,
+  revokeApiToken,
+  sanitizeAgentName,
+  verifyWebhookHmacSha256,
+} from "./controlPlane";
+import { mergeThreeWay } from "./diff";
+import { notifyUrgentIssueEmail } from "./email";
+import { resolveBaseUrl } from "./orchestrator";
+import {
+  buildCompactProjectState,
+  buildDocumentReadResult,
+  buildIssueDetailResult,
+  compactIssueMutationReceipt,
+  resolveLatestProposedDocEdit,
+} from "./projectState";
+import {
+  addIssueComment,
+  appendEvent,
+  buildMovieMaterialDigest,
+  closeIssueByAgent,
+  commitDocVersion,
+  finishAgentRun,
+  getDocVersionByNumber,
+  getDocVersions,
+  getIssueById,
+  getIssueByNumber,
+  getIssuesWithComments,
+  getLatestDocVersion,
+  getProjectById,
+  listDecryptedVaultSecrets,
+  listEvents,
+  listProjectMembers,
+  listVaultSecrets,
+  openIssue,
+  reconcileWorkerRunsOnFinishCycle,
+  saveProjectMovieHighlights,
+  touchIssueWorkerRun,
+  updateClaireRunStep,
+} from "./store";
+import { notifyUserAssignedPush } from "./webPush";
+
+export type WorkerVariables = {
+  userEmail: string;
+  tokenProjectId?: string | null;
+};
+
+export type AppContext = Context<{ Bindings: Env; Variables: WorkerVariables }>;
+export type DeclareApp = Hono<{ Bindings: Env; Variables: WorkerVariables }>;
+
+export interface ControlPlaneDeps {
+  getProjectAccess: (
+    c: AppContext,
+    projectId: string,
+  ) => Promise<{ project: Project; role: ProjectMemberRole } | null>;
+  runInBackground: (c: AppContext, task: Promise<unknown>) => void;
+}
+
+const parseBoolFlag = (raw: unknown): boolean =>
+  raw === true ||
+  (typeof raw === "string" && raw.trim().toLowerCase() === "true");
+
+const resolveAgentIdentity = (
+  _c: AppContext,
+  _params?: Record<string, unknown>,
+): string => "claire";
+
+const isHumanAuthor = (author: string): boolean => author.includes("@");
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+export const handleAgentAction = async (
+  c: AppContext,
+  deps: ControlPlaneDeps,
+  project: Project,
+  actionName: string,
+  params: Record<string, unknown>,
+) => {
+  const agentName = resolveAgentIdentity(c, params);
+
+  try {
+    if (actionName === "read_project_state") {
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        "Reading document & project state",
+        null,
+        agentName,
+      );
+      const parsedEventsLimit =
+        params.eventsLimit !== undefined &&
+        params.eventsLimit !== null &&
+        params.eventsLimit !== ""
+          ? Number(params.eventsLimit)
+          : NaN;
+      const eventsLimit = Number.isFinite(parsedEventsLimit)
+        ? Math.max(0, Math.min(50, Math.floor(parsedEventsLimit)))
+        : 12;
+
+      const [
+        versions,
+        issues,
+        members,
+        vaultSecrets,
+        events,
+        locks,
+        webhooks,
+        schedules,
+        wakeEvents,
+      ] = await Promise.all([
+        getDocVersions(c.env.DB, project.id, 2),
+        getIssuesWithComments(c.env.DB, project.id),
+        listProjectMembers(c.env.DB, project.id),
+        listVaultSecrets(c.env.DB, project.id),
+        eventsLimit > 0
+          ? listEvents(c.env.DB, project.id, eventsLimit)
+          : Promise.resolve([]),
+        listActiveProjectLocks(c.env.DB, project.id),
+        listProjectWebhooks(c.env.DB, project.id),
+        listProjectSchedules(c.env.DB, project.id),
+        listRecentWakeEvents(c.env.DB, project.id, 15),
+      ]);
+
+      const latest = versions[0] ?? null;
+      const previous = versions[1] ?? null;
+      return c.json(
+        buildCompactProjectState({
+          project,
+          members,
+          vaultSecrets,
+          latest,
+          previous,
+          issues,
+          events,
+          locks,
+          webhooks,
+          schedules,
+          wakeEvents,
+          options: {
+            includeDocument:
+              params.includeDocument !== undefined
+                ? params.includeDocument !== false &&
+                  String(params.includeDocument).toLowerCase() !== "false"
+                : true,
+            includeFullDocument: parseBoolFlag(params.includeFullDocument),
+            commentsPerIssue:
+              params.commentsPerIssue !== undefined &&
+              params.commentsPerIssue !== null
+                ? Number(params.commentsPerIssue)
+                : undefined,
+            closedIssuesLimit:
+              params.closedIssuesLimit !== undefined &&
+              params.closedIssuesLimit !== null
+                ? Number(params.closedIssuesLimit)
+                : undefined,
+            eventsLimit,
+          },
+        }),
+      );
+    }
+
+    if (actionName === "read_document") {
+      const requestedVersion =
+        params.version !== undefined &&
+        params.version !== null &&
+        params.version !== ""
+          ? Number(params.version)
+          : null;
+      const doc =
+        requestedVersion != null &&
+        Number.isInteger(requestedVersion) &&
+        requestedVersion > 0
+          ? await getDocVersionByNumber(c.env.DB, project.id, requestedVersion)
+          : await getLatestDocVersion(c.env.DB, project.id);
+      if (!doc) {
+        return c.json(
+          {
+            error:
+              requestedVersion != null
+                ? `Document version v${requestedVersion} not found`
+                : "Project has no document versions yet",
+          },
+          404,
+        );
+      }
+      const result = buildDocumentReadResult(doc, {
+        page: params.page ? String(params.page) : undefined,
+        offset:
+          params.offset !== undefined && params.offset !== null
+            ? Number(params.offset)
+            : undefined,
+        limit:
+          params.limit !== undefined && params.limit !== null
+            ? Number(params.limit)
+            : undefined,
+      });
+      return c.json(result, "error" in result ? 404 : 200);
+    }
+
+    if (actionName === "read_issue") {
+      const issueId = params.issueId ? String(params.issueId).trim() : "";
+      const rawNum = params.issueNumber;
+      const issueNumber =
+        rawNum !== undefined && rawNum !== null && rawNum !== ""
+          ? Number(String(rawNum).replace(/^#/, "").trim())
+          : null;
+      if (
+        !issueId &&
+        (!issueNumber || !Number.isInteger(issueNumber) || issueNumber <= 0)
+      ) {
+        return c.json(
+          { error: "Provide issueId or a positive integer issueNumber" },
+          400,
+        );
+      }
+      const [issue, latestDoc] = await Promise.all([
+        issueId
+          ? getIssueById(c.env.DB, project.id, issueId)
+          : getIssueByNumber(c.env.DB, project.id, issueNumber!),
+        getLatestDocVersion(c.env.DB, project.id),
+      ]);
+      if (!issue) {
+        return c.json(
+          {
+            error: issueId
+              ? `Issue ${issueId} not found in project ${project.id}`
+              : `Issue #${issueNumber} not found in project ${project.id}`,
+          },
+          404,
+        );
+      }
+      return c.json(
+        buildIssueDetailResult(issue, latestDoc?.content ?? null, {
+          commentOffset:
+            params.commentOffset !== undefined && params.commentOffset !== null
+              ? Number(params.commentOffset)
+              : undefined,
+          commentLimit:
+            params.commentLimit !== undefined && params.commentLimit !== null
+              ? Number(params.commentLimit)
+              : undefined,
+          includeProposedDocEdit: parseBoolFlag(params.includeProposedDocEdit),
+        }),
+      );
+    }
+
+    if (actionName === "open_issue") {
+      const waitHours =
+        params.waitHours !== undefined && params.waitHours !== null
+          ? Number(params.waitHours)
+          : undefined;
+      const urgent = parseBoolFlag(params.urgent);
+      const assigneeEmail = params.assigneeEmail
+        ? String(params.assigneeEmail)
+        : undefined;
+      const tagLabel =
+        params.tagLabel !== undefined && params.tagLabel !== null
+          ? String(params.tagLabel)
+          : urgent
+            ? "urgent"
+            : null;
+      const tagColor =
+        params.tagColor !== undefined && params.tagColor !== null
+          ? String(params.tagColor)
+          : urgent
+            ? "red"
+            : null;
+      const assigneeType = String(params.assigneeType ?? "bot") as AssigneeType;
+      const res = await openIssue(c.env.DB, {
+        project,
+        actor: agentName,
+        title: String(params.title ?? ""),
+        body: normalizeAgentMarkdown(String(params.body ?? "")),
+        kind: String(params.kind ?? "goal_blocker") as IssueKind,
+        tagLabel,
+        tagColor,
+        assigneeType,
+        assigneeLabel:
+          assigneeType === "human"
+            ? assigneeEmail ??
+              (params.assigneeLabel ? String(params.assigneeLabel) : undefined)
+            : (params.assigneeLabel ? String(params.assigneeLabel) : agentName),
+        waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
+        docExcerpt: params.docExcerpt
+          ? normalizeEscapedNewlines(String(params.docExcerpt))
+          : null,
+        parentIssueId: params.parentIssueId ? String(params.parentIssueId) : null,
+        proposedDocEdit: params.proposedDocEdit
+          ? normalizeAgentMarkdown(String(params.proposedDocEdit))
+          : null,
+        actions: params.actions,
+      });
+
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Opened #${res.issue.number}: ${res.issue.title.slice(0, 52)}`,
+        null,
+        agentName,
+      );
+      if (res.issue.assigneeType === "bot" && res.issue.nextWakeAt == null) {
+        await touchIssueWorkerRun(c.env.DB, {
+          projectId: project.id,
+          issueId: res.issue.id,
+          issueNumber: res.issue.number,
+          currentStep: "Working on issue",
+          agentName,
+        });
+      }
+      if (res.issue.assigneeType === "human" || urgent) {
+        deps.runInBackground(
+          c,
+          notifyUserAssignedPush(c.env, {
+            project,
+            issue: res.issue,
+            reason: "opened",
+            urgent,
+            toEmail: assigneeEmail,
+          }),
+        );
+      }
+      if (urgent) {
+        const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+        deps.runInBackground(
+          c,
+          notifyUrgentIssueEmail(c.env, {
+            projectId: project.id,
+            issueId: res.issue.id,
+            project,
+            issue: res.issue,
+            reason: "opened",
+            baseUrl,
+            toEmail: assigneeEmail,
+            causeEventId: res.event.id,
+          }),
+        );
+      }
+      return c.json({
+        ok: true,
+        issue: compactIssueMutationReceipt(res.issue),
+        urgentEmailTriggered: urgent,
+      });
+    }
+
+    if (actionName === "comment_issue") {
+      const issueRef = String(params.issueId ?? params.issueNumber ?? "").trim();
+      let resolvedIssueId = issueRef;
+      if (/^#?\d+$/.test(issueRef)) {
+        const byNum = await getIssueByNumber(
+          c.env.DB,
+          project.id,
+          Number(issueRef.replace(/^#/, "")),
+        );
+        if (!byNum) return c.json({ error: `Issue #${issueRef} not found` }, 404);
+        resolvedIssueId = byNum.id;
+      }
+
+      const beforeIssue = await getIssueById(c.env.DB, project.id, resolvedIssueId);
+      const waitHours =
+        params.waitHours !== undefined && params.waitHours !== null
+          ? Number(params.waitHours)
+          : undefined;
+      const urgent = parseBoolFlag(params.urgent);
+      const reassignTo = params.reassignTo
+        ? (String(params.reassignTo) as AssigneeType)
+        : undefined;
+      const reassignEmail = params.assigneeEmail
+        ? String(params.assigneeEmail)
+        : undefined;
+      const res = await addIssueComment(c.env.DB, {
+        projectId: project.id,
+        issueId: resolvedIssueId,
+        author: agentName,
+        body: normalizeAgentMarkdown(String(params.body ?? "")),
+        receipt: params.receipt ? String(params.receipt) : null,
+        reassignTo,
+        reassignLabel:
+          reassignTo === "bot"
+            ? (params.assigneeLabel ? String(params.assigneeLabel) : agentName)
+            : reassignEmail,
+        waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
+        proposedDocEdit:
+          params.proposedDocEdit !== undefined
+            ? normalizeAgentMarkdown(String(params.proposedDocEdit))
+            : undefined,
+        actions: params.actions,
+        tagLabel:
+          params.tagLabel !== undefined
+            ? params.tagLabel === null
+              ? null
+              : String(params.tagLabel)
+            : undefined,
+        tagColor:
+          params.tagColor !== undefined
+            ? params.tagColor === null
+              ? null
+              : String(params.tagColor)
+            : undefined,
+      });
+
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Updated #${res.issue.number}`,
+        null,
+        agentName,
+      );
+      if (res.issue.assigneeType === "bot" && res.issue.nextWakeAt == null) {
+        await touchIssueWorkerRun(c.env.DB, {
+          projectId: project.id,
+          issueId: res.issue.id,
+          issueNumber: res.issue.number,
+          currentStep: "Working on issue",
+          agentName,
+        });
+      } else {
+        await finishAgentRun(c.env.DB, {
+          projectId: project.id,
+          role: "worker",
+          issueId: res.issue.id,
+          status: "done",
+          summary:
+            res.issue.assigneeType === "human"
+              ? "Handed off to owner"
+              : "Scheduled follow-up",
+        });
+      }
+
+      const reassignedToHuman =
+        res.issue.assigneeType === "human" &&
+        (beforeIssue?.assigneeType !== "human" ||
+          reassignTo === "human" ||
+          (reassignEmail != null &&
+            beforeIssue?.assigneeLabel?.toLowerCase() !==
+              res.issue.assigneeLabel.toLowerCase()));
+      const commentReason = reassignedToHuman ? "reassigned" : "updated";
+      if (res.issue.assigneeType === "human" || urgent) {
+        deps.runInBackground(
+          c,
+          notifyUserAssignedPush(c.env, {
+            project,
+            issue: res.issue,
+            comment: res.comment,
+            reason: commentReason,
+            urgent,
+            toEmail: reassignEmail,
+          }),
+        );
+      }
+      if (urgent) {
+        const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+        deps.runInBackground(
+          c,
+          notifyUrgentIssueEmail(c.env, {
+            projectId: project.id,
+            issueId: res.issue.id,
+            project,
+            issue: res.issue,
+            comment: res.comment,
+            reason: commentReason,
+            baseUrl,
+            toEmail: reassignEmail,
+            causeEventId: res.event.id,
+          }),
+        );
+      }
+      return c.json({
+        ok: true,
+        issue: compactIssueMutationReceipt(res.issue),
+        commentId: res.comment.id,
+        urgentEmailTriggered: urgent,
+      });
+    }
+
+    if (actionName === "update_document") {
+      if (project.status === "killed") {
+        throw new Error("Cannot update document on a killed project");
+      }
+      const explicitContent = normalizeAgentMarkdown(
+        String(params.content ?? ""),
+      ).trim();
+      const useProposedDocEdit = parseBoolFlag(params.useProposedDocEdit);
+      const summary = String(params.summary ?? "").trim();
+      const reason = String(params.reason ?? "").trim();
+      const hasIssueNumber =
+        params.issueNumber !== undefined &&
+        params.issueNumber !== null &&
+        String(params.issueNumber).trim() !== "";
+      const issueNumber = hasIssueNumber ? Number(params.issueNumber) : null;
+
+      if (useProposedDocEdit && explicitContent) {
+        throw new Error(
+          "Pass either content or useProposedDocEdit: true, not both.",
+        );
+      }
+      if (!useProposedDocEdit && !explicitContent) {
+        throw new Error(
+          "content is required (or pass useProposedDocEdit: true to commit the latest proposedDocEdit saved on issueNumber).",
+        );
+      }
+      if (!summary) throw new Error("summary is required");
+      if (!reason) throw new Error("reason is required");
+      if (
+        hasIssueNumber &&
+        (!Number.isInteger(issueNumber) || (issueNumber ?? 0) <= 0)
+      ) {
+        throw new Error("issueNumber must be a positive integer");
+      }
+      if (useProposedDocEdit && issueNumber == null) {
+        throw new Error(
+          "issueNumber is required when useProposedDocEdit is true.",
+        );
+      }
+
+      let content = explicitContent;
+      let usedProposedDocEditSource: string | null = null;
+      if (issueNumber != null) {
+        const linkedIssue = await getIssueByNumber(
+          c.env.DB,
+          project.id,
+          issueNumber,
+        );
+        if (!linkedIssue) {
+          throw new Error(`Issue #${issueNumber} not found in this project`);
+        }
+        const proposal = resolveLatestProposedDocEdit(linkedIssue);
+        const hasOwnerReply = (linkedIssue.comments ?? []).some((cm) =>
+          isHumanAuthor(cm.author),
+        );
+        if ((useProposedDocEdit || proposal) && !hasOwnerReply) {
+          throw new Error(
+            `Cannot edit the document yet: no owner approval comment found on #${issueNumber}. Ask ${project.ownerEmail} for permission on #${issueNumber} first.`,
+          );
+        }
+        if (useProposedDocEdit) {
+          if (!proposal) {
+            throw new Error(
+              `No proposedDocEdit found on issue #${issueNumber}. Pass content directly or post a proposedDocEdit first.`,
+            );
+          }
+          content = normalizeAgentMarkdown(proposal.text).trim();
+          usedProposedDocEditSource = proposal.source;
+        }
+      }
+
+      const baseVersion =
+        params.baseVersion !== undefined && params.baseVersion !== null
+          ? Number(params.baseVersion)
+          : null;
+
+      let contentToCommit = content;
+      if (
+        baseVersion != null &&
+        Number.isInteger(baseVersion) &&
+        baseVersion > 0
+      ) {
+        const latest = await getLatestDocVersion(c.env.DB, project.id);
+        if (latest && latest.version > baseVersion) {
+          const baseDoc = await getDocVersionByNumber(
+            c.env.DB,
+            project.id,
+            baseVersion,
+          );
+          if (!baseDoc) {
+            throw new Error(
+              `Document advanced to v${latest.version} since v${baseVersion}. Read the latest document first and merge.`,
+            );
+          }
+          const merged = mergeThreeWay(baseDoc.content, latest.content, content, {
+            oursLabel: agentName,
+            theirsLabel: `v${latest.version} (${latest.author})`,
+          });
+          if (merged.hasConflicts) {
+            throw new Error(
+              `Merge conflict with newer v${latest.version} (${latest.author}). Read the latest document and submit a cleanly merged update without overwriting v${latest.version}.`,
+            );
+          }
+          contentToCommit = merged.merged;
+        }
+      }
+
+      const { version } = await commitDocVersion(
+        c.env.DB,
+        project.id,
+        contentToCommit,
+        agentName,
+        {
+          message: summary,
+          reason,
+          issueNumber,
+        },
+      );
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Updated document to v${version.version}${issueNumber != null ? ` (#${issueNumber})` : ""}`,
+        null,
+        agentName,
+      );
+      return c.json({
+        ok: true,
+        version,
+        receipt: `doc@v${version.version}`,
+        ...(usedProposedDocEditSource
+          ? { source: usedProposedDocEditSource }
+          : {}),
+      });
+    }
+
+    if (actionName === "close_issue") {
+      const issueRef = String(params.issueId ?? params.issueNumber ?? "").trim();
+      let resolvedIssueId = issueRef;
+      if (/^#?\d+$/.test(issueRef)) {
+        const byNum = await getIssueByNumber(
+          c.env.DB,
+          project.id,
+          Number(issueRef.replace(/^#/, "")),
+        );
+        if (!byNum) return c.json({ error: `Issue #${issueRef} not found` }, 404);
+        resolvedIssueId = byNum.id;
+      }
+
+      const res = await closeIssueByAgent(c.env.DB, {
+        projectId: project.id,
+        issueId: resolvedIssueId,
+        summary: normalizeAgentMarkdown(String(params.summary ?? "")),
+        closureReceipt: String(params.closureReceipt ?? ""),
+        actor: agentName,
+      });
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Closed #${res.issue.number}`,
+        null,
+        agentName,
+      );
+      await finishAgentRun(c.env.DB, {
+        projectId: project.id,
+        role: "worker",
+        issueId: res.issue.id,
+        status: "done",
+        summary: `Closed #${res.issue.number}`,
+      });
+      return c.json({ ok: true, issue: res.issue });
+    }
+
+    if (actionName === "propose_kill_project") {
+      const urgent = parseBoolFlag(params.urgent);
+      const res = await openIssue(c.env.DB, {
+        project,
+        actor: agentName,
+        title: String(params.title ?? `Kill proposal for ${project.name}`),
+        body: `${normalizeAgentMarkdown(String(params.postMortem ?? ""))}\n\n**Receipts:**\n${normalizeAgentMarkdown(String(params.receipts ?? ""))}`,
+        kind: "kill_proposal",
+        tagLabel:
+          params.tagLabel !== undefined && params.tagLabel !== null
+            ? String(params.tagLabel)
+            : "kill proposal",
+        tagColor:
+          params.tagColor !== undefined && params.tagColor !== null
+            ? String(params.tagColor)
+            : "red",
+        assigneeType: "human",
+        assigneeLabel: project.ownerEmail,
+        bypassWip: true,
+      });
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Opened kill proposal #${res.issue.number}`,
+        null,
+        agentName,
+      );
+      deps.runInBackground(
+        c,
+        notifyUserAssignedPush(c.env, {
+          project,
+          issue: res.issue,
+          reason: "kill_proposal",
+          urgent,
+        }),
+      );
+      if (urgent) {
+        const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+        deps.runInBackground(
+          c,
+          notifyUrgentIssueEmail(c.env, {
+            projectId: project.id,
+            issueId: res.issue.id,
+            project,
+            issue: res.issue,
+            reason: "kill_proposal",
+            baseUrl,
+            causeEventId: res.event.id,
+          }),
+        );
+      }
+      return c.json({
+        ok: true,
+        issue: res.issue,
+        urgentEmailTriggered: urgent,
+      });
+    }
+
+    if (actionName === "read_movie_material") {
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        "Reading project history for movie highlights",
+        null,
+        agentName,
+      );
+      const digest = await buildMovieMaterialDigest(c.env.DB, project);
+      return c.json(digest);
+    }
+
+    if (actionName === "save_movie_highlights") {
+      const saved = await saveProjectMovieHighlights(c.env.DB, {
+        projectId: project.id,
+        subtitle:
+          typeof params.subtitle === "string" ? params.subtitle : null,
+        beats: params.beats,
+      });
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Saved ${saved.beats.length} movie highlights`,
+        null,
+        agentName,
+      );
+      await appendEvent(c.env.DB, {
+        projectId: project.id,
+        actor: agentName,
+        action: "movie.highlights_saved",
+        summary: `Curated ${saved.beats.length} project movie highlights${saved.subtitle ? `: ${saved.subtitle}` : ""}`,
+        targetType: "project",
+        targetId: project.id,
+        metadata: {
+          beatCount: saved.beats.length,
+          subtitle: saved.subtitle,
+          highlightedEventIds: saved.beats.flatMap((b) => b.eventIds ?? []),
+        },
+      });
+      return c.json({
+        ok: true,
+        beatCount: saved.beats.length,
+        generatedAt: saved.generatedAt,
+      });
+    }
+
+    if (actionName === "finish_cycle") {
+      const summary = String(params.summary ?? "Completed review").trim();
+      const rawActiveNums = Array.isArray(params.activeIssueNumbers)
+        ? params.activeIssueNumbers
+        : [];
+      const activeIssueNumbers = rawActiveNums
+        .map((v) =>
+          typeof v === "number"
+            ? v
+            : Number(String(v).replace(/^#/, "").trim()),
+        )
+        .filter((n) => Number.isInteger(n) && n > 0);
+      const activeIssueIds = Array.isArray(params.activeIssueIds)
+        ? params.activeIssueIds.map((v) => String(v).trim()).filter(Boolean)
+        : [];
+
+      await finishAgentRun(c.env.DB, {
+        projectId: project.id,
+        role: "claire",
+        status: "done",
+        summary,
+      });
+
+      const reconciled = await reconcileWorkerRunsOnFinishCycle(c.env.DB, {
+        projectId: project.id,
+        activeIssueNumbers,
+        activeIssueIds,
+      });
+      await appendEvent(c.env.DB, {
+        projectId: project.id,
+        actor: agentName,
+        action: "agent.finished",
+        summary,
+        targetType: "project",
+        targetId: project.id,
+        metadata:
+          reconciled.activeIssueNumbers.length > 0
+            ? { activeIssueNumbers: reconciled.activeIssueNumbers }
+            : null,
+      });
+      return c.json({
+        ok: true,
+        activeIssueNumbers: reconciled.activeIssueNumbers,
+        untrackedAgentIssues: reconciled.untrackedClaireIssues,
+      });
+    }
+
+    return c.json({ error: `Unknown agent action: ${actionName}` }, 404);
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+};
+
+export const registerControlPlaneRoutes = (
+  app: DeclareApp,
+  deps: ControlPlaneDeps,
+) => {
+  // --- API Tokens (CLI & external agents) ---
+  app.get("/api/tokens", async (c) => {
+    const projectId = c.req.query("projectId") || null;
+    const tokens = await listApiTokens(c.env.DB, c.get("userEmail"), projectId);
+    return c.json({ tokens });
+  });
+
+  app.post("/api/tokens", async (c) => {
+    const userEmail = c.get("userEmail");
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      projectId?: string | null;
+    };
+    const projectId = body.projectId ? String(body.projectId).trim() : null;
+    if (projectId) {
+      const access = await deps.getProjectAccess(c, projectId);
+      if (!access) return c.json({ error: "Project not found" }, 404);
+    }
+    const created = await createApiToken(c.env.DB, {
+      userEmail,
+      projectId,
+      name: body.name || "CLI token",
+    });
+    return c.json(created, 201);
+  });
+
+  app.delete("/api/tokens/:tokenId", async (c) => {
+    const revoked = await revokeApiToken(
+      c.env.DB,
+      c.get("userEmail"),
+      c.req.param("tokenId"),
+    );
+    if (!revoked) return c.json({ error: "Token not found" }, 404);
+    return c.json({ ok: true });
+  });
+
+  // --- Agent Read & Mutation Endpoints ---
+  app.get("/api/projects/:id/state", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    return handleAgentAction(c, deps, access.project, "read_project_state", {
+      includeDocument: c.req.query("includeDocument"),
+      includeFullDocument: c.req.query("includeFullDocument"),
+      commentsPerIssue: c.req.query("commentsPerIssue"),
+      closedIssuesLimit: c.req.query("closedIssuesLimit"),
+      eventsLimit: c.req.query("eventsLimit"),
+    });
+  });
+
+  app.get("/api/projects/:id/doc", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    return handleAgentAction(c, deps, access.project, "read_document", {
+      version: c.req.query("version"),
+      page: c.req.query("page"),
+      offset: c.req.query("offset"),
+      limit: c.req.query("limit"),
+    });
+  });
+
+  app.get("/api/projects/:id/issues/:ref", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const ref = c.req.param("ref");
+    const isNum = /^#?\d+$/.test(ref);
+    return handleAgentAction(c, deps, access.project, "read_issue", {
+      ...(isNum ? { issueNumber: ref.replace(/^#/, "") } : { issueId: ref }),
+      commentOffset: c.req.query("commentOffset"),
+      commentLimit: c.req.query("commentLimit"),
+      includeProposedDocEdit: c.req.query("includeProposedDocEdit"),
+    });
+  });
+
+  app.post("/api/projects/:id/agent/:action", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    return handleAgentAction(c, deps, access.project, c.req.param("action"), body);
+  });
+
+  // --- Unified Wake Events (JSON poll, server-side ack cursor, single-agent SSE stream) ---
+  app.get("/api/projects/:id/events/wake", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const agentState = await getProjectAgentState(c.env.DB, access.project.id);
+    const afterParam = c.req.query("afterId");
+    const afterId =
+      afterParam != null && afterParam.trim() !== ""
+        ? Math.max(0, Number(afterParam) || 0)
+        : agentState.ackedEventId;
+    const limit = Number(c.req.query("limit") ?? 50) || 50;
+    const [events, latestId] = await Promise.all([
+      listWakeEventsAfter(c.env.DB, access.project.id, afterId, limit),
+      getLatestWakeEventId(c.env.DB, access.project.id),
+    ]);
+    return c.json({ events, latestId, ackedEventId: agentState.ackedEventId });
+  });
+
+  app.post("/api/projects/:id/events/ack", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { eventId?: number };
+    const eventId = Number(body.eventId ?? 0);
+    if (!Number.isFinite(eventId) || eventId < 0) {
+      return c.json({ error: "Valid eventId is required" }, 400);
+    }
+    const ackedEventId = await ackProjectWakeEvents(
+      c.env.DB,
+      access.project.id,
+      eventId,
+    );
+    return c.json({ ok: true, ackedEventId });
+  });
+
+  app.get("/api/projects/:id/events/stream", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+
+    const projectId = access.project.id;
+    const db = c.env.DB;
+    const watcherId =
+      c.req.query("watcherId")?.trim() ||
+      `sse_${crypto.randomUUID().slice(0, 12)}`;
+    const watcherLabel =
+      c.req.query("watcherLabel")?.trim() ||
+      c.req.header("x-declare-agent")?.trim() ||
+      "claire";
+    const takeover = parseBoolFlag(c.req.query("takeover"));
+
+    const claim = await claimProjectWatcher(db, {
+      projectId,
+      watcherId,
+      label: watcherLabel,
+      takeover,
+    });
+    if (!claim.claimed) {
+      return c.json(
+        {
+          error: `Another agent is already connected to this project (${claim.activeWatcher?.label ?? "claire"}). Stop it or pass --takeover to replace it.`,
+          code: "agent_already_connected",
+          activeWatcher: claim.activeWatcher,
+        },
+        409,
+      );
+    }
+
+    const lastEventHeader = c.req.header("last-event-id");
+    const afterQuery = c.req.query("afterId");
+    const explicitCursor =
+      (lastEventHeader != null && lastEventHeader.trim() !== ""
+        ? Number(lastEventHeader)
+        : afterQuery != null && afterQuery.trim() !== ""
+          ? Number(afterQuery)
+          : null);
+
+    // Server-side subscription cursor stored in declare D1:
+    // if no events have ever been acked on this project yet and no cursor was passed,
+    // start at latestId (and persist it) so first connect doesn't replay ancient history.
+    let cursor = claim.state.ackedEventId;
+    if (explicitCursor != null && Number.isFinite(explicitCursor) && explicitCursor > cursor) {
+      cursor = Math.floor(explicitCursor);
+    } else if (cursor === 0 && explicitCursor == null) {
+      cursor = await getLatestWakeEventId(db, projectId);
+      if (cursor > 0) {
+        await ackProjectWakeEvents(db, projectId, cursor).catch(() => {});
+      }
+    }
+
+    const encoder = new TextEncoder();
+
+    let streamCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (chunk: string) => {
+          controller.enqueue(encoder.encode(chunk));
+        };
+        try {
+          send(
+            `event: connected\ndata: ${JSON.stringify({
+              projectId,
+              latestId: cursor,
+              ackedEventId: claim.state.ackedEventId,
+              watcherId,
+            })}\n\n`,
+          );
+
+          // Hold SSE open for up to ~25s per request; client reconnects automatically with Last-Event-ID
+          const deadline = Date.now() + 25_000;
+          let tick = 0;
+          while (Date.now() < deadline && !c.req.raw.signal.aborted && !streamCancelled) {
+            const events = await listWakeEventsAfter(db, projectId, cursor, 50);
+            for (const ev of events) {
+              cursor = Math.max(cursor, ev.id);
+              send(`id: ${ev.id}\nevent: wake\ndata: ${JSON.stringify(ev)}\n\n`);
+            }
+            tick += 1;
+            if (tick % 4 === 0) {
+              const stillOwner = await heartbeatProjectWatcher(db, {
+                projectId,
+                watcherId,
+                label: watcherLabel,
+              }).catch(() => true);
+              if (!stillOwner) {
+                send(
+                  `event: evicted\ndata: ${JSON.stringify({
+                    reason: "Another watcher took over this project",
+                  })}\n\n`,
+                );
+                break;
+              }
+            }
+            if (events.length === 0 && tick % 4 === 0) {
+              send(`: ping ${Date.now()}\n\n`);
+            }
+            if (Date.now() + 1_500 >= deadline) break;
+            await sleep(1_500);
+          }
+        } catch {
+          // Stream closed by client or runtime
+          streamCancelled = true;
+        } finally {
+          if (c.req.raw.signal.aborted || streamCancelled) {
+            await releaseProjectWatcher(db, projectId, watcherId).catch(() => {});
+          }
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+        }
+      },
+      async cancel() {
+        streamCancelled = true;
+        await releaseProjectWatcher(db, projectId, watcherId).catch(() => {});
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        Connection: "keep-alive",
+      },
+    });
+  });
+
+  app.post("/api/projects/:id/events/disconnect", async (c) => {
+    const projectId = c.req.param("id");
+    const access = await deps.getProjectAccess(c, projectId);
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { watcherId?: string };
+    const watcherId = String(body.watcherId ?? "").trim();
+    if (!watcherId) {
+      return c.json({ error: "watcherId is required" }, 400);
+    }
+    await releaseProjectWatcher(c.env.DB, projectId, watcherId);
+    return c.json({ ok: true });
+  });
+
+  // --- Cooperative TTL Lock API ---
+  app.get("/api/projects/:id/locks", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const locks = await listActiveProjectLocks(c.env.DB, access.project.id);
+    return c.json({ locks });
+  });
+
+  app.post("/api/projects/:id/locks/acquire", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      scope?: string;
+      owner?: string;
+      note?: string;
+      ttlSeconds?: number;
+      force?: boolean;
+    };
+    const owner = body.owner?.trim()
+      ? sanitizeAgentName(body.owner)
+      : resolveAgentIdentity(c, body);
+    try {
+      const res = await acquireProjectLock(c.env.DB, {
+        projectId: access.project.id,
+        scope: body.scope ?? "project",
+        owner,
+        note: body.note,
+        ttlSeconds: body.ttlSeconds,
+        force: Boolean(body.force),
+      });
+      return c.json(res, res.acquired ? 200 : 409);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/projects/:id/locks/renew", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      scope?: string;
+      owner?: string;
+      note?: string;
+      ttlSeconds?: number;
+    };
+    const owner = body.owner?.trim()
+      ? sanitizeAgentName(body.owner)
+      : resolveAgentIdentity(c, body);
+    try {
+      const res = await renewProjectLock(c.env.DB, {
+        projectId: access.project.id,
+        scope: body.scope ?? "project",
+        owner,
+        note: body.note,
+        ttlSeconds: body.ttlSeconds,
+      });
+      return c.json(res, res.renewed ? 200 : 409);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/projects/:id/locks/release", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      scope?: string;
+      owner?: string;
+      force?: boolean;
+    };
+    const owner = body.owner?.trim()
+      ? sanitizeAgentName(body.owner)
+      : c.req.header("x-declare-agent")
+        ? sanitizeAgentName(c.req.header("x-declare-agent"))
+        : null;
+    try {
+      const res = await releaseProjectLock(c.env.DB, {
+        projectId: access.project.id,
+        scope: body.scope ?? "project",
+        owner,
+        force: Boolean(body.force),
+      });
+      return c.json(res, res.heldBy ? 409 : 200);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/projects/:id/locks/:scope", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const owner = c.req.query("owner") || c.req.header("x-declare-agent") || null;
+    const force = parseBoolFlag(c.req.query("force"));
+    try {
+      const res = await releaseProjectLock(c.env.DB, {
+        projectId: access.project.id,
+        scope: decodeURIComponent(c.req.param("scope")),
+        owner,
+        force,
+      });
+      return c.json(res, res.heldBy ? 409 : 200);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  // --- Hosted External Webhooks (Vault + @uri/safescript) ---
+  app.get("/api/projects/:id/webhooks", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const webhooks = await listProjectWebhooks(c.env.DB, access.project.id);
+    return c.json({ webhooks });
+  });
+
+  app.post("/api/projects/:id/webhooks", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      filterCode?: string | null;
+      secretName?: string | null;
+      signatureHeader?: string | null;
+      agentName?: string;
+    };
+    const createdBy = body.agentName || c.req.header("x-declare-agent") || c.get("userEmail");
+    try {
+      const created = await createProjectWebhook(c.env.DB, {
+        projectId: access.project.id,
+        name: body.name ?? "",
+        filterCode: body.filterCode ?? null,
+        secretName: body.secretName ?? null,
+        signatureHeader: body.signatureHeader ?? null,
+        createdBy,
+      });
+      const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+      const url = `${baseUrl}/hooks/${created.token}`;
+      await appendEvent(c.env.DB, {
+        projectId: access.project.id,
+        actor: sanitizeAgentName(createdBy, c.get("userEmail")),
+        action: "webhook.created",
+        summary: `Created webhook "${created.webhook.name}"`,
+        targetType: "webhook",
+        targetId: created.webhook.id,
+      });
+      return c.json({ webhook: created.webhook, token: created.token, url }, 201);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/projects/:id/webhooks/:webhookId", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const deleted = await deleteProjectWebhook(
+      c.env.DB,
+      access.project.id,
+      c.req.param("webhookId"),
+    );
+    if (!deleted) return c.json({ error: "Webhook not found" }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Public inbound webhook endpoint (outside /api/* auth middleware)
+  app.post("/hooks/:token", async (c) => {
+    const webhook = await findProjectWebhookByToken(c.env.DB, c.req.param("token"));
+    if (!webhook) return c.json({ error: "Webhook not found" }, 404);
+
+    const project = await getProjectById(c.env.DB, webhook.projectId);
+    if (!project || project.status !== "active") {
+      return c.json({ ok: true, ignored: true, reason: "project_inactive" });
+    }
+
+    const rawBody = await c.req.text();
+    let parsedBody: unknown = rawBody;
+    try {
+      parsedBody = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      // Keep raw string body for non-JSON webhooks
+    }
+
+    const headers: Record<string, string> = {};
+    c.req.raw.headers.forEach((val, key) => {
+      headers[key.toLowerCase()] = val;
+    });
+
+    const vaultSecrets = await listDecryptedVaultSecrets(
+      c.env.DB,
+      getVaultKey(c.env),
+      project.id,
+    );
+
+    // Optional HMAC-SHA256 verification against a Vault secret
+    if (webhook.secretName && webhook.signatureHeader) {
+      const secret = vaultSecrets.find(
+        (s) => s.name.toLowerCase() === webhook.secretName!.toLowerCase(),
+      );
+      if (!secret) {
+        return c.json(
+          { error: `Configured Vault secret "${webhook.secretName}" not found` },
+          500,
+        );
+      }
+      const validSig = await verifyWebhookHmacSha256({
+        secret: secret.value,
+        rawBody,
+        signatureHeaderValue: headers[webhook.signatureHeader.toLowerCase()] ?? null,
+      });
+      if (!validSig) {
+        return c.json({ error: "Invalid webhook signature" }, 401);
+      }
+    }
+
+    await recordWebhookTrigger(c.env.DB, webhook.id);
+
+    let notify = true;
+    let summary = `Webhook "${webhook.name}" received`;
+    let wakePayload: Record<string, unknown> = {
+      webhookId: webhook.id,
+      webhookName: webhook.name,
+      eventHeader:
+        headers["x-github-event"] ?? headers["x-event-type"] ?? null,
+      body:
+        typeof parsedBody === "object" && parsedBody !== null
+          ? parsedBody
+          : { raw: String(parsedBody).slice(0, 4000) },
+    };
+
+    if (webhook.filterCode) {
+      try {
+        const filtered = await executeWebhookSafescriptFilter({
+          code: webhook.filterCode,
+          request: {
+            method: c.req.method,
+            headers,
+            body: parsedBody,
+            rawBody,
+          },
+          vaultSecrets,
+        });
+        notify = filtered.notify;
+        if (filtered.summary) summary = filtered.summary;
+        if (filtered.payload) {
+          wakePayload = {
+            webhookId: webhook.id,
+            webhookName: webhook.name,
+            filtered: filtered.payload,
+          };
+        }
+      } catch (err) {
+        return c.json(
+          {
+            error: `Webhook filter error: ${err instanceof Error ? err.message : String(err)}`,
+          },
+          400,
+        );
+      }
+    }
+
+    if (!notify) {
+      return c.json({ ok: true, ignored: true });
+    }
+
+    const evt = await appendEvent(c.env.DB, {
+      projectId: project.id,
+      actor: `webhook:${webhook.name}`,
+      action: "webhook.received",
+      summary,
+      targetType: "webhook",
+      targetId: webhook.id,
+    });
+
+    const wakeEvent = await enqueueWakeEvent(c.env.DB, {
+      projectId: project.id,
+      kind: "webhook.received",
+      actor: `webhook:${webhook.name}`,
+      summary,
+      payload: wakePayload,
+      causeEventId: evt.id,
+    });
+
+    return c.json({ ok: true, wakeEventId: wakeEvent.id });
+  });
+
+  // --- Recurring D1 Schedules ---
+  app.get("/api/projects/:id/schedules", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const schedules = await listProjectSchedules(c.env.DB, access.project.id);
+    return c.json({ schedules });
+  });
+
+  app.post("/api/projects/:id/schedules", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      prompt?: string;
+      intervalMinutes?: number;
+      firstRunAt?: number | null;
+      agentName?: string;
+    };
+    const createdBy = body.agentName || c.req.header("x-declare-agent") || c.get("userEmail");
+    try {
+      const schedule = await createProjectSchedule(c.env.DB, {
+        projectId: access.project.id,
+        name: body.name ?? "",
+        prompt: body.prompt ?? "",
+        intervalMinutes: Number(body.intervalMinutes ?? 60),
+        firstRunAt: body.firstRunAt ?? null,
+        createdBy,
+      });
+      await appendEvent(c.env.DB, {
+        projectId: access.project.id,
+        actor: sanitizeAgentName(createdBy, c.get("userEmail")),
+        action: "schedule.created",
+        summary: `Created schedule "${schedule.name}" (every ${schedule.intervalMinutes}m)`,
+        targetType: "schedule",
+        targetId: schedule.id,
+      });
+      return c.json({ schedule }, 201);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/projects/:id/schedules/:scheduleId", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const deleted = await deleteProjectSchedule(
+      c.env.DB,
+      access.project.id,
+      c.req.param("scheduleId"),
+    );
+    if (!deleted) return c.json({ error: "Schedule not found" }, 404);
+    return c.json({ ok: true });
+  });
+};

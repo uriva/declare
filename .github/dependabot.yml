@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 3
+    groups:
+      internal-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    allow:
+      - dependency-name: "@uri/*"
+      - dependency-name: "@jsr/uri__*"
+      - dependency-name: "safescript"

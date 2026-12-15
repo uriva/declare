@@ -1,0 +1,350 @@
+export type ProjectStatus = "active" | "paused" | "killed";
+export type ProjectMemberRole = "admin" | "member";
+
+export interface ProjectMember {
+  projectId: string;
+  email: string;
+  role: ProjectMemberRole;
+  invitedBy: string | null;
+  createdAt: number;
+}
+
+export type IssueKind =
+  | "goal_blocker"
+  | "rule_violation"
+  | "goal_too_far"
+  | "goal_unobservable"
+  | "goal_impossible"
+  | "permission"
+  | "underspecified"
+  | "kill_proposal";
+
+export type IssueStatus = "open" | "closed" | "overridden";
+export type AssigneeType = "human" | "bot";
+
+export interface Project {
+  id: string;
+  slug: string;
+  name: string;
+  ownerEmail: string;
+  status: ProjectStatus;
+  repoSlug: string | null;
+  githubWebhookSecret: string;
+  claireBotId: string | null;
+  claireChatLink: string | null;
+  claireConversationsLink: string | null;
+  claireViewChatGroupId: string | null;
+  maxOpenIssues: number;
+  maxHumanIssues: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DocVersion {
+  id: string;
+  projectId: string;
+  version: number;
+  content: string;
+  commitMessage: string;
+  author: string;
+  reason: string | null;
+  issueNumber: number | null;
+  createdAt: number;
+}
+
+export interface IssueAction {
+  label: string;
+  reply: string;
+  style?: "primary" | "default";
+  reassignToClaire?: boolean;
+}
+
+export interface IssueComment {
+  id: string;
+  issueId: string;
+  projectId: string;
+  author: string;
+  body: string;
+  receipt: string | null;
+  proposedDocEdit: string | null;
+  actions?: IssueAction[] | null;
+  createdAt: number;
+}
+
+export interface Issue {
+  id: string;
+  projectId: string;
+  number: number;
+  title: string;
+  body: string;
+  kind: IssueKind;
+  tagLabel?: string | null;
+  tagColor?: string | null;
+  status: IssueStatus;
+  assigneeType: AssigneeType;
+  assigneeLabel: string;
+  workerBotId: string | null;
+  workerConversationsLink: string | null;
+  parentIssueId: string | null;
+  docExcerpt: string | null;
+  proposedDocEdit: string | null;
+  actions?: IssueAction[] | null;
+  closureReceipt: string | null;
+  lastCheckedAt: number | null;
+  nextWakeAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  closedAt: number | null;
+  comments?: IssueComment[];
+  isUnread?: boolean;
+  lastReadAt?: number | null;
+}
+
+export interface LedgerEvent {
+  id: string;
+  projectId: string;
+  timestamp: number;
+  actor: string;
+  action: string;
+  summary: string;
+  targetType: string | null;
+  targetId: string | null;
+  causeEventId: string | null;
+  metadata: Record<string, unknown> | null;
+}
+
+export interface ProjectSummary extends Project {
+  latestVersion: number;
+  openIssuesCount: number;
+  humanIssuesCount: number;
+  unreadIssuesCount: number;
+  viewerRole: ProjectMemberRole;
+}
+
+export interface AssignedIssueSummary {
+  id: string;
+  projectId: string;
+  projectSlug: string;
+  projectName: string;
+  number: number;
+  title: string;
+  kind?: IssueKind;
+  tagLabel?: string | null;
+  tagColor?: string | null;
+  docExcerpt?: string | null;
+  createdAt?: number;
+  updatedAt: number;
+  isUnread: boolean;
+}
+
+export interface VaultSecret {
+  id: string;
+  projectId: string;
+  name: string;
+  hosts: string[];
+  hint: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentRun {
+  id: string;
+  projectId: string;
+  agentName: string;
+  role: "claire" | "worker";
+  issueId: string | null;
+  issueNumber: number | null;
+  status: "running" | "done" | "failed";
+  currentStep: string;
+  conversationsLink: string | null;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+}
+
+export type MovieHighlightBeatKind =
+  | "directive"
+  | "swarm"
+  | "shipped"
+  | "metric"
+  | "pivot"
+  | "time_jump";
+
+export interface MovieHighlightMetric {
+  label: string;
+  before?: string | null;
+  after: string;
+  delta?: string | null;
+  goodDirection?: "up" | "down";
+}
+
+export interface MovieHighlightBeat {
+  id: string;
+  kind: MovieHighlightBeatKind;
+  timestamp: number;
+  dateLabel?: string | null;
+  actor?: string | null;
+  badge?: string | null;
+  headline: string;
+  tldr: string;
+  metric?: MovieHighlightMetric | null;
+  threads?: string[] | null;
+  eventIds?: string[] | null;
+  issueNumbers?: number[] | null;
+  docVersion?: number | null;
+}
+
+export interface ProjectMovieHighlights {
+  id?: string;
+  projectId: string;
+  subtitle: string | null;
+  beats: MovieHighlightBeat[];
+  generatedAt: number;
+  sourceVersion: number;
+  sourceEventCount: number;
+  shareToken?: string | null;
+  sharedAt?: number | null;
+}
+
+export interface PublicMovieDiffEntry {
+  lines: Array<{
+    type: "same" | "add" | "remove" | "skip";
+    text: string;
+    count?: number;
+  }>;
+  stats: { added: number; removed: number };
+}
+
+export interface PublicMoviePayload {
+  projectName: string;
+  projectSlug: string;
+  ownerHandle: string;
+  createdAt: number;
+  highlights: {
+    subtitle: string | null;
+    beats: MovieHighlightBeat[];
+    generatedAt: number;
+    sourceVersion: number;
+    sourceEventCount: number;
+  };
+  pivotDiffs: Record<number, PublicMovieDiffEntry>;
+  stats: {
+    docEdits: number;
+    issuesOpened: number;
+    issuesClosed: number;
+    openIssuesEnd: number;
+    comments: number;
+    latestVersion: number;
+    firstTimestamp: number;
+    lastTimestamp: number;
+  };
+}
+
+export interface ScheduledWakeup {
+  id: string;
+  at: number;
+  source: "issue" | "task";
+  label: string;
+  issueNumber?: number | null;
+  recurrence?: string | null;
+}
+
+export interface ApiTokenInfo {
+  id: string;
+  userEmail: string;
+  projectId: string | null;
+  name: string;
+  tokenPrefix: string;
+  lastUsedAt: number | null;
+  createdAt: number;
+  revokedAt: number | null;
+}
+
+export interface WakeEvent {
+  id: number;
+  projectId: string;
+  kind: string;
+  actor: string;
+  summary: string;
+  payload: Record<string, unknown> | null;
+  causeEventId: string | null;
+  createdAt: number;
+}
+
+export interface ProjectLock {
+  projectId: string;
+  scope: string;
+  owner: string;
+  note: string | null;
+  acquiredAt: number;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+export interface ProjectWebhook {
+  id: string;
+  projectId: string;
+  name: string;
+  tokenPrefix: string;
+  filterCode: string | null;
+  secretName: string | null;
+  signatureHeader: string | null;
+  createdBy: string;
+  lastTriggeredAt: number | null;
+  triggerCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectSchedule {
+  id: string;
+  projectId: string;
+  name: string;
+  prompt: string;
+  intervalMinutes: number;
+  nextRunAt: number;
+  lastRunAt: number | null;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentWatcher {
+  projectId: string;
+  watcherId: string;
+  label: string;
+  connectedAt: number;
+  lastSeenAt: number;
+}
+
+export interface BillingStatus {
+  plan: "free" | "pro";
+  planName: string;
+  isUnlimited: boolean;
+  maxActiveProjects: number | null;
+  activeProjectsCount: number;
+  allowCollaborators: boolean;
+  currentPeriodEnd: number | null;
+  subscriptionStatus: string | null;
+  hasStripeCustomer: boolean;
+  stripeConfigured: boolean;
+}
+
+export interface ProjectDetail {
+  project: Project;
+  viewerRole: ProjectMemberRole;
+  members: ProjectMember[];
+  versions: DocVersion[];
+  issues: Issue[];
+  secrets: VaultSecret[];
+  runs: AgentRun[];
+  locks?: ProjectLock[];
+  webhooks?: ProjectWebhook[];
+  schedules?: ProjectSchedule[];
+  connectedWatchers?: AgentWatcher[];
+  events: LedgerEvent[];
+  movieHighlights: ProjectMovieHighlights[];
+  scheduledWakeups?: ScheduledWakeup[];
+  latestWakeEventId?: number;
+}

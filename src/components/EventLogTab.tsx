@@ -1,0 +1,282 @@
+import { useEffect, useMemo, useState } from "react";
+import { Sparkles } from "lucide-react";
+import type {
+  AgentRun,
+  LedgerEvent,
+  ProjectMovieHighlights,
+} from "../types";
+import {
+  formatFullTimestamp,
+  formatTimestamp,
+  formatUserHandle,
+} from "../lib/format";
+import {
+  formatHighlightBadge,
+  mapEventsToMovieHighlights,
+} from "../lib/logHighlights";
+import { formatRunAgentLabel, isRunActive } from "../lib/runs";
+import { ToolbarSearchInput } from "./ToolbarSearchInput";
+
+interface EventLogTabProps {
+  events: LedgerEvent[];
+  runs?: AgentRun[];
+  movieHighlights?: ProjectMovieHighlights[];
+}
+
+const formatElapsed = (ms: number) => {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  return `${mins}m ${secs % 60}s`;
+};
+
+export const EventLogTab = ({
+  events,
+  runs = [],
+  movieHighlights = [],
+}: EventLogTabProps) => {
+  const [query, setQuery] = useState("");
+  const [onlyHighlights, setOnlyHighlights] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const running = runs.filter((r) => isRunActive(r, now));
+
+  useEffect(() => {
+    if (running.length === 0) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running.length]);
+
+  const highlightsByEventId = useMemo(
+    () => mapEventsToMovieHighlights(events, movieHighlights),
+    [events, movieHighlights],
+  );
+  const highlightedCount = highlightsByEventId.size;
+
+  useEffect(() => {
+    if (highlightedCount === 0 && onlyHighlights) {
+      setOnlyHighlights(false);
+    }
+  }, [highlightedCount, onlyHighlights]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    return events.filter((e) => {
+      const beats = highlightsByEventId.get(e.id);
+      if (onlyHighlights && (!beats || beats.length === 0)) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      if (
+        e.summary.toLowerCase().includes(normalizedQuery) ||
+        e.actor.toLowerCase().includes(normalizedQuery) ||
+        e.action.toLowerCase().includes(normalizedQuery)
+      ) {
+        return true;
+      }
+      return Boolean(
+        beats?.some(
+          (b) =>
+            b.headline.toLowerCase().includes(normalizedQuery) ||
+            b.tldr.toLowerCase().includes(normalizedQuery) ||
+            (b.badge?.toLowerCase().includes(normalizedQuery) ?? false),
+        ),
+      );
+    });
+  }, [events, highlightsByEventId, onlyHighlights, normalizedQuery]);
+
+  const byId = useMemo(() => new Map(events.map((e) => [e.id, e])), [events]);
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 min-h-[52px] py-2.5 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+            <ToolbarSearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder="Search log… (/)"
+              ariaLabel="Search log"
+              className="flex-1 min-w-0 sm:flex-none"
+            />
+            {highlightedCount > 0 && (
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setOnlyHighlights(false)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                    !onlyHighlights
+                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                  }`}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOnlyHighlights(true)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                    onlyHighlights
+                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Highlights</span>
+                  <span className="font-mono text-[11px] opacity-75">
+                    {highlightedCount}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+          <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+            {normalizedQuery || onlyHighlights
+              ? `${filtered.length} / ${events.length} events`
+              : `${events.length} events`}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
+        {running.length > 0 && (
+          <div className="border-b border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/70 dark:bg-[#111111]">
+            <div className="max-w-3xl mx-auto px-6 py-3 space-y-2">
+              {running.map((run) => (
+                <div
+                  key={run.id}
+                  className="flex items-center justify-between gap-3 text-sm"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                    <span className="font-medium text-neutral-950 dark:text-white shrink-0">
+                      {formatRunAgentLabel(run)}
+                    </span>
+                    <span className="text-neutral-600 dark:text-neutral-300 truncate">
+                      {run.currentStep}
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 shrink-0">
+                    {formatElapsed(now - run.startedAt)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="max-w-3xl mx-auto divide-y divide-neutral-100 dark:divide-neutral-800/70">
+          {filtered.map((evt) => {
+            const cause = evt.causeEventId ? byId.get(evt.causeEventId) : null;
+            const isOpen = expandedId === evt.id;
+            const beats = highlightsByEventId.get(evt.id) ?? null;
+            const primaryBeat = beats?.[0] ?? null;
+
+            return (
+              <button
+                key={evt.id}
+                onClick={() => setExpandedId(isOpen ? null : evt.id)}
+                className={`w-full text-left py-3.5 transition-colors cursor-pointer ${
+                  primaryBeat
+                    ? "pl-[22px] pr-6 border-l-2 border-amber-400 dark:border-amber-400/80 bg-amber-50/50 hover:bg-amber-50/85 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/[0.1]"
+                    : "px-6 hover:bg-neutral-50 dark:hover:bg-[#141414]"
+                }`}
+              >
+              <div className="flex items-center justify-between gap-2 text-xs font-mono mb-1">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <span
+                    title={formatFullTimestamp(evt.timestamp)}
+                    className="text-neutral-400 dark:text-neutral-500 shrink-0"
+                  >
+                    {formatTimestamp(evt.timestamp, now, { seconds: true })}
+                  </span>
+                  <span
+                    title={evt.actor}
+                    className={`px-2 py-0.5 rounded-full text-xs ${
+                      evt.actor === "claire"
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "bg-neutral-100 text-neutral-700 dark:bg-[#1c1c1c] dark:text-neutral-300"
+                    }`}
+                  >
+                    {formatUserHandle(evt.actor)}
+                  </span>
+                  <span className="text-neutral-400 dark:text-neutral-500">
+                    {evt.action}
+                  </span>
+                </div>
+                {primaryBeat && (
+                  <span
+                    title={`Movie highlight: ${primaryBeat.headline}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300 shrink-0"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    {formatHighlightBadge(primaryBeat)}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed">
+                {evt.summary}
+              </p>
+
+              {primaryBeat && (
+                <p className="mt-1 text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                  {primaryBeat.headline}
+                  {primaryBeat.metric && (
+                    <span className="ml-2 font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                      {primaryBeat.metric.label}:{" "}
+                      {primaryBeat.metric.before
+                        ? `${primaryBeat.metric.before} → ${primaryBeat.metric.after}`
+                        : primaryBeat.metric.after}
+                      {primaryBeat.metric.delta ? ` (${primaryBeat.metric.delta})` : ""}
+                    </span>
+                  )}
+                </p>
+              )}
+
+              {cause && (
+                <p className="mt-1 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate">
+                  ↳ {formatUserHandle(cause.actor)} · {cause.action}
+                </p>
+              )}
+
+              {isOpen && beats && beats.length > 0 && (
+                <div className="mt-2.5 space-y-2">
+                  {beats.map((beat) => (
+                    <div
+                      key={beat.id}
+                      className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/[0.08] border border-amber-200/80 dark:border-amber-500/20 space-y-1"
+                    >
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-amber-800 dark:text-amber-300">
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>Movie highlight</span>
+                        {beat.dateLabel && <span>· {beat.dateLabel}</span>}
+                      </div>
+                      <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                        {beat.headline}
+                      </p>
+                      <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                        {beat.tldr}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {isOpen && evt.metadata && (
+                <pre className="mt-2 p-3 rounded-xl bg-neutral-50 dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-600 dark:text-neutral-400 overflow-x-auto">
+                  {JSON.stringify(
+                    { id: evt.id, causeEventId: evt.causeEventId, ...evt.metadata },
+                    null,
+                    2,
+                  )}
+                </pre>
+              )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

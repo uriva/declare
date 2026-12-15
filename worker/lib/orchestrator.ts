@@ -1,0 +1,238 @@
+import type { Env } from "../types";
+import type { Project, WakeEvent } from "../../src/types";
+import {
+  advanceProjectSchedule,
+  enqueueWakeEvent,
+  listDueProjectSchedules,
+} from "./controlPlane";
+import {
+  appendEvent,
+  getProjectById,
+  touchIssueWorkerRun,
+} from "./store";
+
+export const resolveBaseUrl = (env: Env, fallbackOrigin?: string): string =>
+  (env.BASE_URL || fallbackOrigin || "http://localhost:8787").replace(/\/+$/, "");
+
+export const MAX_DIRECT_WAKE_PROMPT_LENGTH = 8_000;
+
+export const buildDirectWakePayload = (input: {
+  actorEmail: string;
+  prompt?: string | null;
+}): {
+  reason: string;
+  taskDescription: string;
+  eventMetadata: Record<string, unknown>;
+} => {
+  const trimmed = (input.prompt ?? "").trim();
+  if (!trimmed) {
+    return {
+      reason: "Manual ping",
+      taskDescription: `Manual ping from ${input.actorEmail}: check project state, open issues, active locks, and unmet Goals.`,
+      eventMetadata: { requestedBy: input.actorEmail },
+    };
+  }
+
+  const singleLine = trimmed.replace(/\s+/g, " ");
+  const snippet =
+    singleLine.length > 130 ? `${singleLine.slice(0, 127)}...` : singleLine;
+
+  return {
+    reason: `Request: ${snippet}`,
+    taskDescription: `Direct request from ${input.actorEmail}:\n\n${trimmed}`,
+    eventMetadata: {
+      requestedBy: input.actorEmail,
+      prompt: trimmed,
+    },
+  };
+};
+
+export const wakeProjectAgents = async (
+  env: Env,
+  project: Project,
+  input: {
+    kind?: string;
+    reason: string;
+    taskDescription?: string;
+    actorEmail?: string | null;
+    eventMetadata?: Record<string, unknown> | null;
+    causeEventId?: string | null;
+  },
+): Promise<{ woken: boolean; wakeEvent?: WakeEvent; message?: string }> => {
+  if (project.status !== "active") {
+    return {
+      woken: false,
+      message: `Project is ${project.status}; wake event was not queued.`,
+    };
+  }
+
+  const actor = input.actorEmail || "system";
+  const kind = input.kind || "project.wake";
+
+  const ledgerEvent = await appendEvent(env.DB, {
+    projectId: project.id,
+    actor,
+    action: "agent.wake_queued",
+    summary: input.actorEmail
+      ? `Queued wake: ${input.reason}`
+      : `Wake queued: ${input.reason}`,
+    targetType: "project",
+    targetId: project.id,
+    causeEventId: input.causeEventId ?? null,
+    metadata: input.eventMetadata ?? null,
+  });
+
+  const wakeEvent = await enqueueWakeEvent(env.DB, {
+    projectId: project.id,
+    kind,
+    actor,
+    summary: input.reason,
+    payload: {
+      ...(input.eventMetadata ?? {}),
+      ...(input.taskDescription ? { instructions: input.taskDescription } : {}),
+    },
+    causeEventId: input.causeEventId ?? ledgerEvent.id,
+  });
+
+  return {
+    woken: true,
+    wakeEvent,
+  };
+};
+
+// Backwards-compatible alias while callers migrate to wakeProjectAgents
+export const wakeClaire = wakeProjectAgents;
+
+export const deleteProject = async (
+  env: Env,
+  project: Project,
+): Promise<void> => {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM api_tokens WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_agent_state WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM agent_watchers WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM wake_events WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_locks WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_webhooks WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_schedules WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM issue_comments WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM agent_runs WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM issues WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_members WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM issue_reads WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM pending_issue_emails WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM widget_cache WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_movie_cuts WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_movie_highlights WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM subscriptions WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM project_secrets WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM doc_versions WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM events WHERE project_id = ?").bind(project.id),
+    env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
+  ]);
+};
+
+export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => {
+  const { results } = await env.DB
+    .prepare("SELECT id FROM projects WHERE status = 'active'")
+    .all();
+
+  for (const raw of results as Array<Record<string, unknown>>) {
+    const project = await getProjectById(env.DB, String(raw.id));
+    if (!project) continue;
+
+    // 1. Wake agents on open agent-assigned issues whose scheduled follow-up time is due
+    const { results: dueIssueRows } = await env.DB
+      .prepare(
+        `SELECT id, number, title, assignee_label
+         FROM issues
+         WHERE project_id = ?
+           AND status = 'open'
+           AND assignee_type = 'bot'
+           AND next_wake_at IS NOT NULL
+           AND next_wake_at <= ?
+         ORDER BY next_wake_at ASC`,
+      )
+      .bind(project.id, now)
+      .all();
+
+    const dueIssues = dueIssueRows as Array<{
+      id: string;
+      number: number;
+      title: string;
+      assignee_label: string;
+    }>;
+
+    if (dueIssues.length > 0) {
+      for (const item of dueIssues) {
+        await env.DB
+          .prepare(
+            "UPDATE issues SET next_wake_at = NULL, updated_at = ? WHERE id = ?",
+          )
+          .bind(now, item.id)
+          .run();
+        await touchIssueWorkerRun(env.DB, {
+          projectId: project.id,
+          issueId: item.id,
+          issueNumber: item.number,
+          currentStep: "Scheduled follow-up due",
+          agentName: item.assignee_label || "claire",
+        });
+      }
+
+      const nums = dueIssues.map((i) => `#${i.number}`).join(", ");
+      const evt = await appendEvent(env.DB, {
+        projectId: project.id,
+        actor: "cron",
+        action: "issue.wake_due",
+        summary: `Scheduled follow-up due for ${nums}`,
+        targetType: "project",
+        targetId: project.id,
+      });
+
+      const issueLines = dueIssues
+        .map((i) => `- #${i.number} (${i.id}): "${i.title}"`)
+        .join("\n");
+
+      await wakeProjectAgents(env, project, {
+        kind: "issue.wake_due",
+        reason: `Scheduled follow-up due (${nums})`,
+        causeEventId: evt.id,
+        eventMetadata: {
+          issueNumbers: dueIssues.map((i) => i.number),
+        },
+        taskDescription: `Scheduled issue follow-ups are now due:\n${issueLines}\n\nInspect external state, verify whether the awaited change landed, and update/close or escalate accordingly.`,
+      });
+    }
+
+    // 2. Fire any due recurring D1 schedules for this project
+    const dueSchedules = await listDueProjectSchedules(env.DB, project.id, now);
+    for (const schedule of dueSchedules) {
+      await advanceProjectSchedule(env.DB, schedule, now);
+      const evt = await appendEvent(env.DB, {
+        projectId: project.id,
+        actor: "cron",
+        action: "schedule.due",
+        summary: `Scheduled check due: ${schedule.name}`,
+        targetType: "project",
+        targetId: project.id,
+        metadata: {
+          scheduleId: schedule.id,
+          name: schedule.name,
+          intervalMinutes: schedule.intervalMinutes,
+        },
+      });
+      await wakeProjectAgents(env, project, {
+        kind: "schedule.due",
+        reason: `Scheduled check: ${schedule.name}`,
+        causeEventId: evt.id,
+        eventMetadata: {
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+          intervalMinutes: schedule.intervalMinutes,
+        },
+        taskDescription: schedule.prompt,
+      });
+    }
+  }
+};

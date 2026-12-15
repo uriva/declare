@@ -1,0 +1,540 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildHarnessInvocation,
+  buildWakePrompt,
+  detectHarness,
+  extractThreadId,
+  parseArgs,
+} from "../cli/declare";
+import { isAgentAuthor } from "../src/lib/format";
+import {
+  ackProjectWakeEvents,
+  acquireProjectLock,
+  buildCliInstallPowerShellScript,
+  buildCliInstallScript,
+  claimProjectWatcher,
+  executeWebhookSafescriptFilter,
+  getProjectAgentState,
+  heartbeatProjectWatcher,
+  listActiveProjectLocks,
+  listConnectedAgentWatchers,
+  releaseProjectLock,
+  releaseProjectWatcher,
+  renewProjectLock,
+  sanitizeAgentName,
+  sanitizeLockScope,
+  verifyWebhookHmacSha256,
+} from "../worker/lib/controlPlane";
+import { hmacSha256Hex } from "../worker/lib/crypto";
+
+const createLockMockDb = () => {
+  const rows = new Map<
+    string,
+    {
+      project_id: string;
+      scope: string;
+      owner: string;
+      note: string | null;
+      acquired_at: number;
+      updated_at: number;
+      expires_at: number;
+    }
+  >();
+
+  const db = {
+    prepare(sql: string) {
+      const exec = (args: unknown[]) => ({
+        async first() {
+          if (
+            sql.includes("FROM project_locks WHERE project_id = ? AND scope = ?")
+          ) {
+            return rows.get(`${args[0]}::${args[1]}`) ?? null;
+          }
+          return null;
+        },
+        async all() {
+          if (
+            sql.includes(
+              "FROM project_locks\n       WHERE project_id = ? AND expires_at > ?",
+            )
+          ) {
+            const projectId = String(args[0]);
+            const now = Number(args[1]);
+            const results = Array.from(rows.values())
+              .filter((r) => r.project_id === projectId && r.expires_at > now)
+              .sort((a, b) => a.scope.localeCompare(b.scope));
+            return { results };
+          }
+          return { results: [] };
+        },
+        async run() {
+          if (sql.includes("INSERT INTO project_locks")) {
+            const key = `${args[0]}::${args[1]}`;
+            rows.set(key, {
+              project_id: String(args[0]),
+              scope: String(args[1]),
+              owner: String(args[2]),
+              note: args[3] == null ? null : String(args[3]),
+              acquired_at: Number(args[4]),
+              updated_at: Number(args[5]),
+              expires_at: Number(args[6]),
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (sql.includes("UPDATE project_locks") && sql.includes("acquired_at")) {
+            const key = `${args[5]}::${args[6]}`;
+            rows.set(key, {
+              project_id: String(args[5]),
+              scope: String(args[6]),
+              owner: String(args[0]),
+              note: args[1] == null ? null : String(args[1]),
+              acquired_at: Number(args[2]),
+              updated_at: Number(args[3]),
+              expires_at: Number(args[4]),
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (sql.includes("UPDATE project_locks") && sql.includes("AND owner = ?")) {
+            const key = `${args[3]}::${args[4]}`;
+            const cur = rows.get(key);
+            if (cur && cur.owner === String(args[5])) {
+              cur.note = args[0] == null ? null : String(args[0]);
+              cur.updated_at = Number(args[1]);
+              cur.expires_at = Number(args[2]);
+            }
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (sql.includes("DELETE FROM project_locks")) {
+            const key = `${args[0]}::${args[1]}`;
+            const existed = rows.delete(key);
+            return { success: true, meta: { changes: existed ? 1 : 0 } };
+          }
+          return { success: true, meta: { changes: 0 } };
+        },
+      });
+      return {
+        bind(...args: unknown[]) {
+          return exec(args);
+        },
+        first: () => exec([]).first(),
+        all: () => exec([]).all(),
+        run: () => exec([]).run(),
+      };
+    },
+  };
+
+  return db as unknown as D1Database;
+};
+
+describe("cooperative TTL locks & dynamic agent identity", () => {
+  it("acquires, reports contention with owner name, renews, expires, and releases locks", async () => {
+    const db = createLockMockDb();
+    const t0 = 1_700_000_000_000;
+
+    const first = await acquireProjectLock(db, {
+      projectId: "prj_1",
+      scope: "issue:12",
+      owner: "Claire · Antigravity (ZenBook)",
+      note: "Shipping PR for checkout fix",
+      ttlSeconds: 300,
+      now: t0,
+    });
+    expect(first.acquired).toBe(true);
+    expect(first.lock.owner).toBe("Claire · Antigravity (ZenBook)");
+    expect(first.lock.expiresAt).toBe(t0 + 300_000);
+
+    // Another agent sees who holds the lock
+    const conflict = await acquireProjectLock(db, {
+      projectId: "prj_1",
+      scope: "issue:12",
+      owner: "Claude · MacBook",
+      ttlSeconds: 300,
+      now: t0 + 60_000,
+    });
+    expect(conflict.acquired).toBe(false);
+    expect(conflict.heldBy?.owner).toBe("Claire · Antigravity (ZenBook)");
+
+    // Owner renews cleanly
+    const renewed = await renewProjectLock(db, {
+      projectId: "prj_1",
+      scope: "issue:12",
+      owner: "Claire · Antigravity (ZenBook)",
+      note: "Running tests",
+      ttlSeconds: 600,
+      now: t0 + 120_000,
+    });
+    expect(renewed.renewed).toBe(true);
+    expect(renewed.lock?.note).toBe("Running tests");
+
+    // Active locks list excludes expired locks
+    expect(await listActiveProjectLocks(db, "prj_1", t0 + 200_000)).toHaveLength(1);
+    expect(await listActiveProjectLocks(db, "prj_1", t0 + 900_000)).toHaveLength(0);
+
+    // Expired lock can be claimed cleanly by another agent
+    const takeover = await acquireProjectLock(db, {
+      projectId: "prj_1",
+      scope: "issue:12",
+      owner: "Claude · MacBook",
+      ttlSeconds: 300,
+      now: t0 + 900_000,
+    });
+    expect(takeover.acquired).toBe(true);
+    expect(takeover.lock.owner).toBe("Claude · MacBook");
+
+    // Wrong owner cannot release an active lock without force
+    const denied = await releaseProjectLock(db, {
+      projectId: "prj_1",
+      scope: "issue:12",
+      owner: "Claire · Antigravity (ZenBook)",
+      now: t0 + 910_000,
+    });
+    expect(denied.released).toBe(false);
+
+    // Current owner releases cleanly
+    const released = await releaseProjectLock(db, {
+      projectId: "prj_1",
+      scope: "issue:12",
+      owner: "Claude · MacBook",
+      now: t0 + 910_000,
+    });
+    expect(released.released).toBe(true);
+  });
+
+  it("sanitizes agent names, lock scopes, and detects dynamic agent authors", () => {
+    expect(sanitizeAgentName("  Claire · Antigravity\n(ZenBook)  ")).toBe(
+      "Claire · Antigravity (ZenBook)",
+    );
+    expect(sanitizeLockScope(" Issue:12 ")).toBe("issue:12");
+
+    expect(isAgentAuthor("Claire · Antigravity (ZenBook)")).toBe(true);
+    expect(isAgentAuthor("claire")).toBe(true);
+    expect(isAgentAuthor("Codex")).toBe(true);
+    expect(isAgentAuthor("alice@example.com")).toBe(false);
+    expect(isAgentAuthor("system")).toBe(false);
+    expect(isAgentAuthor("owner")).toBe(false);
+  });
+});
+
+describe("hosted webhooks (HMAC + Safescript filtering)", () => {
+  it("verifies sha256= HMAC signatures cleanly", async () => {
+    const secret = "whsec_demo_123";
+    const body = JSON.stringify({ action: "opened", number: 42 });
+    const sig = await hmacSha256Hex(secret, body);
+
+    expect(
+      await verifyWebhookHmacSha256({
+        secret,
+        rawBody: body,
+        signatureHeaderValue: `sha256=${sig}`,
+      }),
+    ).toBe(true);
+
+    expect(
+      await verifyWebhookHmacSha256({
+        secret,
+        rawBody: body,
+        signatureHeaderValue: "sha256=0000000000000000000000000000000000000000000000000000000000000000",
+      }),
+    ).toBe(false);
+  });
+
+  it("executes Safescript webhook filters, ignores noise, and scrubs Vault secrets", async () => {
+    const code = `
+      main = (body: any, api_key: string) => {
+        if (body.action == "ping") {
+          return { notify: false };
+        }
+        return {
+          notify: true,
+          summary: "PR " + body.action + " with key " + api_key,
+          pr: body.number
+        };
+      }
+    `;
+
+    const ignored = await executeWebhookSafescriptFilter({
+      code,
+      request: {
+        method: "POST",
+        headers: {},
+        body: { action: "ping" },
+        rawBody: '{"action":"ping"}',
+      },
+      vaultSecrets: [
+        { name: "API_KEY", value: "super-secret-token-999", hosts: ["api.github.com"] },
+      ],
+    });
+    expect(ignored.notify).toBe(false);
+
+    const matched = await executeWebhookSafescriptFilter({
+      code,
+      request: {
+        method: "POST",
+        headers: {},
+        body: { action: "merged", number: 77 },
+        rawBody: '{"action":"merged","number":77}',
+      },
+      vaultSecrets: [
+        { name: "API_KEY", value: "super-secret-token-999", hosts: ["api.github.com"] },
+      ],
+    });
+    expect(matched.notify).toBe(true);
+    expect(matched.summary).toBe("PR merged with key [redacted]");
+    expect(matched.summary).not.toContain("super-secret-token-999");
+  });
+});
+
+describe("declare CLI helpers", () => {
+  it("parses positional commands, --flag value, --flag=value, and boolean flags", () => {
+    const parsed = parseArgs([
+      "lock",
+      "acquire",
+      "issue:12",
+      "--as",
+      "Claire · Antigravity (ZenBook)",
+      "--ttl=900",
+      "--force",
+    ]);
+    expect(parsed.positional).toEqual(["lock", "acquire", "issue:12"]);
+    expect(parsed.flags).toEqual({
+      as: "Claire · Antigravity (ZenBook)",
+      ttl: "900",
+      force: true,
+    });
+  });
+
+  it("builds a concise wake prompt and instructs new threads to load or inline the declare skill", () => {
+    const events = [
+      {
+        id: 14,
+        projectId: "prj_abc",
+        kind: "issue.human_replied",
+        actor: "alice@example.com",
+        summary: "Reply on #7: Approved",
+        payload: null,
+        createdAt: 1000,
+      },
+    ];
+    const followUp = buildWakePrompt("prj_abc", events);
+    expect(followUp).toContain("[#14 issue.human_replied]");
+    expect(followUp).toContain("dcl state --project prj_abc");
+    expect(followUp).toContain("active locks");
+
+    const initial = buildWakePrompt("prj_abc", events, {
+      isNewThread: true,
+      skillPath: "/path/to/SKILL.md",
+    });
+    expect(initial).toContain("read and strictly follow the `declare` skill at `/path/to/SKILL.md`");
+    expect(initial).toContain("coordinator agent (`claire`)");
+
+    const inlined = buildWakePrompt("prj_abc", events, {
+      isNewThread: true,
+      inlineSkillText: "# declare skill body",
+    });
+    expect(inlined).toContain("# declare skill body");
+  });
+
+  it("renders curl (Unix) and PowerShell (Windows) install scripts targeting the instance origin", () => {
+    const sh = buildCliInstallScript("https://declare.example.com/");
+    expect(sh).toContain("#!/usr/bin/env sh");
+    expect(sh).toContain("https://declare.example.com");
+    expect(sh).toContain("$BASE_URL/cli/dcl.ts");
+    expect(sh).toContain("$BASE_URL/cli/SKILL.md");
+    expect(sh).toContain("dcl login --url");
+
+    const ps1 = buildCliInstallPowerShellScript("https://declare.example.com/");
+    expect(ps1).toContain("https://declare.example.com");
+    expect(ps1).toContain("$BaseUrl/cli/dcl.ts");
+    expect(ps1).toContain("$BaseUrl/cli/SKILL.md");
+    expect(ps1).toContain("dcl.cmd");
+    expect(ps1).toContain("irm bun.sh/install.ps1 | iex");
+  });
+
+  it("auto-detects installed agent harnesses and builds create/resume invocations cleanly", () => {
+    expect(detectHarness("auto", (b) => (b === "agy" ? "/usr/local/bin/agy" : null))).toBe("agy");
+    expect(detectHarness("auto", (b) => (b === "claude" ? "/usr/local/bin/claude" : null))).toBe("claude");
+    expect(detectHarness("auto", () => null)).toBeNull();
+    expect(detectHarness("codex", () => null)).toBe("codex");
+
+    const agyNew = buildHarnessInvocation({
+      harness: "agy",
+      cwd: "/repo",
+      prompt: "hello",
+    });
+    expect(agyNew.bin).toBe("agy");
+    expect(agyNew.args).toContain("--dangerously-skip-permissions");
+    expect(agyNew.args).toContain("--print=hello");
+
+    const agyResume = buildHarnessInvocation({
+      harness: "agy",
+      cwd: "/repo",
+      prompt: "next",
+      threadId: "conv-123",
+    });
+    expect(agyResume.args).toContain("--conversation");
+    expect(agyResume.args).toContain("conv-123");
+
+    const codexResume = buildHarnessInvocation({
+      harness: "codex",
+      cwd: "/repo",
+      prompt: "next",
+      threadId: "thr_9",
+    });
+    expect(codexResume.args).toEqual(["exec", "resume", "thr_9", "--json", "--full-auto", "-"]);
+    expect(codexResume.stdin).toBe("next");
+
+    expect(extractThreadId('{"conversation_id":"0a03-abc","status":"SUCCESS"}')).toBe("0a03-abc");
+    expect(extractThreadId('{"type":"thread.started","thread_id":"thr_42"}\n{"type":"turn.completed"}')).toBe("thr_42");
+    expect(extractThreadId('{"session_id":"sess_7","result":"ok"}')).toBe("sess_7");
+    expect(extractThreadId("thread_plain_1\n")).toBe("thread_plain_1");
+  });
+});
+
+describe("single-agent project lease & server-side event cursor", () => {
+  it("enforces max 1 active watcher, supports takeover, tracks acked cursor, and cleans up on release", async () => {
+    const stateRows = new Map<
+      string,
+      {
+        project_id: string;
+        active_watcher_id: string | null;
+        active_watcher_label: string | null;
+        connected_at: number | null;
+        last_seen_at: number | null;
+        acked_event_id: number;
+      }
+    >();
+    const db = {
+      prepare(sql: string) {
+        const exec = (args: unknown[]) => ({
+          async first() {
+            if (sql.includes("FROM project_agent_state WHERE project_id = ?")) {
+              return stateRows.get(String(args[0])) ?? null;
+            }
+            return null;
+          },
+          async run() {
+            if (sql.includes("INSERT INTO project_agent_state") && sql.includes("active_watcher_id")) {
+              const pid = String(args[0]);
+              const prev = stateRows.get(pid);
+              stateRows.set(pid, {
+                project_id: pid,
+                active_watcher_id: String(args[1]),
+                active_watcher_label: String(args[2]),
+                connected_at: Number(args[3]),
+                last_seen_at: Number(args[4]),
+                acked_event_id: prev?.acked_event_id ?? Number(args[5]),
+              });
+              return { success: true, meta: { changes: 1 } };
+            }
+            if (sql.includes("INSERT INTO project_agent_state (project_id, acked_event_id)")) {
+              const pid = String(args[0]);
+              const nextAcked = Number(args[1]);
+              const prev = stateRows.get(pid);
+              stateRows.set(pid, {
+                project_id: pid,
+                active_watcher_id: prev?.active_watcher_id ?? null,
+                active_watcher_label: prev?.active_watcher_label ?? null,
+                connected_at: prev?.connected_at ?? null,
+                last_seen_at: prev?.last_seen_at ?? null,
+                acked_event_id: Math.max(prev?.acked_event_id ?? 0, nextAcked),
+              });
+              return { success: true, meta: { changes: 1 } };
+            }
+            if (sql.includes("UPDATE project_agent_state") && sql.includes("SET active_watcher_label = ?")) {
+              const label = String(args[0]);
+              const now = Number(args[1]);
+              const pid = String(args[2]);
+              const wid = String(args[3]);
+              const row = stateRows.get(pid);
+              if (row && row.active_watcher_id === wid) {
+                row.active_watcher_label = label;
+                row.last_seen_at = now;
+                return { success: true, meta: { changes: 1 } };
+              }
+              return { success: true, meta: { changes: 0 } };
+            }
+            if (sql.includes("SET active_watcher_id = NULL")) {
+              const pid = String(args[0]);
+              const wid = String(args[1]);
+              const row = stateRows.get(pid);
+              if (row && row.active_watcher_id === wid) {
+                row.active_watcher_id = null;
+                row.active_watcher_label = null;
+                row.connected_at = null;
+                row.last_seen_at = null;
+                return { success: true, meta: { changes: 1 } };
+              }
+              return { success: true, meta: { changes: 0 } };
+            }
+            return { success: true, meta: { changes: 0 } };
+          },
+        });
+        return { bind: (...args: unknown[]) => exec(args) };
+      },
+    } as unknown as D1Database;
+
+    const t0 = 1_700_000_000_000;
+    expect(await listConnectedAgentWatchers(db, "prj_1", t0)).toHaveLength(0);
+
+    // First watcher claims the project cleanly
+    const claimed = await claimProjectWatcher(db, {
+      projectId: "prj_1",
+      watcherId: "machine-a",
+      label: "laptop-a",
+      now: t0,
+    });
+    expect(claimed.claimed).toBe(true);
+    expect(await listConnectedAgentWatchers(db, "prj_1", t0 + 10_000)).toHaveLength(1);
+
+    // Second watcher is rejected while machine-a is alive
+    const blocked = await claimProjectWatcher(db, {
+      projectId: "prj_1",
+      watcherId: "machine-b",
+      label: "desktop-b",
+      now: t0 + 15_000,
+    });
+    expect(blocked.claimed).toBe(false);
+    expect(blocked.activeWatcher?.watcherId).toBe("machine-a");
+
+    // Server-side ack advances cursor monotonically
+    expect(await ackProjectWakeEvents(db, "prj_1", 12)).toBe(12);
+    expect(await ackProjectWakeEvents(db, "prj_1", 5)).toBe(12);
+
+    // Takeover hands the lease to machine-b while preserving ackedEventId
+    const taken = await claimProjectWatcher(db, {
+      projectId: "prj_1",
+      watcherId: "machine-b",
+      label: "desktop-b",
+      takeover: true,
+      now: t0 + 20_000,
+    });
+    expect(taken.claimed).toBe(true);
+    expect(taken.state.ackedEventId).toBe(12);
+
+    // Evicted machine-a heartbeat returns false
+    expect(
+      await heartbeatProjectWatcher(db, {
+        projectId: "prj_1",
+        watcherId: "machine-a",
+        label: "laptop-a",
+        now: t0 + 25_000,
+      }),
+    ).toBe(false);
+    expect(
+      await heartbeatProjectWatcher(db, {
+        projectId: "prj_1",
+        watcherId: "machine-b",
+        label: "desktop-b",
+        now: t0 + 25_000,
+      }),
+    ).toBe(true);
+
+    // Stale after TTL
+    expect(await listConnectedAgentWatchers(db, "prj_1", t0 + 120_000)).toHaveLength(0);
+
+    // Release clears active watcher while keeping ackedEventId intact
+    await releaseProjectWatcher(db, "prj_1", "machine-b");
+    expect(await listConnectedAgentWatchers(db, "prj_1", t0 + 30_000)).toHaveLength(0);
+    expect((await getProjectAgentState(db, "prj_1")).ackedEventId).toBe(12);
+  });
+});

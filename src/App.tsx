@@ -1,0 +1,2717 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowUpRight,
+  Bell,
+  BellOff,
+  BellRing,
+  CircleDot,
+  CreditCard,
+  Download,
+  Film,
+  HelpCircle,
+  Loader2,
+  LogOut,
+  MessageSquare,
+  Moon,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Sun,
+  Terminal,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import { api } from "./api";
+import type {
+  AssignedIssueSummary,
+  BillingStatus,
+  ProjectDetail,
+  ProjectSummary,
+} from "./types";
+import { formatUserHandle } from "./lib/format";
+import { isAssignedToOwner } from "./lib/issues";
+import { isRunActive } from "./lib/runs";
+import {
+  DEFAULT_PREFETCH_TTL_MS,
+  getUsableCachedDetail,
+  shouldPrefetchProject,
+  updateCachedProjectDetail,
+  type ProjectDetailCache,
+} from "./lib/projectCache";
+import {
+  disablePushNotifications,
+  enablePushNotifications,
+  registerServiceWorker,
+  syncAppBadge,
+  syncExistingPushSubscription,
+  syncFaviconDot,
+  type BeforeInstallPromptEvent,
+  type PushNotificationState,
+} from "./lib/pwa";
+import { collectUpcomingWakeups } from "./lib/wakeup";
+import {
+  ASSIGNED_ISSUES_PATH,
+  buildIssuePath,
+  buildProjectPath,
+  HOW_IT_WORKS_PATH,
+  isAssignedIssuesPath,
+  isHowItWorksPath,
+  parsePublicMovieToken,
+  parseRoute,
+  type WorkspaceTab,
+} from "./lib/urls";
+import { groupUnreadIdsByProject } from "./lib/assignedIssues";
+import { LoginView } from "./components/LoginView";
+import { HowItWorksView } from "./components/HowItWorksView";
+import { PublicMoviePage } from "./components/PublicMoviePage";
+import { AssignedIssuesPage } from "./components/AssignedIssuesPage";
+import { DocumentPane } from "./components/DocumentPane";
+import { DocumentSideLog } from "./components/DocumentSideLog";
+import { NextWakeupBadge } from "./components/NextWakeupBadge";
+import { IssuesTab } from "./components/IssuesTab";
+import { VaultTab } from "./components/VaultTab";
+import { EventLogTab } from "./components/EventLogTab";
+import { NewProjectModal } from "./components/NewProjectModal";
+import { RenameProjectModal } from "./components/RenameProjectModal";
+import { CollaboratorsModal } from "./components/CollaboratorsModal";
+import { ProjectMovieModal } from "./components/ProjectMovieModal";
+import type { IssueScrollToBottomTarget } from "./lib/comments";
+import { CommandPaletteModal } from "./components/CommandPaletteModal";
+import { BillingModal } from "./components/BillingModal";
+import { ConnectAgentModal } from "./components/ConnectAgentModal";
+import { OnboardingTour } from "./components/OnboardingTour";
+import { isStarterDocContent } from "./lib/docGraph";
+import {
+  hasCompletedOnboardingTour,
+  markOnboardingTourCompleted,
+  shouldAutoStartOnboardingTour,
+} from "./lib/onboardingTour";
+import {
+  mergeAssignedIssues,
+  pickNextAssignedIssue,
+  pushRecentProjectId,
+} from "./lib/commandPalette";
+import { resolveAppView, type AuthState } from "./lib/workspaceView";
+
+const LoadingSpinner = ({ fullScreen = false }: { fullScreen?: boolean }) => (
+  <div
+    role="status"
+    aria-label="Loading"
+    className={
+      fullScreen
+        ? "min-h-screen flex items-center justify-center bg-white text-neutral-400 dark:bg-[#0a0a0a] dark:text-neutral-500"
+        : "flex-1 flex items-center justify-center p-8 text-neutral-400 dark:text-neutral-500"
+    }
+  >
+    <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+  </div>
+);
+
+const isMacPlatform = (): boolean =>
+  typeof navigator !== "undefined" &&
+  /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+
+type Theme = "light" | "dark";
+const THEME_KEY = "declare-theme";
+
+const getInitialTheme = (): Theme => {
+  if (typeof window === "undefined") return "light";
+  try {
+    const saved = window.localStorage.getItem(THEME_KEY);
+    if (saved === "dark" || saved === "light") return saved;
+  } catch {
+    // ignore
+  }
+  if (document.documentElement.classList.contains("dark")) return "dark";
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+};
+
+export const App = () => {
+  const initialRoute =
+    typeof window !== "undefined"
+      ? parseRoute(window.location.pathname, window.location.search)
+      : { projectRef: null, tab: "doc" as WorkspaceTab, issueNumber: null };
+
+  const [publicMovieToken, setPublicMovieToken] = useState<string | null>(() =>
+    typeof window !== "undefined"
+      ? parsePublicMovieToken(window.location.pathname)
+      : null,
+  );
+  const [isHowItWorks, setIsHowItWorks] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? isHowItWorksPath(window.location.pathname)
+      : false,
+  );
+  const [isAssignedIssuesView, setIsAssignedIssuesView] = useState<boolean>(
+    () =>
+      typeof window !== "undefined"
+        ? isAssignedIssuesPath(window.location.pathname)
+        : false,
+  );
+  const isAssignedIssuesViewRef = useRef(isAssignedIssuesView);
+  isAssignedIssuesViewRef.current = isAssignedIssuesView;
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [authState, setAuthState] = useState<AuthState>("loading");
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [assignedIssues, setAssignedIssues] = useState<AssignedIssueSummary[]>(
+    [],
+  );
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialRoute.tab);
+  const [selectedIssueNumber, setSelectedIssueNumber] = useState<number | null>(
+    initialRoute.issueNumber,
+  );
+  const pendingProjectRef = useRef<string | null>(initialRoute.projectRef);
+  const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const draftRef = useRef("");
+  draftRef.current = draft;
+  const [draftBaseVersion, setDraftBaseVersion] = useState<number | null>(null);
+  const draftBaseVersionRef = useRef<number | null>(null);
+  draftBaseVersionRef.current = draftBaseVersion;
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const refreshInFlightRef = useRef(false);
+  const detailCacheRef = useRef<ProjectDetailCache>(new Map());
+  const prefetchInFlightRef = useRef<Set<string>>(new Set());
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [showRenameModal, setShowRenameModal] = useState(false);
+  const [showCollaboratorsModal, setShowCollaboratorsModal] = useState(false);
+  const [showMovieModal, setShowMovieModal] = useState(false);
+  const [showBillingModal, setShowBillingModal] = useState(false);
+  const [showConnectAgentModal, setShowConnectAgentModal] = useState(false);
+  const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
+  const [billingLoading, setBillingLoading] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleteConfirmName, setDeleteConfirmName] = useState("");
+  const [deletingProject, setDeletingProject] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showTour, setShowTour] = useState(false);
+  const tourAutoStartedRef = useRef(false);
+  const [scrollIssueToBottomTarget, setScrollIssueToBottomTarget] =
+    useState<IssueScrollToBottomTarget | null>(null);
+  const scrollIssueToBottomNonceRef = useRef(0);
+  const [recentProjectIds, setRecentProjectIds] = useState<string[]>([]);
+  const prevSelectedIdRef = useRef<string | null>(null);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const [pushState, setPushState] =
+    useState<PushNotificationState>("unsupported");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [installPrompt, setInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const isMac = isMacPlatform();
+  const shortcutLabel = isMac ? "⌘K" : "Ctrl K";
+
+  // Track recently visited projects so Ctrl+K surfaces the previous project first
+  useEffect(() => {
+    const prev = prevSelectedIdRef.current;
+    if (prev && selectedId && prev !== selectedId) {
+      setRecentProjectIds((list) => pushRecentProjectId(list, prev, selectedId));
+    }
+    prevSelectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  // Global Cmd+K / Ctrl+K shortcut to switch projects or say something to Claire
+  useEffect(() => {
+    if (
+      authState !== "authed" ||
+      isHowItWorks ||
+      publicMovieToken ||
+      (!selectedId && projects.length === 0)
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowMobileMenu(false);
+        setShowCommandPalette((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [authState, isHowItWorks, publicMovieToken, selectedId, projects.length]);
+
+  useEffect(() => {
+    if (!showMobileMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        mobileMenuRef.current &&
+        !mobileMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowMobileMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowMobileMenu(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showMobileMenu]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+  }, [theme]);
+
+  const toggleTheme = () => {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    try {
+      window.localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const flash = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    setTimeout(() => setStatusNotice(null), 2600);
+  }, []);
+
+  const checkAuth = useCallback(async () => {
+    try {
+      const res = await api.me();
+      setAuthState(res.authenticated ? "authed" : "anon");
+      setUserEmail(res.email ?? null);
+    } catch {
+      setAuthState("anon");
+      setUserEmail(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (publicMovieToken) return;
+    void checkAuth();
+  }, [checkAuth, publicMovieToken]);
+
+  const loadProjects = useCallback(async () => {
+    const res = await api.listProjects();
+    const pendingRef = pendingProjectRef.current;
+    const matchedPending = pendingRef
+      ? res.projects.find((p) => p.slug === pendingRef || p.id === pendingRef)
+      : null;
+    if (pendingRef) {
+      pendingProjectRef.current = null;
+    }
+    setProjects(res.projects);
+    setAssignedIssues(res.assignedIssues ?? []);
+    setProjectsLoaded(true);
+    setProjectsError(null);
+    setSelectedId((prev) => {
+      if (matchedPending) return matchedPending.id;
+      if (prev && res.projects.some((p) => p.id === prev)) {
+        return prev;
+      }
+      return res.projects[0]?.id ?? null;
+    });
+  }, []);
+
+  const syncUrl = useCallback(
+    (
+      projectSlug: string | null,
+      tab: WorkspaceTab,
+      issueNumber: number | null,
+      mode: "push" | "replace" = "push",
+    ) => {
+      if (typeof window === "undefined" || !projectSlug) return;
+      const target =
+        tab === "issues" && issueNumber != null
+          ? buildIssuePath(projectSlug, issueNumber)
+          : buildProjectPath(projectSlug, tab);
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current === target) return;
+      const preserveHash =
+        mode === "replace" &&
+        ((tab === "issues" && issueNumber != null) || tab === "doc")
+          ? window.location.hash
+          : "";
+      const nextUrl = `${target}${preserveHash}`;
+      if (mode === "push") {
+        window.history.pushState(null, "", nextUrl);
+      } else {
+        window.history.replaceState(null, "", nextUrl);
+      }
+    },
+    [],
+  );
+
+  const hydrateProjectFromCache = useCallback(
+    (id: string, requiredIssueNumber?: number | null): boolean => {
+      const cached = getUsableCachedDetail(
+        detailCacheRef.current,
+        id,
+        requiredIssueNumber,
+      );
+      if (!cached) return false;
+      const latestContent = cached.versions[0]?.content ?? "";
+      const latestVersion = cached.versions[0]?.version ?? null;
+      setDetail(cached);
+      draftRef.current = latestContent;
+      setDraft(latestContent);
+      setDraftBaseVersion(latestVersion);
+      setConflictNotice(null);
+      return true;
+    },
+    [],
+  );
+
+  // Support browser back/forward navigation across tabs, projects, issues, /issues, /m/:token, and /how-it-works
+  useEffect(() => {
+    const onPopState = () => {
+      const nextMovieToken = parsePublicMovieToken(window.location.pathname);
+      setPublicMovieToken(nextMovieToken);
+      if (nextMovieToken) {
+        setIsHowItWorks(false);
+        setIsAssignedIssuesView(false);
+        return;
+      }
+      if (isHowItWorksPath(window.location.pathname)) {
+        setIsHowItWorks(true);
+        return;
+      }
+      setIsHowItWorks(false);
+      if (isAssignedIssuesPath(window.location.pathname)) {
+        setIsAssignedIssuesView(true);
+        void loadProjects().catch(() => {});
+        return;
+      }
+      setIsAssignedIssuesView(false);
+      const route = parseRoute(window.location.pathname, window.location.search);
+      if (route.projectRef) {
+        const match = projects.find(
+          (p) => p.slug === route.projectRef || p.id === route.projectRef,
+        );
+        if (match && match.id !== selectedId) {
+          selectedIdRef.current = match.id;
+          hydrateProjectFromCache(
+            match.id,
+            route.tab === "issues" ? route.issueNumber : null,
+          );
+          setSelectedId(match.id);
+        }
+      }
+      setActiveTab(route.tab);
+      setSelectedIssueNumber(route.issueNumber);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [projects, selectedId, hydrateProjectFromCache, loadProjects]);
+
+  // Normalize URL once active project loads
+  useEffect(() => {
+    if (
+      publicMovieToken ||
+      isHowItWorks ||
+      isAssignedIssuesView ||
+      authState !== "authed" ||
+      !detail?.project ||
+      detail.project.id !== selectedId
+    ) {
+      return;
+    }
+    syncUrl(detail.project.slug, activeTab, selectedIssueNumber, "replace");
+  }, [
+    publicMovieToken,
+    isHowItWorks,
+    isAssignedIssuesView,
+    authState,
+    detail?.project,
+    selectedId,
+    activeTab,
+    selectedIssueNumber,
+    syncUrl,
+  ]);
+
+  const loadDetail = useCallback(
+    async (id: string, syncDraftIfClean = false) => {
+      const data = await api.getProject(id);
+      detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
+      if (selectedIdRef.current && selectedIdRef.current !== id) {
+        return;
+      }
+      setDetailError(null);
+      setDetail((prev) => {
+        const prevLatest = prev?.versions[0]?.content;
+        const nextLatest = data.versions[0]?.content ?? "";
+        const nextLatestVersion = data.versions[0]?.version ?? null;
+        if (
+          !prev ||
+          prev.project.id !== id ||
+          (syncDraftIfClean && draftRef.current === prevLatest)
+        ) {
+          draftRef.current = nextLatest;
+          setDraft(nextLatest);
+          setDraftBaseVersion(nextLatestVersion);
+          setConflictNotice(null);
+        }
+        return data;
+      });
+    },
+    [],
+  );
+
+  const prefetchProjectDetail = useCallback(
+    (
+      id: string,
+      requiredIssueNumber: number | null = null,
+      ttlMs = DEFAULT_PREFETCH_TTL_MS,
+    ) => {
+      if (!id || (!isAssignedIssuesViewRef.current && id === selectedIdRef.current))
+        return;
+      if (prefetchInFlightRef.current.has(id)) return;
+      if (
+        !shouldPrefetchProject(
+          detailCacheRef.current,
+          id,
+          requiredIssueNumber,
+          Date.now(),
+          ttlMs,
+        )
+      ) {
+        return;
+      }
+      prefetchInFlightRef.current.add(id);
+      void api
+        .getProject(id)
+        .then((data) => {
+          detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
+        })
+        .catch(() => {
+          // ignore transient prefetch errors
+        })
+        .finally(() => {
+          prefetchInFlightRef.current.delete(id);
+        });
+    },
+    [],
+  );
+
+  const refreshActiveProject = useCallback(
+    (id: string | null) => {
+      if (!id || refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      void Promise.all([loadDetail(id, true), loadProjects()])
+        .catch(() => {
+          // ignore transient background poll errors
+        })
+        .finally(() => {
+          refreshInFlightRef.current = false;
+        });
+    },
+    [loadDetail, loadProjects],
+  );
+
+  useEffect(() => {
+    if (authState !== "authed") return;
+    let cancelled = false;
+    setProjectsError(null);
+    void loadProjects().catch((err) => {
+      if (cancelled) return;
+      const msg =
+        err instanceof Error ? err.message : "Failed to load projects";
+      setProjectsError(msg);
+      setProjectsLoaded(true);
+      flash(msg);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, loadProjects, flash]);
+
+  useEffect(() => {
+    if (authState !== "authed" || !selectedId || isAssignedIssuesView) return;
+    let cancelled = false;
+    setDetailError(null);
+    void loadDetail(selectedId, true).catch((err) => {
+      if (cancelled) return;
+      const msg =
+        err instanceof Error ? err.message : "Failed to load project";
+      setDetailError(msg);
+      flash(msg);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, selectedId, isAssignedIssuesView, loadDetail, flash]);
+
+  const [clockNow, setClockNow] = useState(Date.now);
+
+  useEffect(() => {
+    const t = setInterval(() => setClockNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const hasRunningAgents =
+    detail?.runs.some((r) => isRunActive(r, clockNow)) ?? false;
+
+  const upcomingWakeups = useMemo(
+    () =>
+      detail
+        ? collectUpcomingWakeups(
+            detail.issues,
+            detail.scheduledWakeups ?? [],
+            clockNow,
+          )
+        : [],
+    [detail, clockNow],
+  );
+
+  const mergedAssignedIssues = useMemo(() => {
+    const currentDetail =
+      !isAssignedIssuesView &&
+      detail &&
+      selectedId &&
+      detail.project.id === selectedId
+        ? detail
+        : null;
+    return mergeAssignedIssues(assignedIssues, currentDetail, userEmail);
+  }, [assignedIssues, detail, selectedId, userEmail, isAssignedIssuesView]);
+
+  const nextAssignedIssue = useMemo(() => {
+    const currentDetail =
+      !isAssignedIssuesView &&
+      detail &&
+      selectedId &&
+      detail.project.id === selectedId
+        ? detail
+        : null;
+    return pickNextAssignedIssue({
+      assignedIssues: mergedAssignedIssues,
+      projects,
+      currentProjectId: isAssignedIssuesView
+        ? null
+        : (currentDetail?.project.id ?? selectedId),
+      currentIssueNumber:
+        !isAssignedIssuesView && activeTab === "issues"
+          ? selectedIssueNumber
+          : null,
+    });
+  }, [
+    mergedAssignedIssues,
+    detail,
+    selectedId,
+    projects,
+    activeTab,
+    selectedIssueNumber,
+    isAssignedIssuesView,
+  ]);
+
+  // Refresh cross-project assigned issues whenever Ctrl+K opens so the count is fresh
+  useEffect(() => {
+    if (authState !== "authed" || !showCommandPalette) return;
+    void loadProjects().catch(() => {});
+  }, [authState, showCommandPalette, loadProjects]);
+
+  const loadBillingStatus = useCallback(async () => {
+    setBillingLoading(true);
+    try {
+      const res = await api.getBillingStatus();
+      setBillingStatus(res);
+    } catch {
+      // keep existing state on transient error
+    } finally {
+      setBillingLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authState !== "authed") {
+      setBillingStatus(null);
+      return;
+    }
+    void loadBillingStatus();
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const billingParam = params.get("billing");
+      if (billingParam === "success" || billingParam === "cancelled") {
+        params.delete("billing");
+        const qs = params.toString();
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+        );
+        if (billingParam === "success") {
+          flash("Subscription active");
+        }
+      }
+    }
+  }, [authState, loadBillingStatus, flash]);
+
+  const prevHasRunningAgentsRef = useRef(false);
+
+  useEffect(() => {
+    if (authState === "authed" && (showBillingModal || showMobileMenu)) {
+      void loadBillingStatus();
+    }
+  }, [authState, showBillingModal, showMobileMenu, loadBillingStatus]);
+
+  useEffect(() => {
+    const wasRunning = prevHasRunningAgentsRef.current;
+    prevHasRunningAgentsRef.current = hasRunningAgents;
+    if (authState === "authed" && wasRunning && !hasRunningAgents) {
+      void loadBillingStatus();
+    }
+  }, [authState, hasRunningAgents, loadBillingStatus]);
+
+  useEffect(() => {
+    if (authState !== "authed") return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void loadBillingStatus();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [authState, loadBillingStatus]);
+
+  // Background-prefetch the project holding the next assigned issue so Ctrl+K jump is instant
+  useEffect(() => {
+    if (
+      authState !== "authed" ||
+      !nextAssignedIssue ||
+      (!isAssignedIssuesView && nextAssignedIssue.projectId === selectedId)
+    ) {
+      return;
+    }
+    prefetchProjectDetail(
+      nextAssignedIssue.projectId,
+      nextAssignedIssue.number,
+      showCommandPalette ? 5_000 : DEFAULT_PREFETCH_TTL_MS,
+    );
+  }, [
+    authState,
+    nextAssignedIssue?.projectId,
+    nextAssignedIssue?.number,
+    selectedId,
+    isAssignedIssuesView,
+    showCommandPalette,
+    prefetchProjectDetail,
+  ]);
+
+  // Poll every 2s while Claire is running, 4s when idle (or on /issues), and refresh immediately on tab focus/visibility
+  useEffect(() => {
+    if (authState !== "authed") return;
+    if (isAssignedIssuesView) {
+      const refreshAssigned = () => {
+        if (refreshInFlightRef.current) return;
+        refreshInFlightRef.current = true;
+        void loadProjects()
+          .catch(() => {
+            // ignore transient background poll errors
+          })
+          .finally(() => {
+            refreshInFlightRef.current = false;
+          });
+      };
+      const timer = setInterval(() => {
+        if (document.visibilityState === "hidden") return;
+        refreshAssigned();
+      }, 4000);
+      const onVisibilityOrFocus = () => {
+        if (document.visibilityState === "visible") {
+          refreshAssigned();
+        }
+      };
+      window.addEventListener("focus", onVisibilityOrFocus);
+      window.addEventListener("online", onVisibilityOrFocus);
+      document.addEventListener("visibilitychange", onVisibilityOrFocus);
+      return () => {
+        clearInterval(timer);
+        window.removeEventListener("focus", onVisibilityOrFocus);
+        window.removeEventListener("online", onVisibilityOrFocus);
+        document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      };
+    }
+
+    if (!selectedId) return;
+    const intervalMs = hasRunningAgents ? 2000 : 4000;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      refreshActiveProject(selectedId);
+    }, intervalMs);
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        refreshActiveProject(selectedId);
+      }
+    };
+    window.addEventListener("focus", onVisibilityOrFocus);
+    window.addEventListener("online", onVisibilityOrFocus);
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      window.removeEventListener("online", onVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+    };
+  }, [
+    authState,
+    selectedId,
+    isAssignedIssuesView,
+    hasRunningAgents,
+    refreshActiveProject,
+    loadProjects,
+  ]);
+
+  // Register PWA service worker and capture install prompt if available
+  useEffect(() => {
+    void registerServiceWorker();
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.addEventListener("appinstalled", onAppInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
+
+  // Sync push subscription state & refresh immediately when a background push arrives
+  useEffect(() => {
+    if (authState !== "authed") return;
+    let cancelled = false;
+    void syncExistingPushSubscription().then((state) => {
+      if (!cancelled) setPushState(state);
+    });
+    if (!("serviceWorker" in navigator)) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string } | null;
+      if (data?.type === "declare:push") {
+        if (isAssignedIssuesViewRef.current) {
+          void loadProjects().catch(() => {});
+        } else if (selectedIdRef.current) {
+          refreshActiveProject(selectedIdRef.current);
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMessage);
+    return () => {
+      cancelled = true;
+      navigator.serviceWorker.removeEventListener("message", onSwMessage);
+    };
+  }, [authState, refreshActiveProject, loadProjects]);
+
+  const unreadOpenIssuesCount =
+    detail?.issues.filter((i) => i.status === "open" && i.isUnread).length ?? 0;
+
+  const totalUnreadAssignedCount = useMemo(
+    () => mergedAssignedIssues.filter((i) => i.isUnread).length,
+    [mergedAssignedIssues],
+  );
+
+  // Keep PWA app icon badge, tab favicon notification dot, and tab title in sync across all projects
+  useEffect(() => {
+    const unreadCount = authState === "authed" ? totalUnreadAssignedCount : 0;
+    void syncAppBadge(unreadCount);
+    syncFaviconDot(unreadCount > 0);
+
+    if (typeof document === "undefined") return;
+    if (authState !== "authed") {
+      document.title = "declare";
+      return;
+    }
+    if (isAssignedIssuesView) {
+      const baseTitle = "Assigned to you — declare";
+      document.title =
+        unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
+      return;
+    }
+    if (!detail?.project) {
+      document.title = unreadCount > 0 ? `(${unreadCount}) declare` : "declare";
+      return;
+    }
+    const baseTitle = `${detail.project.name} — declare`;
+    document.title =
+      unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
+  }, [
+    authState,
+    isAssignedIssuesView,
+    detail?.project?.name,
+    totalUnreadAssignedCount,
+  ]);
+
+  const handleMarkIssueRead = useCallback(
+    (issueId: string) => {
+      const projectId = detail?.project?.id;
+      if (!projectId) return;
+      const now = Date.now();
+      let didMark = false;
+      const markReadInDetail = (prev: ProjectDetail): ProjectDetail => {
+        const target = prev.issues.find((i) => i.id === issueId);
+        if (!target || !target.isUnread) return prev;
+        didMark = true;
+        return {
+          ...prev,
+          issues: prev.issues.map((i) =>
+            i.id === issueId
+              ? { ...i, isUnread: false, lastReadAt: Math.max(now, i.updatedAt) }
+              : i,
+          ),
+        };
+      };
+      setDetail((prev) =>
+        prev && prev.project.id === projectId ? markReadInDetail(prev) : prev,
+      );
+      updateCachedProjectDetail(detailCacheRef.current, projectId, (cached) => {
+        const target = cached.issues.find((i) => i.id === issueId);
+        if (!target || !target.isUnread) return cached;
+        return {
+          ...cached,
+          issues: cached.issues.map((i) =>
+            i.id === issueId
+              ? { ...i, isUnread: false, lastReadAt: Math.max(now, i.updatedAt) }
+              : i,
+          ),
+        };
+      });
+      if (didMark) {
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? { ...p, unreadIssuesCount: Math.max(0, p.unreadIssuesCount - 1) }
+              : p,
+          ),
+        );
+        setAssignedIssues((prev) =>
+          prev.map((item) =>
+            item.id === issueId ? { ...item, isUnread: false } : item,
+          ),
+        );
+      }
+      void api.markIssueRead(projectId, issueId).catch(() => {
+        // ignore transient network failure; next poll reconciles
+      });
+    },
+    [detail?.project?.id],
+  );
+
+  const handleMarkIssueUnread = useCallback(
+    (issueId: string) => {
+      const projectId = detail?.project?.id;
+      if (!projectId) return;
+      let didFlip = false;
+      setDetail((prev) => {
+        if (!prev || prev.project.id !== projectId) return prev;
+        const target = prev.issues.find((i) => i.id === issueId);
+        if (!target || target.isUnread || !isAssignedToOwner(target, userEmail)) {
+          return prev;
+        }
+        didFlip = true;
+        return {
+          ...prev,
+          issues: prev.issues.map((i) =>
+            i.id === issueId ? { ...i, isUnread: true, lastReadAt: 0 } : i,
+          ),
+        };
+      });
+      updateCachedProjectDetail(detailCacheRef.current, projectId, (cached) => {
+        const target = cached.issues.find((i) => i.id === issueId);
+        if (!target || target.isUnread || !isAssignedToOwner(target, userEmail)) {
+          return cached;
+        }
+        return {
+          ...cached,
+          issues: cached.issues.map((i) =>
+            i.id === issueId ? { ...i, isUnread: true, lastReadAt: 0 } : i,
+          ),
+        };
+      });
+      if (didFlip) {
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? { ...p, unreadIssuesCount: p.unreadIssuesCount + 1 }
+              : p,
+          ),
+        );
+        setAssignedIssues((prev) =>
+          prev.map((item) =>
+            item.id === issueId ? { ...item, isUnread: true } : item,
+          ),
+        );
+      }
+      flash("Marked unread");
+      void api.markIssueUnread(projectId, issueId).catch(() => {
+        // ignore transient network failure; next poll reconciles
+      });
+    },
+    [detail?.project?.id, userEmail, flash],
+  );
+
+  const handleMarkAllIssuesRead = useCallback(
+    (issueIds: string[]) => {
+      const projectId = detail?.project?.id;
+      if (!projectId || issueIds.length === 0) return;
+      const idSet = new Set(issueIds);
+      const now = Date.now();
+      let markedCount = 0;
+      setDetail((prev) => {
+        if (!prev || prev.project.id !== projectId) return prev;
+        const nextIssues = prev.issues.map((i) => {
+          if (idSet.has(i.id) && i.isUnread) {
+            markedCount += 1;
+            return { ...i, isUnread: false, lastReadAt: Math.max(now, i.updatedAt) };
+          }
+          return i;
+        });
+        return markedCount > 0 ? { ...prev, issues: nextIssues } : prev;
+      });
+      updateCachedProjectDetail(detailCacheRef.current, projectId, (cached) => {
+        let changed = false;
+        const nextIssues = cached.issues.map((i) => {
+          if (idSet.has(i.id) && i.isUnread) {
+            changed = true;
+            return { ...i, isUnread: false, lastReadAt: Math.max(now, i.updatedAt) };
+          }
+          return i;
+        });
+        return changed ? { ...cached, issues: nextIssues } : cached;
+      });
+      if (markedCount > 0) {
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? {
+                  ...p,
+                  unreadIssuesCount: Math.max(0, p.unreadIssuesCount - markedCount),
+                }
+              : p,
+          ),
+        );
+        setAssignedIssues((prev) =>
+          prev.map((item) =>
+            idSet.has(item.id) ? { ...item, isUnread: false } : item,
+          ),
+        );
+        flash("Marked all read");
+      }
+      void api.markAllIssuesRead(projectId, issueIds).catch(() => {
+        // ignore transient network failure; next poll reconciles
+      });
+    },
+    [detail?.project?.id, flash],
+  );
+
+  const handleMarkAllAssignedIssuesRead = useCallback(
+    (issuesToMark: AssignedIssueSummary[]) => {
+      const byProject = groupUnreadIdsByProject(issuesToMark);
+      if (byProject.size === 0) return;
+      const allIdSet = new Set<string>();
+      for (const ids of byProject.values()) {
+        for (const id of ids) allIdSet.add(id);
+      }
+      const now = Date.now();
+
+      setAssignedIssues((prev) =>
+        prev.map((item) =>
+          allIdSet.has(item.id) ? { ...item, isUnread: false } : item,
+        ),
+      );
+      setProjects((prev) =>
+        prev.map((p) => {
+          const count = byProject.get(p.id)?.length ?? 0;
+          if (count === 0) return p;
+          return {
+            ...p,
+            unreadIssuesCount: Math.max(0, p.unreadIssuesCount - count),
+          };
+        }),
+      );
+      setDetail((prev) => {
+        if (!prev) return prev;
+        const projIds = byProject.get(prev.project.id);
+        if (!projIds || projIds.length === 0) return prev;
+        const projIdSet = new Set(projIds);
+        let changed = false;
+        const nextIssues = prev.issues.map((i) => {
+          if (projIdSet.has(i.id) && i.isUnread) {
+            changed = true;
+            return { ...i, isUnread: false, lastReadAt: Math.max(now, i.updatedAt) };
+          }
+          return i;
+        });
+        return changed ? { ...prev, issues: nextIssues } : prev;
+      });
+      for (const [projectId, ids] of byProject.entries()) {
+        const projIdSet = new Set(ids);
+        updateCachedProjectDetail(detailCacheRef.current, projectId, (cached) => {
+          let changed = false;
+          const nextIssues = cached.issues.map((i) => {
+            if (projIdSet.has(i.id) && i.isUnread) {
+              changed = true;
+              return { ...i, isUnread: false, lastReadAt: Math.max(now, i.updatedAt) };
+            }
+            return i;
+          });
+          return changed ? { ...cached, issues: nextIssues } : cached;
+        });
+      }
+      flash("Marked all read");
+      void Promise.all(
+        [...byProject.entries()].map(([projectId, ids]) =>
+          api.markAllIssuesRead(projectId, ids),
+        ),
+      ).catch(() => {
+        // ignore transient network failure; next poll reconciles
+      });
+    },
+    [flash],
+  );
+
+  const openHowItWorks = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", HOW_IT_WORKS_PATH);
+      window.scrollTo(0, 0);
+    }
+    setIsHowItWorks(true);
+  };
+
+  const closeHowItWorks = () => {
+    setIsHowItWorks(false);
+    if (typeof window !== "undefined") {
+      const target =
+        authState === "authed" && isAssignedIssuesView
+          ? ASSIGNED_ISSUES_PATH
+          : authState === "authed" && detail?.project
+            ? activeTab === "issues" && selectedIssueNumber != null
+              ? buildIssuePath(detail.project.slug, selectedIssueNumber)
+              : buildProjectPath(detail.project.slug, activeTab)
+            : "/";
+      window.history.pushState(null, "", target);
+      window.scrollTo(0, 0);
+    }
+  };
+
+  // Auto-start the quick UI tour once for new users landing on their first starter project
+  useEffect(() => {
+    if (
+      tourAutoStartedRef.current ||
+      showTour ||
+      showNewModal ||
+      authState !== "authed" ||
+      publicMovieToken ||
+      isHowItWorks ||
+      isAssignedIssuesView ||
+      !detail ||
+      !selectedId ||
+      detail.project.id !== selectedId
+    ) {
+      return;
+    }
+    const isStarterProject =
+      detail.versions.length <= 1 &&
+      isStarterDocContent(detail.versions[0]?.content ?? "");
+    if (
+      !shouldAutoStartOnboardingTour({
+        completed: hasCompletedOnboardingTour(),
+        isStarterProject,
+        projectsCount: projects.length,
+        isKilled: detail.project.status === "killed",
+      })
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      tourAutoStartedRef.current = true;
+      setActiveTab("doc");
+      setShowTour(true);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    authState,
+    publicMovieToken,
+    isHowItWorks,
+    isAssignedIssuesView,
+    detail,
+    selectedId,
+    projects.length,
+    showTour,
+    showNewModal,
+  ]);
+
+  if (publicMovieToken) {
+    return (
+      <PublicMoviePage
+        token={publicMovieToken}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
+  if (isHowItWorks) {
+    return (
+      <HowItWorksView
+        isAuthed={authState === "authed"}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onBack={closeHowItWorks}
+      />
+    );
+  }
+
+  const appView = resolveAppView({
+    authState,
+    projectsLoaded,
+    projectsCount: projects.length,
+    projectsError,
+    selectedId,
+    loadedProjectId: detail?.project.id ?? null,
+    detailError,
+    isAssignedIssuesView,
+  });
+
+  if (appView === "loading") {
+    return <LoadingSpinner fullScreen />;
+  }
+
+  if (appView === "login") {
+    return <LoginView onOpenHowItWorks={openHowItWorks} />;
+  }
+
+  const activeDetail =
+    !isAssignedIssuesView && detail && selectedId && detail.project.id === selectedId
+      ? detail
+      : null;
+  const project = activeDetail?.project ?? null;
+  const isProjectAdmin = activeDetail?.viewerRole === "admin";
+  const latestDoc = activeDetail?.versions[0]?.content ?? "";
+  const isDocDirty = Boolean(project) && draft !== latestDoc;
+  const openIssues = activeDetail?.issues.filter((i) => i.status === "open") ?? [];
+  const myOpenIssuesCount = openIssues.filter((i) =>
+    isAssignedToOwner(i, userEmail),
+  ).length;
+
+  const handleRetryLoad = () => {
+    if (projectsError && projects.length === 0) {
+      setProjectsError(null);
+      setProjectsLoaded(false);
+      void loadProjects().catch((err) => {
+        const msg =
+          err instanceof Error ? err.message : "Failed to load projects";
+        setProjectsError(msg);
+        setProjectsLoaded(true);
+        flash(msg);
+      });
+      return;
+    }
+    if (selectedId) {
+      setDetailError(null);
+      void loadDetail(selectedId, true).catch((err) => {
+        const msg =
+          err instanceof Error ? err.message : "Failed to load project";
+        setDetailError(msg);
+        flash(msg);
+      });
+    }
+  };
+
+  const navigateTab = (tab: WorkspaceTab) => {
+    setActiveTab(tab);
+    setSelectedIssueNumber(null);
+    if (project) {
+      syncUrl(project.slug, tab, null, "push");
+      refreshActiveProject(project.id);
+    }
+  };
+
+  const handleCommitDoc = async (
+    content: string,
+  ): Promise<"saved" | "conflict"> => {
+    if (!project) return "saved";
+    const baseVersion =
+      draftBaseVersionRef.current ?? detail?.versions[0]?.version ?? null;
+    const res = await api.commitDoc(project.id, {
+      content,
+      baseVersion,
+    });
+    if (res.status === "conflict") {
+      setDraft(res.mergedContent);
+      setDraftBaseVersion(res.latestVersion);
+      setConflictNotice(res.error);
+      await loadDetail(project.id, false);
+      return "conflict";
+    }
+    setConflictNotice(null);
+    setDraft(res.version.content);
+    setDraftBaseVersion(res.version.version);
+    await loadDetail(project.id, true);
+    await loadProjects();
+    flash(
+      res.merged && res.mergedWithVersion != null
+        ? `Merged with v${res.mergedWithVersion} & saved`
+        : "Saved",
+    );
+    return "saved";
+  };
+
+  const handleRenameProject = async (nextName: string) => {
+    if (!project) return;
+    const res = await api.renameProject(project.id, nextName);
+    const updatedName = res.project.name;
+    const updatedAt = res.project.updatedAt;
+    setDetail((prev) =>
+      prev && prev.project.id === res.project.id
+        ? { ...prev, project: { ...prev.project, name: updatedName, updatedAt } }
+        : prev,
+    );
+    updateCachedProjectDetail(detailCacheRef.current, res.project.id, (cached) => ({
+      ...cached,
+      project: { ...cached.project, name: updatedName, updatedAt },
+    }));
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === res.project.id ? { ...p, name: updatedName, updatedAt } : p,
+      ),
+    );
+    setAssignedIssues((prev) =>
+      prev.map((item) =>
+        item.projectId === res.project.id
+          ? { ...item, projectName: updatedName }
+          : item,
+      ),
+    );
+    setShowRenameModal(false);
+    flash(`Renamed to ${updatedName}`);
+    void Promise.all([loadDetail(res.project.id, false), loadProjects()]).catch(
+      () => {},
+    );
+  };
+
+  const openDeleteModal = () => {
+    setDeleteConfirmName("");
+    setDeleteError(null);
+    setShowDeleteModal(true);
+  };
+
+  const handleDeleteProject = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!project || deletingProject) return;
+    if (deleteConfirmName.trim() !== project.name) return;
+    setDeletingProject(true);
+    setDeleteError(null);
+    const deletedName = project.name;
+    try {
+      await api.deleteProject(project.id, deleteConfirmName.trim());
+      detailCacheRef.current.delete(project.id);
+      setShowDeleteModal(false);
+      setDeleteConfirmName("");
+      setDetail(null);
+      setDetailError(null);
+      setDraft("");
+      setActiveTab("doc");
+      setSelectedIssueNumber(null);
+      const res = await api.listProjects();
+      setProjects(res.projects);
+      setAssignedIssues(res.assignedIssues ?? []);
+      setProjectsLoaded(true);
+      setProjectsError(null);
+      const next = res.projects[0] ?? null;
+      selectedIdRef.current = next?.id ?? null;
+      if (next) {
+        hydrateProjectFromCache(next.id);
+      }
+      setSelectedId(next?.id ?? null);
+      if (next) {
+        syncUrl(next.slug, "doc", null, "replace");
+      } else if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", "/");
+      }
+      flash(`Deleted ${deletedName}`);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : "Failed to delete project",
+      );
+    } finally {
+      setDeletingProject(false);
+    }
+  };
+
+  const openAssignedIssues = () => {
+    setShowMobileMenu(false);
+    setShowCommandPalette(false);
+    setIsAssignedIssuesView(true);
+    if (typeof window !== "undefined") {
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== ASSIGNED_ISSUES_PATH) {
+        window.history.pushState(null, "", ASSIGNED_ISSUES_PATH);
+      }
+      window.scrollTo(0, 0);
+    }
+    void loadProjects().catch(() => {});
+  };
+
+  const handleSelectProject = (nextId: string | null) => {
+    setIsAssignedIssuesView(false);
+    setDetailError(null);
+    selectedIdRef.current = nextId;
+    if (nextId && nextId !== detail?.project.id) {
+      hydrateProjectFromCache(nextId);
+    }
+    setSelectedId(nextId);
+    setActiveTab("doc");
+    setSelectedIssueNumber(null);
+    setScrollIssueToBottomTarget(null);
+    const nextProj = projects.find((p) => p.id === nextId);
+    if (nextProj) {
+      syncUrl(nextProj.slug, "doc", null, "push");
+    }
+  };
+
+  const handleOpenAssignedIssue = (target: AssignedIssueSummary) => {
+    setIsAssignedIssuesView(false);
+    setDetailError(null);
+    setScrollIssueToBottomTarget(null);
+    const isSameProject = target.projectId === selectedId;
+    if (!isSameProject || !detail || detail.project.id !== target.projectId) {
+      selectedIdRef.current = target.projectId;
+      hydrateProjectFromCache(target.projectId, target.number);
+      setSelectedId(target.projectId);
+    }
+    setActiveTab("issues");
+    setSelectedIssueNumber(target.number);
+    syncUrl(target.projectSlug, "issues", target.number, "push");
+    if (isSameProject) {
+      refreshActiveProject(target.projectId);
+    }
+  };
+
+  const handleJumpToIssue = (target: AssignedIssueSummary) => {
+    setIsAssignedIssuesView(false);
+    setDetailError(null);
+    setScrollIssueToBottomTarget({
+      projectSlug: target.projectSlug,
+      issueNumber: target.number,
+      nonce: ++scrollIssueToBottomNonceRef.current,
+    });
+    const isSameProject = target.projectId === selectedId;
+    if (!isSameProject || !detail || detail.project.id !== target.projectId) {
+      selectedIdRef.current = target.projectId;
+      hydrateProjectFromCache(target.projectId, target.number);
+      setSelectedId(target.projectId);
+    }
+    setActiveTab("issues");
+    setSelectedIssueNumber(target.number);
+    syncUrl(target.projectSlug, "issues", target.number, "push");
+    if (isSameProject) {
+      refreshActiveProject(target.projectId);
+    }
+  };
+
+  const handleToggleNotifications = async () => {
+    if (pushBusy) return;
+    if (pushState === "ios_install_required") {
+      flash("Add to Home Screen to enable app notifications");
+      return;
+    }
+    if (pushState === "denied") {
+      flash("Notifications are blocked in your browser settings");
+      return;
+    }
+    setPushBusy(true);
+    try {
+      if (pushState === "enabled") {
+        const next = await disablePushNotifications();
+        setPushState(next);
+        flash("Notifications off");
+      } else {
+        const res = await enablePushNotifications();
+        setPushState(res.state);
+        if (res.state === "enabled") {
+          flash("Notifications enabled");
+        } else if (res.state === "denied") {
+          flash("Notifications blocked in browser settings");
+        } else if (res.state === "ios_install_required") {
+          flash("Add to Home Screen to enable app notifications");
+        } else if (res.error) {
+          flash(res.error);
+        }
+      }
+    } catch (err) {
+      flash(
+        err instanceof Error
+          ? err.message
+          : "Could not update notification settings",
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === "accepted") {
+        setInstallPrompt(null);
+      }
+    } catch {
+      // ignore dismissed or unavailable prompt
+    }
+  };
+
+  const handleLogout = async () => {
+    setShowMobileMenu(false);
+    setShowCommandPalette(false);
+    await disablePushNotifications().catch(() => undefined);
+    void syncAppBadge(0);
+    syncFaviconDot(false);
+    await api.logout();
+    detailCacheRef.current.clear();
+    prefetchInFlightRef.current.clear();
+    setAuthState("anon");
+    setUserEmail(null);
+    setProjects([]);
+    setAssignedIssues([]);
+    setProjectsLoaded(false);
+    setProjectsError(null);
+    setSelectedId(null);
+    setRecentProjectIds([]);
+    setDetail(null);
+    setDetailError(null);
+    setDraft("");
+    setActiveTab("doc");
+    setSelectedIssueNumber(null);
+    setIsAssignedIssuesView(false);
+    setScrollIssueToBottomTarget(null);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", "/");
+    }
+  };
+
+  return (
+    <div className="h-screen flex flex-col bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100 overflow-hidden">
+      {/* Header */}
+      <header className="h-14 px-3.5 sm:px-6 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-2 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
+          <a
+            href={ASSIGNED_ISSUES_PATH}
+            onClick={(e) => {
+              if (
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey &&
+                e.button === 0
+              ) {
+                e.preventDefault();
+                openAssignedIssues();
+              }
+            }}
+            title="All projects & assigned issues"
+            className="text-base sm:text-lg font-semibold tracking-tight shrink-0 hover:opacity-75 transition-opacity cursor-pointer"
+          >
+            declare
+          </a>
+          <span className="text-neutral-300 dark:text-neutral-700 shrink-0">
+            /
+          </span>
+
+          <select
+            value={isAssignedIssuesView ? "" : (selectedId ?? "")}
+            onChange={(e) => {
+              if (!e.target.value) {
+                if (projects.length > 0) openAssignedIssues();
+              } else {
+                handleSelectProject(e.target.value);
+              }
+            }}
+            className="text-sm sm:text-[15px] font-medium bg-transparent text-neutral-900 dark:text-neutral-100 focus:outline-none cursor-pointer min-w-0 max-w-full sm:max-w-[240px] truncate"
+          >
+            {projects.length === 0 ? (
+              <option value="">no projects</option>
+            ) : (
+              <option value="" className="bg-white dark:bg-[#111111]">
+                all projects
+              </option>
+            )}
+            {projects.map((p) => (
+              <option
+                key={p.id}
+                value={p.id}
+                className="bg-white dark:bg-[#111111]"
+              >
+                {p.unreadIssuesCount > 0 ? "● " : ""}
+                {p.name}
+                {p.status === "killed" ? " (killed)" : ""}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {project && isProjectAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowRenameModal(true)}
+                className="hidden sm:inline-flex items-center justify-center p-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer shrink-0"
+                title="Rename project"
+                aria-label="Rename project"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowNewModal(true)}
+              className="inline-flex items-center justify-center p-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer shrink-0"
+              title="New project"
+              aria-label="New project"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Desktop header actions */}
+        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+          {project && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowConnectAgentModal(true)}
+                className="relative p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+                title={
+                  (activeDetail?.connectedWatchers?.length ?? 0) > 0
+                    ? `Agent connected (${activeDetail!.connectedWatchers!.map((w) => w.label).join(", ")})`
+                    : "No agent connected — click to connect"
+                }
+                aria-label="Connect agent"
+              >
+                <Terminal className="w-4 h-4" />
+                {project.status === "active" && activeDetail && (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                      (activeDetail.connectedWatchers?.length ?? 0) > 0
+                        ? "bg-emerald-500"
+                        : "bg-amber-500"
+                    }`}
+                  />
+                )}
+              </button>
+
+              {detail && (
+                <>
+                  <button
+                    onClick={() => setShowCollaboratorsModal(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+                    title={`Collaborators (${detail.members.length})`}
+                    aria-label={`Collaborators (${detail.members.length})`}
+                  >
+                    <Users className="w-4 h-4" />
+                    {detail.members.length > 1 && (
+                      <span className="text-xs font-mono">
+                        {detail.members.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    onClick={() => setShowMovieModal(true)}
+                    className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+                    title="Download project movie"
+                    aria-label="Download project movie"
+                  >
+                    <Film className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("doc");
+                  setSelectedIssueNumber(null);
+                  setShowTour(true);
+                }}
+                className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+                title="Take a quick UI tour"
+                aria-label="Take a quick UI tour"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
+
+              {isProjectAdmin && (
+                <button
+                  onClick={openDeleteModal}
+                  className="p-2 rounded-full text-neutral-400 hover:text-red-600 hover:bg-neutral-100 dark:hover:text-red-400 dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+                  title="Delete project"
+                  aria-label="Delete project"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+
+              <span
+                aria-hidden="true"
+                className="h-4 w-px bg-neutral-200 dark:bg-neutral-800 mx-1"
+              />
+            </>
+          )}
+
+          <a
+            href={ASSIGNED_ISSUES_PATH}
+            onClick={(e) => {
+              if (
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey &&
+                e.button === 0
+              ) {
+                e.preventDefault();
+                openAssignedIssues();
+              }
+            }}
+            aria-current={isAssignedIssuesView ? "page" : undefined}
+            title={
+              totalUnreadAssignedCount > 0
+                ? `Assigned to you across projects (${totalUnreadAssignedCount} unread · ${mergedAssignedIssues.length} open)`
+                : `Assigned to you across projects (${mergedAssignedIssues.length} open)`
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+              isAssignedIssuesView
+                ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                : "border border-neutral-200/80 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900"
+            }`}
+          >
+            {totalUnreadAssignedCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+              />
+            )}
+            <CircleDot className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-nowrap">My issues</span>
+            {mergedAssignedIssues.length > 0 && (
+              <span
+                className={`font-mono text-[11px] tabular-nums leading-none ${
+                  isAssignedIssuesView
+                    ? "opacity-80"
+                    : "text-neutral-900 dark:text-neutral-100"
+                }`}
+              >
+                {mergedAssignedIssues.length}
+              </span>
+            )}
+          </a>
+
+          {installPrompt && (
+            <button
+              onClick={() => void handleInstallApp()}
+              className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+              title="Install declare app"
+              aria-label="Install declare app"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          )}
+
+          {pushState !== "unsupported" && (
+            <button
+              onClick={() => void handleToggleNotifications()}
+              disabled={pushBusy}
+              className={`p-2 rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                pushState === "enabled"
+                  ? "text-neutral-900 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-900"
+                  : "text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900"
+              }`}
+              title={
+                pushState === "enabled"
+                  ? "Notifications on — click to turn off"
+                  : pushState === "denied"
+                    ? "Notifications blocked in browser settings"
+                    : pushState === "ios_install_required"
+                      ? "Add to Home Screen to enable notifications"
+                      : "Enable notifications & app badge"
+              }
+              aria-label={
+                pushState === "enabled"
+                  ? "Turn off notifications"
+                  : "Enable notifications"
+              }
+            >
+              {pushState === "enabled" ? (
+                <BellRing className="w-4 h-4" />
+              ) : pushState === "denied" ? (
+                <BellOff className="w-4 h-4" />
+              ) : (
+                <Bell className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
+          {billingStatus?.stripeConfigured && (
+            <button
+              onClick={() => setShowBillingModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 border text-neutral-600 border-neutral-200/80 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:border-neutral-800 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+              title={`Plan: ${billingStatus.planName}`}
+              aria-label={`Plan: ${billingStatus.planName}`}
+            >
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline text-xs font-mono whitespace-nowrap">
+                {billingStatus.planName}
+              </span>
+            </button>
+          )}
+
+          <button
+            onClick={toggleTheme}
+            className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+            title={theme === "dark" ? "Light mode" : "Dark mode"}
+            aria-label={theme === "dark" ? "Light mode" : "Dark mode"}
+          >
+            {theme === "dark" ? (
+              <Sun className="w-4 h-4" />
+            ) : (
+              <Moon className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            onClick={() => void handleLogout()}
+            className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+            title={
+              userEmail
+                ? `Sign out (${formatUserHandle(userEmail)})`
+                : "Sign out"
+            }
+            aria-label="Sign out"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Mobile quick actions + overflow menu */}
+        <div className="flex items-center gap-0.5 sm:hidden shrink-0">
+          <a
+            href={ASSIGNED_ISSUES_PATH}
+            onClick={(e) => {
+              if (
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey &&
+                e.button === 0
+              ) {
+                e.preventDefault();
+                openAssignedIssues();
+              }
+            }}
+            aria-current={isAssignedIssuesView ? "page" : undefined}
+            title="Issues assigned to you across projects"
+            aria-label={`My issues (${mergedAssignedIssues.length})`}
+            className={`inline-flex items-center gap-1 rounded-full transition-colors cursor-pointer shrink-0 ${
+              mergedAssignedIssues.length > 0 || totalUnreadAssignedCount > 0
+                ? "px-2 py-1.5"
+                : "p-2"
+            } ${
+              isAssignedIssuesView
+                ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+            }`}
+          >
+            {totalUnreadAssignedCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+              />
+            )}
+            <CircleDot className="w-4 h-4 shrink-0" />
+            {mergedAssignedIssues.length > 0 && (
+              <span className="text-[11px] font-mono tabular-nums leading-none">
+                {mergedAssignedIssues.length}
+              </span>
+            )}
+          </a>
+
+          {((project && (project.status === "active" || projects.length > 1)) ||
+            (isAssignedIssuesView && projects.length > 0)) && (
+            <button
+              type="button"
+              data-tour="ask-claire"
+              onClick={() => {
+                setShowMobileMenu(false);
+                setShowCommandPalette(true);
+              }}
+              className="p-2 rounded-full text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+              title="Switch projects or ask agent"
+              aria-label="Switch projects or ask agent"
+            >
+              <MessageSquare className="w-4 h-4" />
+            </button>
+          )}
+
+          <div className="relative" ref={mobileMenuRef}>
+          <button
+            type="button"
+            onClick={() => setShowMobileMenu((v) => !v)}
+            className="p-2 rounded-full text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+            title="Project & account menu"
+            aria-label="Project and account menu"
+            aria-expanded={showMobileMenu}
+            aria-haspopup="menu"
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+
+          {showMobileMenu && (
+            <div
+              role="menu"
+              className="absolute right-0 top-full mt-1.5 z-40 w-52 py-1.5 rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg"
+            >
+              {project && detail && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setShowMovieModal(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Film className="w-4 h-4 text-neutral-400 shrink-0" />
+                    <span>Project movie</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setShowCollaboratorsModal(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center justify-between gap-2.5 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Users className="w-4 h-4 text-neutral-400 shrink-0" />
+                      <span>Collaborators</span>
+                    </span>
+                    {detail.members.length > 1 && (
+                      <span className="text-xs font-mono text-neutral-400">
+                        {detail.members.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {isProjectAdmin && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        setShowRenameModal(true);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Pencil className="w-4 h-4 text-neutral-400 shrink-0" />
+                      <span>Rename project</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {installPrompt && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    void handleInstallApp();
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-neutral-400 shrink-0" />
+                  <span>Install app</span>
+                </button>
+              )}
+
+              {pushState !== "unsupported" && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={pushBusy}
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    void handleToggleNotifications();
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-50"
+                >
+                  {pushState === "enabled" ? (
+                    <BellRing className="w-4 h-4 text-neutral-900 dark:text-neutral-100 shrink-0" />
+                  ) : pushState === "denied" ? (
+                    <BellOff className="w-4 h-4 text-neutral-400 shrink-0" />
+                  ) : (
+                    <Bell className="w-4 h-4 text-neutral-400 shrink-0" />
+                  )}
+                  <span>
+                    {pushState === "enabled"
+                      ? "Notifications on"
+                      : pushState === "denied"
+                        ? "Notifications blocked"
+                        : "Enable notifications"}
+                  </span>
+                </button>
+              )}
+
+              {project && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    setShowConnectAgentModal(true);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Terminal className="w-4 h-4 text-neutral-400 shrink-0" />
+                  <span>Connect agent</span>
+                </button>
+              )}
+
+              {billingStatus?.stripeConfigured && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    setShowBillingModal(true);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <CreditCard className="w-4 h-4 text-neutral-400 shrink-0" />
+                  <span>Plan ({billingStatus.planName})</span>
+                </button>
+              )}
+
+              {project && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    setActiveTab("doc");
+                    setSelectedIssueNumber(null);
+                    setShowTour(true);
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4 text-neutral-400 shrink-0" />
+                  <span>UI tour</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMobileMenu(false);
+                  toggleTheme();
+                }}
+                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+              >
+                {theme === "dark" ? (
+                  <Sun className="w-4 h-4 text-neutral-400 shrink-0" />
+                ) : (
+                  <Moon className="w-4 h-4 text-neutral-400 shrink-0" />
+                )}
+                <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
+              </button>
+
+              {project && isProjectAdmin && (
+                <>
+                  <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      openDeleteModal();
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>Delete project</span>
+                  </button>
+                </>
+              )}
+
+              <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleLogout()}
+                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-neutral-400 shrink-0" />
+                <span className="truncate">
+                  {userEmail
+                    ? `Sign out (${formatUserHandle(userEmail)})`
+                    : "Sign out"}
+                </span>
+              </button>
+            </div>
+          )}
+          </div>
+        </div>
+      </header>
+
+      {project &&
+        activeDetail &&
+        project.status === "active" &&
+        (activeDetail.connectedWatchers?.length ?? 0) === 0 && (
+          <div className="px-4 py-2 border-b border-amber-200/80 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 flex items-center justify-center gap-3 text-xs flex-wrap">
+            <span className="inline-flex items-center gap-2 text-amber-900 dark:text-amber-200">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+              No agent is currently connected — edits and replies will queue until you connect one.
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowConnectAgentModal(true)}
+              className="px-2.5 py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+            >
+              Connect agent
+            </button>
+          </div>
+        )}
+
+      {/* Floating minimal toast */}
+      {statusNotice && (
+        <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-full bg-neutral-950 text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-mono shadow-sm pointer-events-none">
+          {statusNotice}
+        </div>
+      )}
+
+      {/* Workspace */}
+      {appView === "workspace_loading" ? (
+        <LoadingSpinner />
+      ) : appView === "workspace_error" ? (
+        <div className="flex-1 flex items-center justify-center p-8">
+          <div className="max-w-sm text-center space-y-4">
+            <p className="text-sm text-neutral-500 dark:text-neutral-400">
+              {detailError || projectsError || "Could not load project."}
+            </p>
+            <button
+              type="button"
+              onClick={handleRetryLoad}
+              className="inline-flex items-center px-4 py-2 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      ) : appView === "assigned_issues" ? (
+        <AssignedIssuesPage
+          issues={mergedAssignedIssues}
+          projectsCount={projects.length}
+          activeProjectsCount={projects.filter((p) => p.status === "active").length}
+          shortcutLabel={shortcutLabel}
+          onOpenIssue={handleOpenAssignedIssue}
+          onOpenProject={handleSelectProject}
+          onPrefetchIssue={(issue) =>
+            prefetchProjectDetail(issue.projectId, issue.number)
+          }
+          onCopyLink={(issue) =>
+            flash(`Copied link to ${issue.projectName} #${issue.number}`)
+          }
+          onMarkAllRead={handleMarkAllAssignedIssuesRead}
+          onNewProject={() => setShowNewModal(true)}
+          onOpenBroadcast={() => setShowCommandPalette(true)}
+        />
+      ) : appView === "workspace_empty" || !activeDetail || !project ? (
+        <div className="flex-1 flex items-center justify-center p-8">
+          <div className="max-w-md space-y-5">
+            <h1 className="text-3xl font-medium tracking-tight leading-snug">
+              One document per project. Your agent handles the rest.
+            </h1>
+            <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              Write Constraints and Goals, then connect your own AI coding
+              agent. It enforces your constraints continuously, debugs why Goals
+              aren&apos;t true yet, and pushes back when a goal is too far or
+              should be killed.
+            </p>
+            <button
+              onClick={() => setShowNewModal(true)}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              New project
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col min-h-0">
+          {/* Single-focus top navigation */}
+          <nav className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-4">
+              <div className="flex items-center gap-1 flex-nowrap overflow-x-auto min-w-0">
+                {(
+                  [
+                    {
+                      id: "doc" as const,
+                      label: "State",
+                      badge: isDocDirty ? "edited" : null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: false,
+                      title: undefined as string | undefined,
+                    },
+                    {
+                      id: "issues" as const,
+                      label: "Issues",
+                      badge:
+                        myOpenIssuesCount > 0
+                          ? String(myOpenIssuesCount)
+                          : String(openIssues.length),
+                      emphasizeBadge: myOpenIssuesCount > 0,
+                      hasNotificationDot: unreadOpenIssuesCount > 0,
+                      hasActiveDot: false,
+                      title:
+                        unreadOpenIssuesCount > 0
+                          ? `${unreadOpenIssuesCount} unread · ${myOpenIssuesCount} assigned to you (${openIssues.length} open)`
+                          : myOpenIssuesCount > 0
+                            ? `${myOpenIssuesCount} assigned to you (${openIssues.length} open)`
+                            : `${openIssues.length} open (none assigned to you)`,
+                    },
+                    {
+                      id: "vault" as const,
+                      label: "Vault",
+                      badge: String(activeDetail.secrets.length),
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: false,
+                      title: undefined as string | undefined,
+                    },
+                    {
+                      id: "events" as const,
+                      label: "Log",
+                      badge: String(activeDetail.events.length),
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: hasRunningAgents,
+                      title: hasRunningAgents
+                        ? "Agent is active"
+                        : undefined,
+                    },
+                  ]
+                ).map((t) => {
+                  const active = activeTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      data-tour={`tab-${t.id}`}
+                      title={t.title}
+                      onClick={() => navigateTab(t.id)}
+                      className={`px-2.5 sm:px-3.5 py-1.5 rounded-full text-[13px] sm:text-sm font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+                        active
+                          ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                          : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                      }`}
+                    >
+                      {t.hasNotificationDot && (
+                        <span
+                          aria-hidden="true"
+                          className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
+                        />
+                      )}
+                      {t.hasActiveDot && (
+                        <span
+                          aria-hidden="true"
+                          className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                        />
+                      )}
+                      {t.label}
+                      {t.badge && (
+                        <span
+                          className={
+                            t.emphasizeBadge
+                              ? `font-mono text-[11px] px-1.5 py-0.5 rounded-full leading-none ${
+                                  active
+                                    ? "bg-white/20 text-white dark:bg-black/15 dark:text-[#0a0a0a]"
+                                    : "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                                }`
+                              : "font-mono text-xs opacity-70"
+                          }
+                        >
+                          {t.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {project.status === "active" ? (
+                <div className="hidden sm:flex items-center gap-2 shrink-0">
+                  <NextWakeupBadge
+                    upcomingWakeups={upcomingWakeups}
+                    isClaireActive={hasRunningAgents}
+                    now={clockNow}
+                    onOpenIssueNumber={(num) => {
+                      setActiveTab("issues");
+                      setSelectedIssueNumber(num);
+                      syncUrl(project.slug, "issues", num, "push");
+                      refreshActiveProject(project.id);
+                    }}
+                    onWakeClaire={() => setShowCommandPalette(true)}
+                  />
+                  <button
+                    type="button"
+                    data-tour="ask-claire"
+                    onClick={() => setShowCommandPalette(true)}
+                    title={`Switch projects or ask agent (${shortcutLabel})`}
+                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Ask agent</span>
+                    <kbd className="font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
+                      {shortcutLabel}
+                    </kbd>
+                  </button>
+                </div>
+              ) : projects.length > 1 ? (
+                <div className="hidden sm:flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowCommandPalette(true)}
+                    title={`Switch projects (${shortcutLabel})`}
+                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>Switch project</span>
+                    <kbd className="font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
+                      {shortcutLabel}
+                    </kbd>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </nav>
+
+          {/* Single active view */}
+          <main className="flex-1 min-h-0">
+            {activeTab === "doc" && (
+              <div className="flex h-full min-h-0">
+                <div className="flex-1 min-w-0 h-full">
+                  <DocumentPane
+                    projectId={project.id}
+                    projectSlug={project.slug}
+                    projectStatus={project.status}
+                    viewerEmail={userEmail}
+                    versions={activeDetail.versions}
+                    issues={activeDetail.issues}
+                    upcomingWakeups={upcomingWakeups}
+                    isClaireActive={hasRunningAgents}
+                    now={clockNow}
+                    draft={draft}
+                    draftBaseVersion={draftBaseVersion}
+                    conflictNotice={conflictNotice}
+                    onDraftChange={setDraft}
+                    onDraftBaseVersionChange={setDraftBaseVersion}
+                    onConflictNoticeChange={setConflictNotice}
+                    isKilled={project.status === "killed"}
+                    onCommit={handleCommitDoc}
+                    onOpenIssueNumber={(num) => {
+                      setActiveTab("issues");
+                      setSelectedIssueNumber(num);
+                      syncUrl(project.slug, "issues", num, "push");
+                      refreshActiveProject(project.id);
+                    }}
+                    onWakeClaire={() => setShowCommandPalette(true)}
+                  />
+                </div>
+                <DocumentSideLog
+                  runs={activeDetail.runs}
+                  events={activeDetail.events}
+                  movieHighlights={activeDetail.movieHighlights}
+                  projectStatus={project.status}
+                  nextWakeup={upcomingWakeups[0] ?? null}
+                  onOpenIssueNumber={(num) => {
+                    setActiveTab("issues");
+                    setSelectedIssueNumber(num);
+                    syncUrl(project.slug, "issues", num, "push");
+                    refreshActiveProject(project.id);
+                  }}
+                  onOpenFullLog={() => navigateTab("events")}
+                />
+              </div>
+            )}
+
+            {activeTab === "issues" && (
+              <IssuesTab
+                projectSlug={project.slug}
+                latestDoc={latestDoc}
+                versions={activeDetail.versions}
+                issues={activeDetail.issues}
+                runs={activeDetail.runs}
+                viewerEmail={userEmail}
+                selectedIssueNumber={selectedIssueNumber}
+                scrollToBottomTarget={scrollIssueToBottomTarget}
+                onSelectIssueNumber={(num) => {
+                  setScrollIssueToBottomTarget(null);
+                  setSelectedIssueNumber(num);
+                  syncUrl(project.slug, "issues", num, "push");
+                  refreshActiveProject(project.id);
+                }}
+                onCopyLink={(num) => flash(`Copied link to #${num}`)}
+                onCopyCommentLink={(num) =>
+                  flash(`Copied comment link on #${num}`)
+                }
+                onReply={async (issueId, body, reassign) => {
+                  await api.commentIssue(project.id, issueId, {
+                    body,
+                    reassignToClaire: reassign,
+                  });
+                  await loadDetail(project.id, false);
+                  flash("Replied");
+                }}
+                onMarkRead={handleMarkIssueRead}
+                onMarkUnread={handleMarkIssueUnread}
+                onMarkAllRead={handleMarkAllIssuesRead}
+                onTriggerKill={isProjectAdmin ? openDeleteModal : undefined}
+              />
+            )}
+
+            {activeTab === "vault" && (
+              <VaultTab
+                secrets={activeDetail.secrets}
+                isKilled={project.status === "killed"}
+                onAdd={async (input) => {
+                  await api.upsertSecret(project.id, input);
+                  await loadDetail(project.id, false);
+                  flash(`Saved ${input.name}`);
+                }}
+                onUpdateHosts={async (secretId, hosts) => {
+                  const res = await api.updateSecretHosts(
+                    project.id,
+                    secretId,
+                    hosts,
+                  );
+                  await loadDetail(project.id, false);
+                  flash(res.changed ? "Updated allowed hosts" : "No changes");
+                }}
+                onDelete={async (secretId) => {
+                  await api.deleteSecret(project.id, secretId);
+                  await loadDetail(project.id, false);
+                  flash("Removed secret");
+                }}
+              />
+            )}
+
+            {activeTab === "events" && (
+              <EventLogTab
+                events={activeDetail.events}
+                runs={activeDetail.runs}
+                movieHighlights={activeDetail.movieHighlights}
+              />
+            )}
+          </main>
+        </div>
+      )}
+
+      {showNewModal && (
+        <NewProjectModal
+          onClose={() => setShowNewModal(false)}
+          onCreated={async (id) => {
+            setShowNewModal(false);
+            setIsAssignedIssuesView(false);
+            setActiveTab("doc");
+            setSelectedIssueNumber(null);
+            selectedIdRef.current = id;
+            setSelectedId(id);
+            setDetailError(null);
+            await loadProjects();
+            await loadDetail(id, true);
+          }}
+        />
+      )}
+
+      {showRenameModal && project && (
+        <RenameProjectModal
+          currentName={project.name}
+          onClose={() => setShowRenameModal(false)}
+          onRename={handleRenameProject}
+        />
+      )}
+
+      {showCollaboratorsModal && project && detail && (
+        <CollaboratorsModal
+          projectName={project.name}
+          members={detail.members}
+          viewerEmail={userEmail}
+          viewerRole={detail.viewerRole}
+          onClose={() => setShowCollaboratorsModal(false)}
+          onInvite={async (email, role) => {
+            const res = await api.inviteMember(project.id, { email, role });
+            await loadDetail(project.id, false);
+            flash(
+              res.emailSent
+                ? `Invited ${formatUserHandle(email)} — email sent`
+                : `Added ${formatUserHandle(email)} (email not sent${res.emailError ? `: ${res.emailError}` : ""})`,
+            );
+            return res;
+          }}
+          onUpdateRole={async (email, role) => {
+            await api.updateMemberRole(project.id, email, role);
+            await loadDetail(project.id, false);
+            flash(`Updated ${formatUserHandle(email)} to ${role}`);
+          }}
+          onRemove={async (email) => {
+            await api.removeMember(project.id, email);
+            await loadDetail(project.id, false);
+            flash(`Removed ${formatUserHandle(email)}`);
+          }}
+        />
+      )}
+
+      {showCommandPalette && (projects.length > 0 || project) && (
+        <CommandPaletteModal
+          projects={projects}
+          currentProject={
+            isAssignedIssuesView
+              ? null
+              : (project ?? projects.find((p) => p.id === selectedId) ?? null)
+          }
+          isAssignedIssuesView={isAssignedIssuesView}
+          recentProjectIds={recentProjectIds}
+          nextAssignedIssue={nextAssignedIssue}
+          assignedIssuesCount={mergedAssignedIssues.length}
+          unreadAssignedCount={totalUnreadAssignedCount}
+          activeRun={
+            isAssignedIssuesView
+              ? null
+              : (detail?.runs.find((r) => isRunActive(r)) ?? null)
+          }
+          isMac={isMac}
+          onClose={() => setShowCommandPalette(false)}
+          onSelectProject={(projectId) => handleSelectProject(projectId)}
+          onJumpToIssue={handleJumpToIssue}
+          onOpenAssignedIssues={openAssignedIssues}
+          onSendToClaire={async (prompt) => {
+            const targetProjectId = project?.id ?? selectedId;
+            const trimmedPrompt = prompt.trim();
+            if (!targetProjectId || !trimmedPrompt) return;
+            const res = await api.wakeClaire(targetProjectId, trimmedPrompt);
+            if (!res.woken) {
+              throw new Error(res.message || "Could not queue request for agent.");
+            }
+            await loadDetail(targetProjectId, false);
+            const hasWatcher = (activeDetail?.connectedWatchers?.length ?? 0) > 0;
+            flash(hasWatcher ? "Sent to agent" : "Queued (no agent connected yet)");
+          }}
+          onBroadcastToAllProjects={async (prompt) => {
+            const trimmedPrompt = prompt.trim();
+            const targets = projects.filter((p) => p.status === "active");
+            if (!trimmedPrompt || targets.length === 0) return;
+            const results = await Promise.allSettled(
+              targets.map(async (target) => {
+                const res = await api.wakeClaire(target.id, trimmedPrompt);
+                if (!res.woken) {
+                  throw new Error(res.message || `Could not queue for ${target.name}`);
+                }
+                return target.id;
+              }),
+            );
+            const succeeded = results.filter((r) => r.status === "fulfilled").length;
+            const failed = results.length - succeeded;
+            if (succeeded === 0) {
+              throw new Error("Could not queue message for any active project.");
+            }
+            void loadProjects().catch(() => {});
+            flash(
+              failed > 0
+                ? `Sent to ${succeeded}/${targets.length} active projects (${failed} failed)`
+                : `Sent to all ${succeeded} active ${succeeded === 1 ? "project" : "projects"}`,
+            );
+          }}
+        />
+      )}
+
+      {showConnectAgentModal && project && (
+        <ConnectAgentModal
+          project={project}
+          locks={detail?.locks ?? []}
+          connectedWatchers={detail?.connectedWatchers ?? []}
+          webhooks={detail?.webhooks ?? []}
+          schedules={detail?.schedules ?? []}
+          onClose={() => setShowConnectAgentModal(false)}
+          onChanged={() => void loadDetail(project.id, false)}
+        />
+      )}
+
+      {showBillingModal && (
+        <BillingModal
+          billing={billingStatus}
+          loading={billingLoading}
+          onClose={() => setShowBillingModal(false)}
+          onRefresh={() => void loadBillingStatus()}
+          onCheckout={async (plan) => {
+            const { url } = await api.createCheckoutSession(plan);
+            window.location.href = url;
+          }}
+          onOpenPortal={async () => {
+            const { url } = await api.createBillingPortalSession();
+            window.location.href = url;
+          }}
+        />
+      )}
+
+      {showMovieModal && project && detail && (
+        <ProjectMovieModal
+          project={project}
+          versions={detail.versions}
+          issues={detail.issues}
+          movieHighlights={detail.movieHighlights}
+          isEditingHighlights={detail.runs.some(
+            (r) =>
+              isRunActive(r) &&
+              /movie highlight/i.test(r.currentStep),
+          )}
+          onGenerateHighlights={
+            project.status === "active"
+              ? async () => {
+                  const res = await api.generateMovieHighlights(project.id);
+                  if (!res.woken) {
+                    throw new Error(
+                      res.message || "Claire could not be woken.",
+                    );
+                  }
+                  await loadDetail(project.id, false);
+                }
+              : undefined
+          }
+          onEnableShare={async (cutId, ogImage) => {
+            const res = await api.enableMovieShare(project.id, cutId, ogImage);
+            await loadDetail(project.id, false);
+            return { shareToken: res.shareToken, shareUrl: res.shareUrl };
+          }}
+          onDisableShare={async (cutId) => {
+            await api.disableMovieShare(project.id, cutId);
+            await loadDetail(project.id, false);
+          }}
+          defaultTheme={theme}
+          onClose={() => setShowMovieModal(false)}
+          onDownloaded={(filename) => flash(`Saved ${filename}`)}
+          onNotice={(msg) => flash(msg)}
+        />
+      )}
+
+      {showTour && project && (
+        <OnboardingTour
+          shortcutLabel={shortcutLabel}
+          onFinish={() => {
+            markOnboardingTourCompleted();
+            setShowTour(false);
+          }}
+        />
+      )}
+
+      {showDeleteModal && project && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-5">
+          <form
+            onSubmit={handleDeleteProject}
+            className="bg-white dark:bg-[#111111] border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between">
+              <span className="text-base font-medium text-red-600 dark:text-red-400">
+                Delete project
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDeleteModal(false)}
+                className="p-1 text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-sm">
+              <p className="text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                This will permanently delete{" "}
+                <span className="font-mono font-medium text-neutral-950 dark:text-white">
+                  {project.name}
+                </span>
+                , including its document history, issues, encrypted vault
+                secrets, and event log.{" "}
+                <strong className="font-medium text-red-600 dark:text-red-400">
+                  This action is irreversible.
+                </strong>
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                  Type{" "}
+                  <span className="text-neutral-900 dark:text-neutral-100 select-all">
+                    {project.name}
+                  </span>{" "}
+                  to confirm
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmName}
+                  onChange={(e) => setDeleteConfirmName(e.target.value)}
+                  placeholder={project.name}
+                  autoFocus
+                  className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-red-500 dark:focus:border-red-500"
+                />
+              </div>
+
+              {deleteError && (
+                <p className="text-xs text-red-600 dark:text-red-400">
+                  {deleteError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteModal(false)}
+                  className="px-4 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    deletingProject ||
+                    deleteConfirmName.trim() !== project.name
+                  }
+                  className="px-4 py-1.5 text-xs font-medium rounded-full bg-red-600 text-white hover:bg-red-700 disabled:opacity-40 cursor-pointer"
+                >
+                  {deletingProject ? "Deleting…" : "Delete permanently"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

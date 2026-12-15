@@ -1,0 +1,181 @@
+import { describe, expect, it } from "vitest";
+import type { Issue } from "../src/types";
+import {
+  buildIssueTree,
+  DEFAULT_ISSUE_FILTER,
+  filterAndSortIssues,
+  isAssignedToOwner,
+  sortSubIssues,
+} from "../src/lib/issues";
+
+const makeIssue = (overrides: Partial<Issue> & { number: number }): Issue => ({
+  id: `iss_${overrides.number}`,
+  projectId: "prj_1",
+  title: `Issue #${overrides.number}`,
+  body: "Body",
+  kind: "goal_blocker",
+  status: "open",
+  assigneeType: "human",
+  assigneeLabel: "owner@example.com",
+  workerBotId: null,
+  workerConversationsLink: null,
+  parentIssueId: null,
+  docExcerpt: null,
+  proposedDocEdit: null,
+  closureReceipt: null,
+  lastCheckedAt: null,
+  nextWakeAt: null,
+  createdAt: overrides.number * 1000,
+  updatedAt: overrides.number * 1000,
+  closedAt: null,
+  ...overrides,
+});
+
+describe("issues filtering and sorting", () => {
+  it("defaults to showing issues assigned to the owner", () => {
+    expect(DEFAULT_ISSUE_FILTER).toBe("mine");
+  });
+
+  it("identifies open owner-assigned issues accurately", () => {
+    expect(
+      isAssignedToOwner(makeIssue({ number: 1, status: "open", assigneeType: "human" })),
+    ).toBe(true);
+    expect(
+      isAssignedToOwner(makeIssue({ number: 2, status: "open", assigneeType: "bot" })),
+    ).toBe(false);
+    expect(
+      isAssignedToOwner(makeIssue({ number: 3, status: "closed", assigneeType: "human" })),
+    ).toBe(false);
+  });
+
+  it("filters 'mine' to open owner-assigned issues newest-first", () => {
+    const issues = [
+      makeIssue({ number: 5, assigneeType: "human", updatedAt: 100 }),
+      makeIssue({ number: 7, assigneeType: "human", updatedAt: 300 }),
+      makeIssue({ number: 8, assigneeType: "bot", updatedAt: 400 }),
+      makeIssue({ number: 6, status: "closed", assigneeType: "human", updatedAt: 500 }),
+    ];
+
+    expect(filterAndSortIssues(issues, "mine").map((i) => i.number)).toEqual([7, 5]);
+  });
+
+  it("prioritizes owner-assigned issues above Claire-assigned issues in 'open'", () => {
+    const issues = [
+      makeIssue({ number: 8, assigneeType: "bot", updatedAt: 900 }),
+      makeIssue({ number: 5, assigneeType: "human", updatedAt: 200 }),
+      makeIssue({ number: 7, assigneeType: "human", updatedAt: 500 }),
+      makeIssue({ number: 9, assigneeType: "bot", updatedAt: 1000 }),
+      makeIssue({ number: 6, status: "closed", assigneeType: "bot", updatedAt: 1100 }),
+    ];
+
+    expect(filterAndSortIssues(issues, "open").map((i) => i.number)).toEqual([
+      7,
+      5,
+      9,
+      8,
+    ]);
+  });
+
+  it("sorts closed issues by closedAt/updatedAt descending", () => {
+    const issues = [
+      makeIssue({ number: 1, status: "closed", closedAt: 100, updatedAt: 100 }),
+      makeIssue({ number: 2, status: "overridden", closedAt: 300, updatedAt: 300 }),
+      makeIssue({ number: 3, status: "open", updatedAt: 500 }),
+    ];
+
+    expect(filterAndSortIssues(issues, "closed").map((i) => i.number)).toEqual([2, 1]);
+  });
+
+  it("scopes 'mine' and 'open' priority to the signed-in collaborator when viewerEmail is provided", () => {
+    const issues = [
+      makeIssue({ number: 1, assigneeType: "bot", assigneeLabel: "Claire", updatedAt: 900 }),
+      makeIssue({ number: 2, assigneeType: "human", assigneeLabel: "owner@example.com", updatedAt: 500 }),
+      makeIssue({ number: 3, assigneeType: "human", assigneeLabel: "alex@example.com", updatedAt: 700 }),
+    ];
+
+    expect(
+      filterAndSortIssues(issues, "mine", "alex@example.com").map((i) => i.number),
+    ).toEqual([3]);
+    expect(
+      filterAndSortIssues(issues, "open", "alex@example.com").map((i) => i.number),
+    ).toEqual([3, 2, 1]);
+  });
+
+  it("nests sub-issues under their visible parent Goal and bubbles trees with urgent children", () => {
+    const issues = [
+      makeIssue({ number: 6, assigneeType: "bot", updatedAt: 900 }),
+      makeIssue({ number: 10, assigneeType: "bot", updatedAt: 500 }),
+      makeIssue({
+        number: 11,
+        assigneeType: "human",
+        assigneeLabel: "owner@example.com",
+        parentIssueId: "iss_10",
+        updatedAt: 400,
+      }),
+      makeIssue({
+        number: 12,
+        assigneeType: "bot",
+        parentIssueId: "iss_10",
+        updatedAt: 800,
+      }),
+    ];
+
+    const open = filterAndSortIssues(issues, "open", "owner@example.com");
+    const tree = buildIssueTree(open);
+
+    expect(tree.map((n) => n.issue.number)).toEqual([10, 6]);
+    expect(tree[0].children.map((c) => c.issue.number)).toEqual([11, 12]);
+  });
+
+  it("keeps sub-issues top-level when their parent is not in the visible filter", () => {
+    const issues = [
+      makeIssue({ number: 10, assigneeType: "bot", updatedAt: 500 }),
+      makeIssue({
+        number: 11,
+        assigneeType: "human",
+        assigneeLabel: "owner@example.com",
+        parentIssueId: "iss_10",
+        updatedAt: 400,
+      }),
+    ];
+
+    const mine = filterAndSortIssues(issues, "mine", "owner@example.com");
+    const tree = buildIssueTree(mine);
+
+    expect(tree.map((n) => n.issue.number)).toEqual([11]);
+    expect(tree[0].children).toEqual([]);
+  });
+
+  it("handles cycles defensively without dropping issues", () => {
+    const a = makeIssue({ number: 1, parentIssueId: "iss_2", updatedAt: 200 });
+    const b = makeIssue({ number: 2, parentIssueId: "iss_1", updatedAt: 100 });
+    const tree = buildIssueTree([a, b]);
+    const collected: number[] = [];
+    const walk = (nodes: typeof tree) => {
+      for (const n of nodes) {
+        collected.push(n.issue.number);
+        walk(n.children);
+      }
+    };
+    walk(tree);
+    expect(collected.sort()).toEqual([1, 2]);
+  });
+
+  it("sorts sub-issues on a detail page with open owner-assigned first and closed last", () => {
+    const children = [
+      makeIssue({ number: 1, status: "closed", closedAt: 900, updatedAt: 900 }),
+      makeIssue({ number: 2, status: "open", assigneeType: "bot", updatedAt: 800 }),
+      makeIssue({
+        number: 3,
+        status: "open",
+        assigneeType: "human",
+        assigneeLabel: "owner@example.com",
+        updatedAt: 100,
+      }),
+    ];
+
+    expect(
+      sortSubIssues(children, "owner@example.com").map((i) => i.number),
+    ).toEqual([3, 2, 1]);
+  });
+});

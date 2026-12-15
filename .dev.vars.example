@@ -1,0 +1,22 @@
+# Copy to .dev.vars for local development (`wrangler dev`).
+# Never commit .dev.vars.
+
+AUTH_SECRET=replace-with-random-hex-secret
+TOOL_SECRET=replace-with-random-hex-secret
+VAULT_ENCRYPTION_KEY=replace-with-random-hex-secret
+
+# Base public URL of your declare instance
+BASE_URL=http://localhost:8787
+
+# Optional: admin email (unlimited on managed deployments; receives signup alerts)
+ADMIN_EMAIL=you@example.com
+
+# Optional: Forward Email API key for magic-link & urgent issue emails
+# FORWARD_EMAIL_API_KEY=
+# EMAIL_FROM=declare <no-reply@example.com>
+# VAPID_SUBJECT=mailto:admin@example.com
+
+# Optional: Stripe billing (leave unset for unlimited self-hosting)
+# STRIPE_SECRET_KEY=
+# STRIPE_WEBHOOK_SECRET=
+# UNLIMITED_EMAILS=

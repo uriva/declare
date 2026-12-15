@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import {
+  ASSIGNED_ISSUES_PATH,
+  buildCommentHash,
+  buildIssueCommentUrl,
+  buildIssuePath,
+  buildIssueUrl,
+  buildProjectPath,
+  buildPublicMovieUrl,
+  HOW_IT_WORKS_PATH,
+  isAssignedIssuesPath,
+  isHowItWorksPath,
+  parseCommentHash,
+  parsePublicMovieToken,
+  parseRoute,
+} from "../src/lib/urls";
+
+describe("project, tab, and issue deep-link URLs", () => {
+  it("builds and parses project, tab, and issue paths", () => {
+    const issuePath = buildIssuePath("acme-app", 12);
+    expect(issuePath).toBe("/projects/acme-app/issues/12");
+    expect(parseRoute(issuePath)).toEqual({
+      projectRef: "acme-app",
+      tab: "issues",
+      issueNumber: 12,
+    });
+
+    expect(buildProjectPath("acme-app")).toBe("/projects/acme-app");
+    expect(parseRoute("/projects/acme-app")).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+    });
+
+    expect(buildProjectPath("acme-app", "issues")).toBe(
+      "/projects/acme-app/issues",
+    );
+    expect(parseRoute("/projects/acme-app/issues")).toEqual({
+      projectRef: "acme-app",
+      tab: "issues",
+      issueNumber: null,
+    });
+
+    expect(buildProjectPath("acme-app", "events")).toBe(
+      "/projects/acme-app/log",
+    );
+    expect(parseRoute("/projects/acme-app/log")).toEqual({
+      projectRef: "acme-app",
+      tab: "events",
+      issueNumber: null,
+    });
+
+    expect(parseRoute("/projects/acme-app/checks")).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+    });
+  });
+
+  it("builds full shareable issue and comment URLs", () => {
+    expect(buildIssueUrl("https://declare.example.com/", "acme-app", 3)).toBe(
+      "https://declare.example.com/projects/acme-app/issues/3",
+    );
+    expect(buildCommentHash("cmt_abc123")).toBe("#comment-cmt_abc123");
+    expect(parseCommentHash("#comment-cmt_abc123")).toBe("cmt_abc123");
+    expect(parseCommentHash("#other")).toBeNull();
+    expect(
+      buildIssueCommentUrl(
+        "https://declare.example.com/",
+        "acme-app",
+        3,
+        "cmt_abc123",
+      ),
+    ).toBe(
+      "https://declare.example.com/projects/acme-app/issues/3#comment-cmt_abc123",
+    );
+  });
+
+  it("parses query-string fallback links and ignores invalid numbers", () => {
+    expect(parseRoute("/", "?project=prj_123&issue=7")).toEqual({
+      projectRef: "prj_123",
+      tab: "issues",
+      issueNumber: 7,
+    });
+    expect(parseRoute("/", "?project=prj_123&issue=abc")).toEqual({
+      projectRef: "prj_123",
+      tab: "doc",
+      issueNumber: null,
+    });
+    expect(parseRoute("/projects/acme-app/issues/0")).toEqual({
+      projectRef: "acme-app",
+      tab: "issues",
+      issueNumber: null,
+    });
+  });
+
+  it("recognizes the secondary how-it-works page path", () => {
+    expect(isHowItWorksPath(HOW_IT_WORKS_PATH)).toBe(true);
+    expect(isHowItWorksPath("/how-it-works/")).toBe(true);
+    expect(isHowItWorksPath("/")).toBe(false);
+    expect(isHowItWorksPath("/projects/acme-app")).toBe(false);
+  });
+
+  it("recognizes the cross-project assigned issues page path", () => {
+    expect(ASSIGNED_ISSUES_PATH).toBe("/issues");
+    expect(isAssignedIssuesPath("/issues")).toBe(true);
+    expect(isAssignedIssuesPath("/issues/")).toBe(true);
+    expect(isAssignedIssuesPath("/")).toBe(false);
+    expect(isAssignedIssuesPath("/projects/acme-app/issues")).toBe(false);
+    expect(isAssignedIssuesPath("/issues/12")).toBe(false);
+  });
+
+  it("builds and parses public shared movie links", () => {
+    expect(buildPublicMovieUrl("abcDEF123456_-", "https://declare.example.com/")).toBe(
+      "https://declare.example.com/m/abcDEF123456_-",
+    );
+    expect(parsePublicMovieToken("/m/abcDEF123456_-")).toBe("abcDEF123456_-");
+    expect(parsePublicMovieToken("/m/abcDEF123456_-/")).toBe("abcDEF123456_-");
+    expect(parsePublicMovieToken("/m/short")).toBeNull();
+    expect(parsePublicMovieToken("/m/bad/extra")).toBeNull();
+    expect(parsePublicMovieToken("/projects/acme-app")).toBeNull();
+  });
+});
