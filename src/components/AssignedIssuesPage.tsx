@@ -351,26 +351,48 @@ export const AssignedIssuesPage = ({
                       </div>
                     </div>
 
-                    {win.total > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="h-1.5 w-full rounded-full bg-neutral-100 dark:bg-neutral-800/90 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              isPaused
-                                ? "bg-neutral-400 dark:bg-neutral-600"
-                                : "bg-neutral-900 dark:bg-neutral-200"
-                            }`}
-                            style={{ width: `${pct}%` }}
-                          />
+                    {win.total > 0 && (() => {
+                      const uncachedWidth =
+                        pct > 0 && win.uncached > 0
+                          ? Math.min(
+                              100,
+                              Math.max(
+                                2,
+                                Math.round((win.uncached / win.total) * 100),
+                              ),
+                            )
+                          : 0;
+                      return (
+                        <div className="space-y-1.5">
+                          <div className="h-1.5 w-full rounded-full bg-neutral-100 dark:bg-neutral-800/90 overflow-hidden">
+                            <div
+                              className="h-full rounded-full overflow-hidden flex transition-all"
+                              style={{ width: `${pct}%` }}
+                            >
+                              {uncachedWidth > 0 && (
+                                <div
+                                  className={`h-full shrink-0 ${
+                                    isPaused
+                                      ? "bg-neutral-500 dark:bg-neutral-400"
+                                      : "bg-neutral-950 dark:bg-white"
+                                  }`}
+                                  style={{ width: `${uncachedWidth}%` }}
+                                />
+                              )}
+                              <div
+                                className="h-full flex-1 bg-neutral-300 dark:bg-neutral-600"
+                              />
+                            </div>
+                          </div>
+                          <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
+                            {formatTokenCount(win.uncached)} in/out
+                            {cached > 0
+                              ? ` · ${formatTokenCount(cached)} cached`
+                              : ""}
+                          </div>
                         </div>
-                        <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
-                          {formatTokenCount(win.uncached)} in/out
-                          {cached > 0
-                            ? ` · ${formatTokenCount(cached)} cached`
-                            : ""}
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })}

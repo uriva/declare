@@ -9,8 +9,6 @@ import type {
 import {
   formatFullTimestamp,
   formatTimestamp,
-  formatTokenCount,
-  formatUsdCost,
   formatUserHandle,
 } from "../lib/format";
 import {
@@ -18,6 +16,7 @@ import {
   mapEventsToMovieHighlights,
 } from "../lib/logHighlights";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
+import { TokenUsageGraph } from "./TokenUsageGraph";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 
 interface EventLogTabProps {
@@ -146,72 +145,8 @@ export const EventLogTab = ({
       <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
         {usage && usage.allTime.totalTokens > 0 && (
           <div className="border-b border-neutral-100 dark:border-neutral-800/80">
-            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-4 space-y-3">
-              <div className="flex items-center justify-between gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-500">
-                <span>Token usage</span>
-                {usage.lastTurnAt && (
-                  <span title={formatFullTimestamp(usage.lastTurnAt)}>
-                    last turn {formatTimestamp(usage.lastTurnAt)}
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                {(
-                  [
-                    { label: "Last 24h", data: usage.last24h },
-                    { label: "Last 7d", data: usage.last7d },
-                    { label: "All time", data: usage.allTime },
-                  ] as const
-                ).map((bucket) => {
-                  const uncached =
-                    bucket.data.inputTokens + bucket.data.outputTokens;
-                  const cached =
-                    bucket.data.cacheReadTokens + bucket.data.cacheWriteTokens;
-                  const cost = formatUsdCost(bucket.data.costUsd);
-                  return (
-                    <div
-                      key={bucket.label}
-                      className="rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] px-3 py-2.5 space-y-1 min-w-0"
-                    >
-                      <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
-                        {bucket.label}
-                      </div>
-                      <div className="flex items-baseline gap-1.5 flex-wrap">
-                        <span className="text-lg font-medium font-mono tabular-nums text-neutral-950 dark:text-white leading-none">
-                          {formatTokenCount(bucket.data.totalTokens)}
-                        </span>
-                        {cost && (
-                          <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
-                            {cost}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 truncate">
-                        {bucket.data.turns > 0
-                          ? `${formatTokenCount(uncached)} in/out${
-                              cached > 0
-                                ? ` · ${formatTokenCount(cached)} cached`
-                                : ""
-                            }`
-                          : "0 turns"}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              {usage.byModel.length > 0 && (
-                <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
-                  {usage.byModel.slice(0, 4).map((m) => (
-                    <span key={`${m.harness}:${m.model}`}>
-                      <span className="text-neutral-700 dark:text-neutral-300">
-                        {m.model}
-                      </span>{" "}
-                      {formatTokenCount(m.totalTokens)} ({m.turns}{" "}
-                      {m.turns === 1 ? "turn" : "turns"})
-                    </span>
-                  ))}
-                </div>
-              )}
+            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-4">
+              <TokenUsageGraph usage={usage} />
             </div>
           </div>
         )}

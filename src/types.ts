@@ -137,6 +137,14 @@ export interface TokenUsageTotals {
   costUsd: number | null;
 }
 
+export interface TokenUsageBucket {
+  startAt: number;
+  turns: number;
+  uncachedTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+}
+
 export interface ModelUsageBreakdown extends TokenUsageTotals {
   model: string;
   harness: string;
@@ -148,6 +156,8 @@ export interface ProjectUsageSummary {
   allTime: TokenUsageTotals;
   byModel: ModelUsageBreakdown[];
   lastTurnAt: number | null;
+  hourly24h?: TokenUsageBucket[];
+  daily14d?: TokenUsageBucket[];
 }
 
 export interface AssignedIssueSummary {

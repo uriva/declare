@@ -1,12 +1,14 @@
 import type {
   ModelUsageBreakdown,
   ProjectUsageSummary,
+  TokenUsageBucket,
   TokenUsageTotals,
 } from "../../src/types";
 
 type Row = Record<string, unknown>;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
 
 const newUsageId = () =>
@@ -75,6 +77,26 @@ export const summarizeUsageRows = (
   const cutoff24h = now - DAY_MS;
   const cutoff7d = now - WEEK_MS;
 
+  const currentHourStart = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const firstHourStart = currentHourStart - 23 * HOUR_MS;
+  const hourly24h: TokenUsageBucket[] = Array.from({ length: 24 }, (_, i) => ({
+    startAt: firstHourStart + i * HOUR_MS,
+    turns: 0,
+    uncachedTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0,
+  }));
+
+  const currentDayStart = Math.floor(now / DAY_MS) * DAY_MS;
+  const firstDayStart = currentDayStart - 13 * DAY_MS;
+  const daily14d: TokenUsageBucket[] = Array.from({ length: 14 }, (_, i) => ({
+    startAt: firstDayStart + i * DAY_MS,
+    turns: 0,
+    uncachedTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0,
+  }));
+
   for (const row of rows) {
     if (lastTurnAt === null || row.createdAt > lastTurnAt) {
       lastTurnAt = row.createdAt;
@@ -85,6 +107,30 @@ export const summarizeUsageRows = (
     }
     if (row.createdAt >= cutoff24h) {
       addIntoTotals(last24h, row);
+    }
+
+    const uncached = row.inputTokens + row.outputTokens;
+    const cached = row.cacheReadTokens + row.cacheWriteTokens;
+    const total = uncached + cached;
+
+    if (row.createdAt >= firstHourStart && row.createdAt < currentHourStart + HOUR_MS) {
+      const hIdx = Math.floor((row.createdAt - firstHourStart) / HOUR_MS);
+      if (hIdx >= 0 && hIdx < hourly24h.length) {
+        hourly24h[hIdx].turns += 1;
+        hourly24h[hIdx].uncachedTokens += uncached;
+        hourly24h[hIdx].cachedTokens += cached;
+        hourly24h[hIdx].totalTokens += total;
+      }
+    }
+
+    if (row.createdAt >= firstDayStart && row.createdAt < currentDayStart + DAY_MS) {
+      const dIdx = Math.floor((row.createdAt - firstDayStart) / DAY_MS);
+      if (dIdx >= 0 && dIdx < daily14d.length) {
+        daily14d[dIdx].turns += 1;
+        daily14d[dIdx].uncachedTokens += uncached;
+        daily14d[dIdx].cachedTokens += cached;
+        daily14d[dIdx].totalTokens += total;
+      }
     }
 
     const modelName = row.model?.trim() || "unknown";
@@ -112,6 +158,8 @@ export const summarizeUsageRows = (
     allTime,
     byModel,
     lastTurnAt,
+    hourly24h,
+    daily14d,
   };
 };
 

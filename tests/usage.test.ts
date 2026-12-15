@@ -98,6 +98,82 @@ describe("summarizeUsageRows", () => {
       turns: 1,
       totalTokens: 27_500,
     });
+
+    expect(summary.hourly24h).toHaveLength(24);
+    expect(summary.hourly24h![21]).toMatchObject({
+      turns: 1,
+      uncachedTokens: 12_000,
+      cachedTokens: 100_000,
+      totalTokens: 112_000,
+    });
+
+    expect(summary.daily14d).toHaveLength(14);
+    expect(summary.daily14d![12]).toMatchObject({
+      turns: 1,
+      uncachedTokens: 12_000,
+      cachedTokens: 100_000,
+      totalTokens: 112_000,
+    });
+    expect(summary.daily14d![10]).toMatchObject({
+      turns: 1,
+      uncachedTokens: 6_500,
+      cachedTokens: 21_000,
+      totalTokens: 27_500,
+    });
+    expect(
+      summary.daily14d!.reduce((sum, b) => sum + b.totalTokens, 0),
+    ).toBe(139_500);
+  });
+
+  it("aligns hourly24h and daily14d buckets for mid-day timestamps", () => {
+    const hour = 60 * 60 * 1000;
+    const day = 24 * hour;
+    const now = 100 * day + 12 * hour + 25 * 60_000;
+
+    const summary = summarizeUsageRows(
+      [
+        {
+          harness: "agy",
+          model: "gemini-4-neon-high",
+          inputTokens: 1_000,
+          cacheReadTokens: 9_000,
+          cacheWriteTokens: 0,
+          outputTokens: 500,
+          costUsd: null,
+          createdAt: now - 2 * hour,
+        },
+        {
+          harness: "agy",
+          model: "gemini-4-neon-high",
+          inputTokens: 400,
+          cacheReadTokens: 2_000,
+          cacheWriteTokens: 0,
+          outputTokens: 100,
+          costUsd: null,
+          createdAt: now - 3 * day,
+        },
+      ],
+      now,
+    );
+
+    expect(summary.hourly24h![21]).toMatchObject({
+      turns: 1,
+      uncachedTokens: 1_500,
+      cachedTokens: 9_000,
+      totalTokens: 10_500,
+    });
+    expect(summary.daily14d![13]).toMatchObject({
+      turns: 1,
+      uncachedTokens: 1_500,
+      cachedTokens: 9_000,
+      totalTokens: 10_500,
+    });
+    expect(summary.daily14d![10]).toMatchObject({
+      turns: 1,
+      uncachedTokens: 500,
+      cachedTokens: 2_000,
+      totalTokens: 2_500,
+    });
   });
 });
 
