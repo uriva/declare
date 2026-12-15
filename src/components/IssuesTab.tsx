@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowLeft, Check, Link2 } from "lucide-react";
-import type { AgentRun, DocVersion, Issue, IssueAction, IssueComment } from "../types";
+import type { AgentRun, DocVersion, Issue, IssueAction } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
 import {
+  buildIssueThreadEntries,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
   matchesScrollToBottomTarget,
@@ -11,6 +12,7 @@ import {
   resolveVisibleNewDivider,
   shouldScrollIssueToBottom,
   type IssueScrollToBottomTarget,
+  type IssueThreadEntry,
 } from "../lib/comments";
 import { findActiveIssueActions } from "../lib/issueActions";
 import {
@@ -390,7 +392,10 @@ export const IssuesTab = ({
       ? (issues.find((i) => i.number === selectedIssueNumber) ?? null)
       : null;
 
-  const selectedCommentCount = selectedIssue?.comments?.length ?? 0;
+  const selectedThreadEntries = selectedIssue
+    ? buildIssueThreadEntries(selectedIssue)
+    : [];
+  const selectedThreadCount = selectedThreadEntries.length;
 
   // Automatically mark an open unread issue as read when actively viewing it
   useEffect(() => {
@@ -422,7 +427,7 @@ export const IssuesTab = ({
   }, [
     selectedIssue?.id,
     selectedIssue?.isUnread,
-    selectedCommentCount,
+    selectedThreadCount,
     viewerEmail,
     onMarkRead,
   ]);
@@ -431,8 +436,8 @@ export const IssuesTab = ({
     if (!selectedIssue || !highlightedCommentId) return;
     const scrollKey = `${selectedIssue.id}:${highlightedCommentId}`;
     if (lastScrolledHighlightRef.current === scrollKey) return;
-    const hasMatch = selectedIssue.comments?.some(
-      (c) => c.id === highlightedCommentId,
+    const hasMatch = selectedThreadEntries.some(
+      (entry) => entry.id === highlightedCommentId,
     );
     if (!hasMatch) return;
     const el = document.getElementById(`comment-${highlightedCommentId}`);
@@ -440,7 +445,7 @@ export const IssuesTab = ({
       lastScrolledHighlightRef.current = scrollKey;
       el.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-  }, [selectedIssue?.id, selectedCommentCount, highlightedCommentId]);
+  }, [selectedIssue?.id, selectedThreadCount, highlightedCommentId]);
 
   useLayoutEffect(() => {
     const el = issueScrollRef.current;
@@ -466,7 +471,7 @@ export const IssuesTab = ({
   }, [
     selectedIssue?.id,
     selectedIssue?.number,
-    selectedCommentCount,
+    selectedThreadCount,
     scrollToBottomNonce,
     scrollToBottomTarget,
     projectSlug,
@@ -520,7 +525,7 @@ export const IssuesTab = ({
   }, [
     selectedIssue?.id,
     newCommentDividerId,
-    selectedCommentCount,
+    selectedThreadCount,
     showAllComments,
   ]);
 
@@ -582,7 +587,7 @@ export const IssuesTab = ({
   }, [
     selectedIssue?.id,
     selectedIssue?.title,
-    selectedCommentCount,
+    selectedThreadCount,
     showAllComments,
     scrollToBottomTarget,
     scrollToBottomNonce,
@@ -709,7 +714,7 @@ export const IssuesTab = ({
     const activeActions = findActiveIssueActions(selectedIssue);
     const selectedActiveRun = getActiveIssueRun(runs, selectedIssue, now);
     const newCommentsCount = countNewCommentsFromDivider(
-      selectedIssue.comments ?? [],
+      selectedThreadEntries,
       newCommentDividerId,
     );
 
@@ -853,39 +858,6 @@ export const IssuesTab = ({
               )}
             </div>
 
-            <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 space-y-4">
-              <Markdown
-                content={selectedIssue.body}
-                size="doc"
-                projectSlug={projectSlug}
-                issues={issues}
-                onOpenIssueNumber={(num) => onSelectIssueNumber(num)}
-              />
-              {selectedIssue.status === "open" &&
-                selectedIssue.proposedDocEdit && (
-                  <ProposedDocDiff
-                    latestDoc={latestDoc}
-                    versions={versions}
-                    proposedAt={selectedIssue.createdAt}
-                    proposedDocEdit={selectedIssue.proposedDocEdit}
-                    docExcerpt={selectedIssue.docExcerpt}
-                    isLatestActive={
-                      findLatestProposedEditTarget(selectedIssue) === "issue"
-                    }
-                  />
-                )}
-              {activeActions?.target === "issue" && (
-                <QuickActionButtons
-                  actions={activeActions.actions}
-                  busy={busy}
-                  pendingLabel={pendingActionLabel}
-                  onSelect={(action) =>
-                    void handleQuickAction(selectedIssue.id, action)
-                  }
-                />
-              )}
-            </div>
-
             {(() => {
               const subIssues = sortSubIssues(
                 issues.filter((i) => i.parentIssueId === selectedIssue.id),
@@ -893,7 +865,7 @@ export const IssuesTab = ({
               );
               if (subIssues.length === 0) return null;
               return (
-                <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2">
+                <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2">
                   <div className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
                     Sub-issues
                   </div>
@@ -951,47 +923,33 @@ export const IssuesTab = ({
               );
             })()}
 
-            {selectedIssue.kind === "kill_proposal" &&
-              selectedIssue.status === "open" &&
-              onTriggerKill && (
-                <div className="p-4 rounded-2xl border border-red-200 dark:border-red-900/60 flex items-center justify-between gap-3">
-                  <span className="text-sm text-red-700 dark:text-red-400">
-                    Your agent recommends shutting down this project.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onTriggerKill}
-                    className="px-4 py-1.5 text-xs font-medium rounded-full bg-red-600 text-white hover:bg-red-700 cursor-pointer shrink-0"
-                  >
-                    Delete project
-                  </button>
-                </div>
-              )}
-
-            {selectedIssue.comments && selectedIssue.comments.length > 0 && (() => {
+            {selectedThreadEntries.length > 0 && (() => {
               const latestProposalTarget =
                 findLatestProposedEditTarget(selectedIssue);
-              const partition = partitionComments(
-                selectedIssue.comments,
-                {
-                  expanded: showAllComments,
-                  highlightedId: highlightedCommentId,
-                },
-              );
+              const partition = partitionComments(selectedThreadEntries, {
+                expanded: showAllComments,
+                highlightedId: highlightedCommentId,
+              });
               const { head, hidden, tail } = partition;
               const { visibleDividerId, hiddenNewCount } =
                 resolveVisibleNewDivider(
-                  selectedIssue.comments,
+                  selectedThreadEntries,
                   partition,
                   newCommentDividerId,
                 );
 
-              const renderComment = (cm: IssueComment) => {
-                const isHighlighted = highlightedCommentId === cm.id;
-                const isCopied = copiedCommentId === cm.id;
-                const showNewDivider = visibleDividerId === cm.id;
+              const renderEntry = (entry: IssueThreadEntry) => {
+                const isHighlighted = highlightedCommentId === entry.id;
+                const isCopied = copiedCommentId === entry.id;
+                const showNewDivider = visibleDividerId === entry.id;
+                const isLatestProposal = entry.isOpening
+                  ? latestProposalTarget === "issue"
+                  : latestProposalTarget === entry.id;
+                const isActiveActionsTarget = entry.isOpening
+                  ? activeActions?.target === "issue"
+                  : activeActions?.target === entry.id;
                 return (
-                  <div key={cm.id} className="space-y-3">
+                  <div key={entry.id} className="space-y-3">
                     {showNewDivider && (
                       <div
                         ref={newDividerRef}
@@ -1012,7 +970,7 @@ export const IssuesTab = ({
                       </div>
                     )}
                     <div
-                      id={`comment-${cm.id}`}
+                      id={`comment-${entry.id}`}
                       className={`p-4 rounded-2xl bg-neutral-50 dark:bg-[#141414] text-sm space-y-3 transition-shadow scroll-mt-14 ${
                         isHighlighted
                           ? "ring-1 ring-neutral-900 dark:ring-neutral-200"
@@ -1021,21 +979,21 @@ export const IssuesTab = ({
                     >
                       <div className="flex items-center justify-between gap-2 font-mono text-xs">
                         <span
-                          title={cm.author}
+                          title={entry.author}
                           className="text-neutral-900 dark:text-neutral-100"
                         >
-                          {formatUserHandle(cm.author)}
+                          {formatUserHandle(entry.author)}
                         </span>
                         <div className="flex items-center gap-2 text-neutral-400 dark:text-neutral-500">
-                          <span title={formatFullTimestamp(cm.createdAt)}>
-                            {formatTimestamp(cm.createdAt)}
+                          <span title={formatFullTimestamp(entry.createdAt)}>
+                            {formatTimestamp(entry.createdAt)}
                           </span>
                           <button
                             type="button"
                             onClick={() =>
                               void handleCopyCommentLink(
                                 selectedIssue.number,
-                                cm.id,
+                                entry.id,
                               )
                             }
                             title="Copy link to comment"
@@ -1050,24 +1008,27 @@ export const IssuesTab = ({
                           </button>
                         </div>
                       </div>
-                      <Markdown
-                        content={cm.body}
-                        size="compact"
-                        projectSlug={projectSlug}
-                        issues={issues}
-                        onOpenIssueNumber={(num) => onSelectIssueNumber(num)}
-                      />
-                      {selectedIssue.status === "open" && cm.proposedDocEdit && (
-                        <ProposedDocDiff
-                          latestDoc={latestDoc}
-                          versions={versions}
-                          proposedAt={cm.createdAt}
-                          proposedDocEdit={cm.proposedDocEdit}
-                          docExcerpt={selectedIssue.docExcerpt}
-                          isLatestActive={latestProposalTarget === cm.id}
+                      {entry.body.trim().length > 0 && (
+                        <Markdown
+                          content={entry.body}
+                          size="compact"
+                          projectSlug={projectSlug}
+                          issues={issues}
+                          onOpenIssueNumber={(num) => onSelectIssueNumber(num)}
                         />
                       )}
-                      {activeActions?.target === cm.id && (
+                      {selectedIssue.status === "open" &&
+                        entry.proposedDocEdit && (
+                          <ProposedDocDiff
+                            latestDoc={latestDoc}
+                            versions={versions}
+                            proposedAt={entry.createdAt}
+                            proposedDocEdit={entry.proposedDocEdit}
+                            docExcerpt={selectedIssue.docExcerpt}
+                            isLatestActive={isLatestProposal}
+                          />
+                        )}
+                      {isActiveActionsTarget && activeActions && (
                         <QuickActionButtons
                           actions={activeActions.actions}
                           busy={busy}
@@ -1082,7 +1043,7 @@ export const IssuesTab = ({
                 );
               };
 
-              const items: ReactNode[] = head.map(renderComment);
+              const items: ReactNode[] = head.map(renderEntry);
               if (hidden.length > 0) {
                 items.push(
                   <div
@@ -1111,16 +1072,33 @@ export const IssuesTab = ({
                   </div>,
                 );
               }
-              for (const cm of tail) {
-                items.push(renderComment(cm));
+              for (const entry of tail) {
+                items.push(renderEntry(entry));
               }
 
               return (
-                <div className="space-y-3 pt-2 border-t border-neutral-100 dark:border-neutral-800/80">
+                <div className="space-y-3 pt-4 border-t border-neutral-100 dark:border-neutral-800/80">
                   {items}
                 </div>
               );
             })()}
+
+            {selectedIssue.kind === "kill_proposal" &&
+              selectedIssue.status === "open" &&
+              onTriggerKill && (
+                <div className="p-4 rounded-2xl border border-red-200 dark:border-red-900/60 flex items-center justify-between gap-3">
+                  <span className="text-sm text-red-700 dark:text-red-400">
+                    Your agent recommends shutting down this project.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onTriggerKill}
+                    className="px-4 py-1.5 text-xs font-medium rounded-full bg-red-600 text-white hover:bg-red-700 cursor-pointer shrink-0"
+                  >
+                    Delete project
+                  </button>
+                </div>
+              )}
 
             {selectedIssue.status === "open" && (
               <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">

@@ -1,4 +1,54 @@
+import type { Issue, IssueAction } from "../types";
 import { isAgentAuthor } from "./format";
+
+export interface IssueThreadEntry {
+  id: string;
+  isOpening: boolean;
+  author: string;
+  body: string;
+  proposedDocEdit: string | null;
+  actions?: IssueAction[] | null;
+  createdAt: number;
+}
+
+export const buildIssueThreadEntries = (
+  issue: Pick<
+    Issue,
+    "id" | "body" | "proposedDocEdit" | "actions" | "createdAt" | "comments"
+  >,
+): IssueThreadEntry[] => {
+  const entries: IssueThreadEntry[] = [];
+  const hasOpeningContent =
+    issue.body.trim().length > 0 ||
+    Boolean(issue.proposedDocEdit?.trim()) ||
+    Boolean(issue.actions && issue.actions.length > 0);
+
+  if (hasOpeningContent) {
+    entries.push({
+      id: issue.id,
+      isOpening: true,
+      author: "claire",
+      body: issue.body,
+      proposedDocEdit: issue.proposedDocEdit,
+      actions: issue.actions ?? null,
+      createdAt: issue.createdAt,
+    });
+  }
+
+  for (const cm of issue.comments ?? []) {
+    entries.push({
+      id: cm.id,
+      isOpening: false,
+      author: cm.author,
+      body: cm.body,
+      proposedDocEdit: cm.proposedDocEdit,
+      actions: cm.actions ?? null,
+      createdAt: cm.createdAt,
+    });
+  }
+
+  return entries;
+};
 
 export interface CommentPartition<T extends { id: string; author?: string }> {
   head: T[];

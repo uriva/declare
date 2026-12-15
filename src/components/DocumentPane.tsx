@@ -482,8 +482,8 @@ export const DocumentPane = ({
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto">
-          <div data-tour="doc-canvas" className="max-w-3xl mx-auto px-6 py-6">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden">
+          <div data-tour="doc-canvas" className="max-w-3xl mx-auto px-6 py-6 min-w-0">
             {projectStatus === "active" && !isClaireActive && (
               <div className="sm:hidden mb-4 -ml-2">
                 <NextWakeupBadge
@@ -558,7 +558,7 @@ export const DocumentPane = ({
                 </div>
               </section>
             )}
-            <div className="space-y-10">
+            <div className="space-y-10 min-w-0">
               {searchQuery.trim() && visiblePages.length === 0 ? (
                 <div className="py-10 text-center text-sm text-neutral-400 dark:text-neutral-500">
                   No matches for &ldquo;{searchQuery.trim()}&rdquo;.
@@ -568,7 +568,7 @@ export const DocumentPane = ({
                   <article
                     key={page.id}
                     id={`doc-section-${page.id}`}
-                    className={`scroll-mt-8 space-y-4 ${
+                    className={`min-w-0 scroll-mt-8 space-y-4 ${
                       idx > 0
                         ? "pt-8 border-t border-neutral-100 dark:border-neutral-800/80"
                         : ""

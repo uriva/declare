@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildIssueThreadEntries,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
   matchesScrollToBottomTarget,
@@ -20,6 +21,100 @@ const makeComments = (count: number, lastAuthor = "claire") =>
     author: idx === count - 1 ? lastAuthor : "claire",
     proposedDocEdit: null as string | null,
   }));
+
+describe("buildIssueThreadEntries", () => {
+  const makeComment = (id: string, author: string, createdAt: number) => ({
+    id,
+    issueId: "iss_1",
+    projectId: "prj_1",
+    author,
+    body: `Comment ${id}`,
+    receipt: null,
+    proposedDocEdit: null,
+    actions: null,
+    createdAt,
+  });
+
+  it("places the opening issue body as the first comment entry in a unified thread", () => {
+    const entries = buildIssueThreadEntries({
+      id: "iss_1",
+      body: "Opening summary",
+      proposedDocEdit: "# Proposed",
+      actions: [{ label: "Approve", reply: "Approve", style: "primary" }],
+      createdAt: 1000,
+      comments: [
+        makeComment("cmt_1", "owner@example.com", 2000),
+        makeComment("cmt_2", "claire", 3000),
+      ],
+    });
+
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toEqual({
+      id: "iss_1",
+      isOpening: true,
+      author: "claire",
+      body: "Opening summary",
+      proposedDocEdit: "# Proposed",
+      actions: [{ label: "Approve", reply: "Approve", style: "primary" }],
+      createdAt: 1000,
+    });
+    expect(entries[1]).toMatchObject({
+      id: "cmt_1",
+      isOpening: false,
+      author: "owner@example.com",
+    });
+    expect(entries[2]).toMatchObject({
+      id: "cmt_2",
+      isOpening: false,
+      author: "claire",
+    });
+  });
+
+  it("omits the opening entry only when body, proposedDocEdit, and actions are all empty", () => {
+    const entries = buildIssueThreadEntries({
+      id: "iss_empty",
+      body: "   ",
+      proposedDocEdit: null,
+      actions: null,
+      createdAt: 1000,
+      comments: [makeComment("cmt_1", "claire", 2000)],
+    });
+    expect(entries.map((e) => e.id)).toEqual(["cmt_1"]);
+  });
+
+  it("collapses the opening post along with earlier comments on 4+ entry threads and auto-expands when deep-linked", () => {
+    const entries = buildIssueThreadEntries({
+      id: "iss_1",
+      body: "Opening summary",
+      proposedDocEdit: null,
+      actions: null,
+      createdAt: 1000,
+      comments: [
+        makeComment("cmt_1", "owner@example.com", 2000),
+        makeComment("cmt_2", "claire", 3000),
+        makeComment("cmt_3", "claire", 4000),
+      ],
+    });
+
+    const collapsed = partitionComments(entries);
+    expect(collapsed.head).toEqual([]);
+    expect(collapsed.hidden.map((e) => e.id)).toEqual([
+      "iss_1",
+      "cmt_1",
+      "cmt_2",
+    ]);
+    expect(collapsed.tail.map((e) => e.id)).toEqual(["cmt_3"]);
+
+    const deepLinked = partitionComments(entries, { highlightedId: "iss_1" });
+    expect(deepLinked.hidden).toEqual([]);
+    expect(deepLinked.head.map((e) => e.id)).toEqual([
+      "iss_1",
+      "cmt_1",
+      "cmt_2",
+      "cmt_3",
+    ]);
+  });
+});
 
 describe("partitionComments", () => {
   it("keeps short threads uncollapsed (up to 3 comments)", () => {

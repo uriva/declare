@@ -1,4 +1,4 @@
-import { isValidElement, useMemo, useRef } from "react";
+import { isValidElement, useMemo, useRef, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Issue } from "../types";
@@ -197,7 +197,7 @@ export const Markdown = ({
             href={href}
             target="_blank"
             rel="noreferrer"
-            className="underline underline-offset-2 text-neutral-950 dark:text-white hover:opacity-75"
+            className="underline underline-offset-2 text-neutral-950 dark:text-white hover:opacity-75 [overflow-wrap:anywhere]"
           >
             {children}
           </a>
@@ -215,11 +215,11 @@ export const Markdown = ({
       code: ({ className, children }) => {
         const isBlock = Boolean(className);
         return isBlock ? (
-          <code className="block p-3 rounded-xl bg-neutral-100 dark:bg-[#181818] font-mono text-xs leading-6 overflow-x-auto text-neutral-800 dark:text-neutral-200">
+          <code className="block font-mono text-xs leading-6 text-neutral-800 dark:text-neutral-200">
             {children}
           </code>
         ) : (
-          <code className="px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-[#1c1c1c] font-mono text-[0.88em] text-neutral-900 dark:text-neutral-100">
+          <code className="px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-[#1c1c1c] font-mono text-[0.88em] text-neutral-900 dark:text-neutral-100 [overflow-wrap:anywhere]">
             {children}
           </code>
         );
@@ -228,7 +228,7 @@ export const Markdown = ({
         if (isValidElement(children)) {
           const props = children.props as {
             className?: string;
-            children?: unknown;
+            children?: ReactNode;
           };
           if (typeof props.className === "string") {
             const lang = props.className.trim();
@@ -250,8 +250,19 @@ export const Markdown = ({
               return <DiagramBlock rawCode={rawCode} />;
             }
           }
+          return (
+            <pre className="p-3 rounded-xl bg-neutral-100 dark:bg-[#181818] font-mono text-xs leading-6 overflow-x-auto max-w-full text-neutral-800 dark:text-neutral-200">
+              <code className="block font-mono text-xs leading-6 text-inherit">
+                {props.children}
+              </code>
+            </pre>
+          );
         }
-        return <pre>{children}</pre>;
+        return (
+          <pre className="p-3 rounded-xl bg-neutral-100 dark:bg-[#181818] font-mono text-xs leading-6 overflow-x-auto max-w-full text-neutral-800 dark:text-neutral-200">
+            {children}
+          </pre>
+        );
       },
       hr: () => (
         <hr
@@ -261,7 +272,7 @@ export const Markdown = ({
         />
       ),
       table: ({ children }) => (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-w-full">
           <table className="w-full text-left border-collapse text-sm">
             {children}
           </table>
@@ -285,8 +296,8 @@ export const Markdown = ({
     <div
       className={
         isDoc
-          ? "text-base leading-7 text-neutral-800 dark:text-neutral-200 space-y-5"
-          : "text-sm leading-relaxed text-neutral-700 dark:text-neutral-300 space-y-3.5"
+          ? "min-w-0 max-w-full [overflow-wrap:break-word] text-base leading-7 text-neutral-800 dark:text-neutral-200 space-y-5"
+          : "min-w-0 max-w-full [overflow-wrap:break-word] text-sm leading-relaxed text-neutral-700 dark:text-neutral-300 space-y-3.5"
       }
     >
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
