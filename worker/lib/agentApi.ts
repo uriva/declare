@@ -69,6 +69,10 @@ import {
   touchIssueWorkerRun,
   updateClaireRunStep,
 } from "./store";
+import {
+  executeVaultProxyRequest,
+  type VaultProxyRequestInput,
+} from "./vaultProxy";
 import { notifyUserAssignedPush } from "./webPush";
 
 export type WorkerVariables = {
@@ -1455,5 +1459,185 @@ export const registerControlPlaneRoutes = (
     );
     if (!deleted) return c.json({ error: "Schedule not found" }, 404);
     return c.json({ ok: true });
+  });
+
+  // --- Host-Scoped Vault Secret Listing & Server-Side HTTP Proxy ---
+  app.get("/api/projects/:id/vault", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const secrets = await listVaultSecrets(c.env.DB, access.project.id);
+    return c.json({
+      secrets: secrets.map((s) => ({
+        id: s.id,
+        name: s.name,
+        hosts: s.hosts,
+        hint: s.hint,
+        updatedAt: s.updatedAt,
+      })),
+    });
+  });
+
+  app.post("/api/projects/:id/vault/proxy", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    if (access.project.status === "killed") {
+      return c.json(
+        { error: "Cannot proxy Vault requests on a killed project" },
+        400,
+      );
+    }
+
+    const actor = c.req.header("x-declare-agent")
+      ? sanitizeAgentName(c.req.header("x-declare-agent"))
+      : resolveAgentIdentity(c);
+
+    const headerUrl = c.req.header("x-declare-proxy-url");
+    const isRawMode = Boolean(headerUrl);
+
+    let proxyReq: VaultProxyRequestInput;
+    if (isRawMode) {
+      const methodHeader = c.req.header("x-declare-proxy-method") ?? undefined;
+      const rawHeadersHeader = c.req.header("x-declare-proxy-headers");
+      let parsedHeaders:
+        | Array<[string, string]>
+        | Record<string, string>
+        | undefined;
+      if (rawHeadersHeader) {
+        try {
+          parsedHeaders = JSON.parse(rawHeadersHeader) as
+            | Array<[string, string]>
+            | Record<string, string>;
+        } catch {
+          return c.json(
+            { error: "Invalid JSON in X-Declare-Proxy-Headers" },
+            400,
+          );
+        }
+      }
+      const rawBodyBuf = await c.req.arrayBuffer();
+      const bodyBytes =
+        rawBodyBuf.byteLength > 0 ? new Uint8Array(rawBodyBuf) : null;
+      proxyReq = {
+        url: headerUrl!,
+        method: methodHeader,
+        headers: parsedHeaders,
+        body: bodyBytes,
+        contentType: c.req.header("content-type") ?? null,
+      };
+    } else {
+      const payload = (await c.req.json().catch(() => null)) as {
+        url?: string;
+        method?: string;
+        headers?: Array<[string, string]> | Record<string, string>;
+        body?: string | null;
+      } | null;
+      if (!payload || typeof payload !== "object") {
+        return c.json(
+          {
+            error:
+              "Expected JSON body { url, method?, headers?, body? } or X-Declare-Proxy-Url header.",
+          },
+          400,
+        );
+      }
+      proxyReq = {
+        url: String(payload.url ?? ""),
+        method: payload.method,
+        headers: payload.headers,
+        body: payload.body ?? null,
+      };
+    }
+
+    const vaultSecrets = await listDecryptedVaultSecrets(
+      c.env.DB,
+      getVaultKey(c.env),
+      access.project.id,
+    );
+
+    const result = await executeVaultProxyRequest({
+      request: proxyReq,
+      vaultSecrets,
+    });
+
+    if (!result.ok) {
+      if (
+        result.code === "blocked_host" ||
+        result.code === "host_not_allowed"
+      ) {
+        await appendEvent(c.env.DB, {
+          projectId: access.project.id,
+          actor,
+          action: "vault.proxy_blocked",
+          summary: `Blocked vault proxy ${result.method ?? "REQUEST"} ${result.host ?? ""}${result.path ?? ""}${result.secretName ? ` for ${result.secretName}` : ""}`,
+          targetType: "vault",
+          metadata: {
+            method: result.method ?? null,
+            host: result.host ?? null,
+            path: result.path ?? null,
+            secretName: result.secretName ?? null,
+            allowedHosts: result.allowedHosts ?? null,
+            code: result.code,
+          },
+        });
+      }
+      return c.json(
+        { error: result.error, code: result.code },
+        result.status as 400 | 403 | 502,
+      );
+    }
+
+    await appendEvent(c.env.DB, {
+      projectId: access.project.id,
+      actor,
+      action: "vault.proxy",
+      summary: `Proxied ${result.method} ${result.host}${result.path} (${result.status}) using ${result.secretsUsed.join(", ")}`,
+      targetType: "vault",
+      metadata: {
+        method: result.method,
+        host: result.host,
+        path: result.path,
+        status: result.status,
+        secretsUsed: result.secretsUsed,
+      },
+    });
+
+    if (isRawMode) {
+      const resHeaders = new Headers();
+      for (const [k, v] of result.headers) {
+        resHeaders.append(k, v);
+      }
+      resHeaders.set("x-declare-proxy-upstream-status", String(result.status));
+      resHeaders.set(
+        "x-declare-proxy-secrets-used",
+        result.secretsUsed.join(", "),
+      );
+      const emptyBodyStatus =
+        result.status === 204 ||
+        result.status === 205 ||
+        result.status === 304 ||
+        result.method === "HEAD";
+      return new Response(
+        emptyBodyStatus ? null : new Uint8Array(result.body),
+        {
+          status: result.status,
+          statusText: result.statusText,
+          headers: resHeaders,
+        },
+      );
+    }
+
+    const headerObj: Record<string, string> = {};
+    for (const [k, v] of result.headers) {
+      const lower = k.toLowerCase();
+      headerObj[lower] = headerObj[lower] ? `${headerObj[lower]}, ${v}` : v;
+    }
+    return c.json({
+      status: result.status,
+      statusText: result.statusText,
+      ok: result.status >= 200 && result.status < 300,
+      headers: headerObj,
+      body: new TextDecoder("utf-8", { fatal: false }).decode(result.body),
+      secretsUsed: result.secretsUsed,
+    });
   });
 };

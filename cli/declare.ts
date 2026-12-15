@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 interface CliConfig {
@@ -1083,6 +1083,8 @@ Usage:
   dcl issue open --title "..." (--body "..." | --body-file <md>) [--assignee bot|human] [--assignee-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
   dcl issue comment <number-or-id> (--body "..." | --body-file <md>) [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
   dcl issue close <number-or-id> --summary "..." --closure-receipt "..."
+  dcl vault list
+  dcl vault proxy <https-url> [-X METHOD] [-H "Header: {{SECRET}}"] [-d '<body|json>' | --data-file <path> | -F key=val | -F file=@path] [-i] [-f] [-o <path>] [--json]
   dcl lock list
   dcl lock acquire <scope> [--note "..."] [--ttl <sec>] [--force]
   dcl lock renew <scope> [--note "..."] [--ttl <sec>]
@@ -1100,7 +1102,332 @@ Usage:
   dcl skill install [--dir <path>]
 `;
 
+export interface ParsedVaultProxyArgs {
+  url: string;
+  method?: string;
+  headers: Array<[string, string]>;
+  data?: string;
+  dataFile?: string;
+  forms: string[];
+  include: boolean;
+  fail: boolean;
+  output?: string;
+  json: boolean;
+  connFlags: Record<string, string | boolean>;
+}
+
+export const parseVaultProxyArgs = (argv: string[]): ParsedVaultProxyArgs => {
+  let url = "";
+  let method: string | undefined;
+  const headers: Array<[string, string]> = [];
+  let data: string | undefined;
+  let dataFile: string | undefined;
+  const forms: string[] = [];
+  let include = false;
+  let fail = false;
+  let output: string | undefined;
+  let json = false;
+  const connFlags: Record<string, string | boolean> = {};
+
+  const pushHeader = (raw: string) => {
+    const idx = raw.indexOf(":");
+    if (idx <= 0) {
+      throw new Error(`Invalid header "${raw}". Expected "Name: Value".`);
+    }
+    const name = raw.slice(0, idx).trim();
+    const val = raw.slice(idx + 1).trim();
+    if (!name) {
+      throw new Error(`Invalid header "${raw}". Header name cannot be empty.`);
+    }
+    headers.push([name, val]);
+  };
+
+  const nextValue = (i: number, flag: string): [string, number] => {
+    const val = argv[i + 1];
+    if (val === undefined) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return [val, i + 1];
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "-X" || arg === "--method") {
+      [method, i] = nextValue(i, arg);
+      continue;
+    }
+    if (arg.startsWith("--method=")) {
+      method = arg.slice("--method=".length);
+      continue;
+    }
+    if (arg === "-H" || arg === "--header") {
+      const [raw, nextI] = nextValue(i, arg);
+      pushHeader(raw);
+      i = nextI;
+      continue;
+    }
+    if (arg.startsWith("--header=")) {
+      pushHeader(arg.slice("--header=".length));
+      continue;
+    }
+    if (arg === "-d" || arg === "--data" || arg === "--body") {
+      [data, i] = nextValue(i, arg);
+      continue;
+    }
+    if (arg.startsWith("--data=")) {
+      data = arg.slice("--data=".length);
+      continue;
+    }
+    if (arg.startsWith("--body=")) {
+      data = arg.slice("--body=".length);
+      continue;
+    }
+    if (arg === "--data-file" || arg === "--body-file") {
+      [dataFile, i] = nextValue(i, arg);
+      continue;
+    }
+    if (arg.startsWith("--data-file=")) {
+      dataFile = arg.slice("--data-file=".length);
+      continue;
+    }
+    if (arg.startsWith("--body-file=")) {
+      dataFile = arg.slice("--body-file=".length);
+      continue;
+    }
+    if (arg === "-F" || arg === "--form") {
+      const [raw, nextI] = nextValue(i, arg);
+      forms.push(raw);
+      i = nextI;
+      continue;
+    }
+    if (arg.startsWith("--form=")) {
+      forms.push(arg.slice("--form=".length));
+      continue;
+    }
+    if (arg === "-i" || arg === "--include") {
+      include = true;
+      continue;
+    }
+    if (arg === "-f" || arg === "--fail") {
+      fail = true;
+      continue;
+    }
+    if (arg === "-o" || arg === "--output") {
+      [output, i] = nextValue(i, arg);
+      continue;
+    }
+    if (arg.startsWith("--output=")) {
+      output = arg.slice("--output=".length);
+      continue;
+    }
+    if (arg === "--json") {
+      json = true;
+      continue;
+    }
+    if (
+      arg === "--project" ||
+      arg === "--project-id" ||
+      arg === "--url" ||
+      arg === "--token" ||
+      arg === "--as" ||
+      arg === "--agent" ||
+      arg === "--agent-name"
+    ) {
+      const [val, nextI] = nextValue(i, arg);
+      connFlags[arg.slice(2)] = val;
+      i = nextI;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      if (eq > 2) {
+        connFlags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        continue;
+      }
+      throw new Error(`Unknown flag for vault proxy: ${arg}`);
+    }
+    if (!url) {
+      url = arg;
+      continue;
+    }
+    throw new Error(`Unexpected argument for vault proxy: ${arg}`);
+  }
+
+  return {
+    url,
+    method,
+    headers,
+    data,
+    dataFile,
+    forms,
+    include,
+    fail,
+    output,
+    json,
+    connFlags,
+  };
+};
+
+const runVaultProxy = async (
+  argvRest: string[],
+): Promise<void> => {
+  const parsed = parseVaultProxyArgs(argvRest);
+  if (!parsed.url) {
+    throw new Error(
+      'Usage: dcl vault proxy <https-url> [-X METHOD] [-H "Authorization: Bearer {{SECRET}}"] [-d \'...\'] [-F key=@file]',
+    );
+  }
+  const conn = resolveConnection(parsed.connFlags);
+  const projectId = requireProjectId(conn.projectId);
+  const p = encodeURIComponent(projectId);
+
+  if (
+    [parsed.data !== undefined, parsed.dataFile !== undefined, parsed.forms.length > 0]
+      .filter(Boolean).length > 1
+  ) {
+    throw new Error("Specify only one of --data, --data-file, or --form.");
+  }
+
+  let body: BodyInit | undefined;
+  let inferredMethod = parsed.method?.toUpperCase();
+
+  if (parsed.forms.length > 0) {
+    const form = new FormData();
+    for (const entry of parsed.forms) {
+      const eqIdx = entry.indexOf("=");
+      if (eqIdx <= 0) {
+        throw new Error(`Invalid --form field "${entry}". Expected key=value or key=@path.`);
+      }
+      const key = entry.slice(0, eqIdx);
+      const rawVal = entry.slice(eqIdx + 1);
+      if (rawVal.startsWith("@")) {
+        const specParts = rawVal.slice(1).split(";");
+        const filePath = resolve(specParts[0]);
+        let mimeType = "application/octet-stream";
+        let fileName = basename(filePath);
+        for (const extra of specParts.slice(1)) {
+          if (extra.startsWith("type=")) mimeType = extra.slice(5);
+          else if (extra.startsWith("filename=")) fileName = extra.slice(9);
+        }
+        const fileBytes = readFileSync(filePath);
+        form.append(key, new Blob([fileBytes], { type: mimeType }), fileName);
+      } else {
+        form.append(key, rawVal);
+      }
+    }
+    body = form;
+    if (!inferredMethod) inferredMethod = "POST";
+  } else if (parsed.dataFile !== undefined) {
+    body = readFileSync(resolve(parsed.dataFile));
+    if (!inferredMethod) inferredMethod = "POST";
+  } else if (parsed.data !== undefined) {
+    body = parsed.data;
+    if (!inferredMethod) inferredMethod = "POST";
+  } else if (!inferredMethod) {
+    inferredMethod = "GET";
+  }
+
+  const reqHeaders = new Headers();
+  reqHeaders.set("Authorization", `Bearer ${conn.token}`);
+  if (conn.agentName) {
+    reqHeaders.set("X-Declare-Agent", conn.agentName);
+  }
+  reqHeaders.set("X-Declare-Proxy-Url", parsed.url);
+  reqHeaders.set("X-Declare-Proxy-Method", inferredMethod);
+  if (parsed.headers.length > 0) {
+    reqHeaders.set("X-Declare-Proxy-Headers", JSON.stringify(parsed.headers));
+  }
+
+  const res = await fetch(`${conn.url}/api/projects/${p}/vault/proxy`, {
+    method: "POST",
+    headers: reqHeaders,
+    ...(body !== undefined ? { body } : {}),
+  });
+
+  const upstreamStatusHeader = res.headers.get("x-declare-proxy-upstream-status");
+  if (!upstreamStatusHeader) {
+    const text = await res.text();
+    let errMsg = `HTTP ${res.status}: ${text.slice(0, 300)}`;
+    try {
+      const parsedErr = JSON.parse(text) as { error?: unknown };
+      if (parsedErr.error) errMsg = String(parsedErr.error);
+    } catch {
+      // keep raw text
+    }
+    throw new Error(errMsg);
+  }
+
+  const upstreamStatus = Number(upstreamStatusHeader);
+  const secretsUsedRaw = res.headers.get("x-declare-proxy-secrets-used") ?? "";
+  const secretsUsed = secretsUsedRaw
+    ? secretsUsedRaw.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+  const rawBytes = new Uint8Array(await res.arrayBuffer());
+
+  if (parsed.output) {
+    writeFileSync(resolve(parsed.output), rawBytes);
+    if (parsed.json) {
+      printJson({
+        status: upstreamStatus,
+        ok: upstreamStatus >= 200 && upstreamStatus < 300,
+        output: resolve(parsed.output),
+        bytes: rawBytes.byteLength,
+        secretsUsed,
+      });
+    }
+    if (parsed.fail && upstreamStatus >= 400) {
+      throw new Error(`Upstream returned HTTP ${upstreamStatus}`);
+    }
+    return;
+  }
+
+  const responseHeaders: Record<string, string> = {};
+  res.headers.forEach((v, k) => {
+    if (k.toLowerCase().startsWith("x-declare-proxy-")) return;
+    responseHeaders[k] = v;
+  });
+
+  if (parsed.json) {
+    printJson({
+      status: upstreamStatus,
+      statusText: res.statusText,
+      ok: upstreamStatus >= 200 && upstreamStatus < 300,
+      headers: responseHeaders,
+      body: new TextDecoder("utf-8", { fatal: false }).decode(rawBytes),
+      secretsUsed,
+    });
+    if (parsed.fail && upstreamStatus >= 400) {
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (parsed.include) {
+    process.stdout.write(`HTTP ${upstreamStatus}${res.statusText ? ` ${res.statusText}` : ""}\n`);
+    for (const [k, v] of Object.entries(responseHeaders)) {
+      process.stdout.write(`${k}: ${v}\n`);
+    }
+    process.stdout.write("\n");
+  }
+
+  if (rawBytes.byteLength > 0) {
+    process.stdout.write(rawBytes);
+    if (rawBytes[rawBytes.byteLength - 1] !== 0x0a && process.stdout.isTTY) {
+      process.stdout.write("\n");
+    }
+  }
+
+  if (parsed.fail && upstreamStatus >= 400) {
+    throw new Error(`Upstream returned HTTP ${upstreamStatus}`);
+  }
+};
+
 export const main = async (argv = process.argv.slice(2)): Promise<void> => {
+  if (argv[0] === "vault" && argv[1] === "proxy") {
+    await runVaultProxy(argv.slice(2));
+    return;
+  }
+
   const { positional, flags } = parseArgs(argv);
   const cmd = positional[0];
   const sub = positional[1];
@@ -1146,6 +1473,14 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
 
   const projectId = requireProjectId(conn.projectId);
   const p = encodeURIComponent(projectId);
+
+  if (cmd === "vault") {
+    if (sub === "list") {
+      printJson(await apiCall(conn, `/api/projects/${p}/vault`));
+      return;
+    }
+    throw new Error("Usage: dcl vault list | dcl vault proxy <https-url> ...");
+  }
 
   if (cmd === "state") {
     const qs = new URLSearchParams();

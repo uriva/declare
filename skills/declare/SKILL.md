@@ -109,8 +109,12 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Push back on goals that stack too many unverified leaps** by proposing concrete nearer declarative sub-goals.
 - **Kill is a fair outcome:** Proving a premise is unviable fast and cheap is valuable — use `propose_kill_project` (via `POST /api/projects/:id/agent/propose_kill_project`) with concrete receipts if evidence shows the project should stop.
 
-### 8. Vault Secrets, Hosted Webhooks, Schedules & Attribution
-- **Specify exact permissions/scopes and allowed hosts whenever asking for a Vault secret** (for live Safescript widgets or hosted webhook verification):
+### 8. Vault Secrets, Vault Proxy, Hosted Webhooks, Schedules & Attribution
+- **Use `dcl vault proxy` instead of asking humans to export Vault secrets locally:**
+  - Vault secrets stay encrypted on `declare` and are never exposed to the local machine. Call `dcl vault list` to see available secret names and allowed hosts, then call `dcl vault proxy <https-url>` with `{{SECRET_NAME}}` (or `{{base64:SECRET_NAME:}}` / `{{base64:user:SECRET_NAME}}` for Basic Auth) in request headers or auth query parameters (`key`, `api_key`, `token`, `access_token`, etc.).
+  - Supports JSON (`-d`), raw files (`--data-file`), and multipart file uploads (`-F key=val -F file=@path`). The server enforces each secret's allowed `hosts`, scrubs secret values from responses/errors, and logs every call in the project's event log for compliance.
+  - Only ask a human to update a secret's allowed hosts in the Vault tab if a needed host is missing (never ask them to copy Vault tokens into local shell env vars).
+- **Specify exact permissions/scopes and allowed hosts whenever asking for a Vault secret** (for Vault proxy, live Safescript widgets, or hosted webhook verification):
   - **GitHub (fine-grained PAT):** target repo(s), hosts `api.github.com` and `github.com`, and exact permissions (Contents, Pull requests, Issues, Actions, Checks, Commit statuses, Workflows, Webhooks, Metadata — Read vs Read & Write).
   - **GitLab:** project/group, host, and exact scopes (`api`, `read_repository`, `write_repository`, `read_api`).
   - **Stripe:** restricted key (`rk_live_...`), host `api.stripe.com`, exact resource permissions.
@@ -152,6 +156,12 @@ All commands accept `--project <id>` (or `DECLARE_PROJECT`).
 dcl state [--full]
 dcl doc read [--page "Strategy"] [--version N]
 dcl issue read <number-or-id> [--include-proposed]
+
+# Host-scoped Vault proxy (secrets stay on declare; never exposed locally)
+dcl vault list
+dcl vault proxy https://api.example.com/v1/items -H "Authorization: Bearer {{MY_API_KEY}}"
+dcl vault proxy https://api.example.com/v1/upload -X POST -H "Authorization: Bearer {{MY_API_KEY}}" -F "file=@demo.mp4"
+dcl vault proxy https://api.stripe.com/v1/charges -H "Authorization: Basic {{base64:STRIPE_API_KEY:}}"
 
 # Cooperative TTL locks
 dcl lock list
