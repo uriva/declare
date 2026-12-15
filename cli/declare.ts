@@ -287,10 +287,17 @@ export const buildWakePrompt = (
   const lines = events.map(
     (e) => `- [#${e.id} ${e.kind}] (${e.actor}) ${e.summary}`,
   );
+  const hasStorm = events.some((e) => e.kind === "wake.storm_detected");
   const base = [
     `New activity in declare (project ${projectId}):`,
     ...lines,
     "",
+    ...(hasStorm
+      ? [
+          `PRIORITY (token efficiency): A noisy webhook or external event source was auto-throttled for waking too frequently. Immediately tighten its filter (\`dcl webhook update <id> --filter-file ...\`), switch informational events to \`{ log: true, notify: false }\`, or delete/block the noisy source (\`dcl webhook delete <id>\`) before doing other work.`,
+          "",
+        ]
+      : []),
     `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, and schedules, and handle these updates following the \`declare\` skill.`,
   ];
 
@@ -1795,6 +1802,7 @@ Usage:
   dcl lock release <scope> [--force]
   dcl webhook list
   dcl webhook create --name <name> [--secret <VAULT_NAME> --sig-header <header>] [--filter-file <file.ss>]
+  dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter "..." | --filter-file <file.ss> | --clear-filter]
   dcl webhook delete <webhookId>
   dcl schedule list
   dcl schedule create --name "..." --every <minutes> --prompt "..."
@@ -2518,6 +2526,36 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
               : {}),
           },
         }),
+      );
+      return;
+    }
+    if (sub === "update") {
+      const webhookId = positional[2];
+      if (!webhookId) {
+        throw new Error(
+          "Usage: declare webhook update <webhookId> [--name <name>] [--filter-file <file.ss> | --clear-filter]",
+        );
+      }
+      const filterCode = boolFlag(flags, "clear-filter")
+        ? null
+        : readTextOption(flags, "filter", "filter-file");
+      const name = strFlag(flags, "name");
+      const secretName = strFlag(flags, "secret");
+      const signatureHeader = strFlag(flags, "sig-header");
+      printJson(
+        await apiCall(
+          conn,
+          `/api/projects/${p}/webhooks/${encodeURIComponent(webhookId)}`,
+          {
+            method: "PATCH",
+            body: {
+              ...(name !== undefined ? { name } : {}),
+              ...(filterCode !== undefined ? { filterCode } : {}),
+              ...(secretName !== undefined ? { secretName } : {}),
+              ...(signatureHeader !== undefined ? { signatureHeader } : {}),
+            },
+          },
+        ),
       );
       return;
     }

@@ -274,6 +274,60 @@ export const listRecentWakeEvents = async (
   return (results as Row[]).map(mapWakeEvent).reverse();
 };
 
+export const WAKE_STORM_WINDOW_MS = 10 * 60_000;
+export const WAKE_STORM_THRESHOLD = 6;
+export const WAKE_STORM_ALERT_COOLDOWN_MS = 30 * 60_000;
+
+export const checkExternalWakeStorm = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    actor: string;
+    now?: number;
+    windowMs?: number;
+    threshold?: number;
+    alertCooldownMs?: number;
+  },
+): Promise<{
+  throttled: boolean;
+  recentCount: number;
+  shouldAlert: boolean;
+}> => {
+  const now = input.now ?? Date.now();
+  const windowMs = input.windowMs ?? WAKE_STORM_WINDOW_MS;
+  const threshold = input.threshold ?? WAKE_STORM_THRESHOLD;
+  const alertCooldownMs = input.alertCooldownMs ?? WAKE_STORM_ALERT_COOLDOWN_MS;
+
+  const countRow = (await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM wake_events
+       WHERE project_id = ? AND actor = ? AND kind != 'wake.storm_detected' AND created_at >= ?`,
+    )
+    .bind(input.projectId, input.actor, now - windowMs)
+    .first()) as { cnt?: number } | null;
+  const recentCount = Number(countRow?.cnt ?? 0);
+  if (recentCount < threshold) {
+    return { throttled: false, recentCount, shouldAlert: false };
+  }
+
+  const alertRow = (await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM wake_events
+       WHERE project_id = ? AND actor = ? AND kind = 'wake.storm_detected' AND created_at >= ?`,
+    )
+    .bind(input.projectId, input.actor, now - alertCooldownMs)
+    .first()) as { cnt?: number } | null;
+  const alreadyAlerted = Number(alertRow?.cnt ?? 0) > 0;
+
+  return {
+    throttled: true,
+    recentCount,
+    shouldAlert: !alreadyAlerted,
+  };
+};
+
 export const getLatestWakeEventId = async (
   db: D1Database,
   projectId: string,
@@ -517,6 +571,17 @@ const mapWebhook = (r: Row): ProjectWebhook => ({
   updatedAt: Number(r.updated_at),
 });
 
+const validateWebhookFilterCode = (filterCode: string): void => {
+  const tokens = tokenize(filterCode);
+  if (tokens.some((t) => t.kind === "import")) {
+    throw new Error("Webhook filter scripts cannot use import statements.");
+  }
+  const program = parse(tokens, builtinUnaryFields);
+  if (!program.functions.some((f) => f.name === "main")) {
+    throw new Error('Webhook filter script must define a "main" function.');
+  }
+};
+
 export const createProjectWebhook = async (
   db: D1Database,
   input: {
@@ -533,15 +598,7 @@ export const createProjectWebhook = async (
 
   const filterCode = input.filterCode?.trim() || null;
   if (filterCode) {
-    // Validate Safescript syntax upfront so broken scripts fail on creation
-    const tokens = tokenize(filterCode);
-    if (tokens.some((t) => t.kind === "import")) {
-      throw new Error("Webhook filter scripts cannot use import statements.");
-    }
-    const program = parse(tokens, builtinUnaryFields);
-    if (!program.functions.some((f) => f.name === "main")) {
-      throw new Error('Webhook filter script must define a "main" function.');
-    }
+    validateWebhookFilterCode(filterCode);
   }
 
   const id = newId("whk");
@@ -606,6 +663,75 @@ export const listProjectWebhooks = async (
     .bind(projectId)
     .all();
   return (results as Row[]).map(mapWebhook);
+};
+
+export const updateProjectWebhook = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    webhookId: string;
+    name?: string;
+    filterCode?: string | null;
+    secretName?: string | null;
+    signatureHeader?: string | null;
+  },
+): Promise<ProjectWebhook | null> => {
+  const existingRow = (await db
+    .prepare(
+      "SELECT * FROM project_webhooks WHERE id = ? AND project_id = ? LIMIT 1",
+    )
+    .bind(input.webhookId, input.projectId)
+    .first()) as Row | null;
+  if (!existingRow) return null;
+  const existing = mapWebhook(existingRow);
+
+  const name =
+    input.name !== undefined ? input.name.trim().slice(0, 80) : existing.name;
+  if (!name) throw new Error("Webhook name is required");
+
+  const filterCode =
+    input.filterCode !== undefined
+      ? input.filterCode?.trim() || null
+      : existing.filterCode;
+  if (filterCode) {
+    validateWebhookFilterCode(filterCode);
+  }
+
+  const secretName =
+    input.secretName !== undefined
+      ? input.secretName?.trim() || null
+      : existing.secretName;
+  const signatureHeader =
+    input.signatureHeader !== undefined
+      ? input.signatureHeader?.trim().toLowerCase() || null
+      : existing.signatureHeader;
+  const now = Date.now();
+
+  await db
+    .prepare(
+      `UPDATE project_webhooks
+       SET name = ?, filter_code = ?, secret_name = ?, signature_header = ?, updated_at = ?
+       WHERE id = ? AND project_id = ?`,
+    )
+    .bind(
+      name,
+      filterCode,
+      secretName,
+      signatureHeader,
+      now,
+      input.webhookId,
+      input.projectId,
+    )
+    .run();
+
+  return {
+    ...existing,
+    name,
+    filterCode,
+    secretName,
+    signatureHeader,
+    updatedAt: now,
+  };
 };
 
 export const deleteProjectWebhook = async (

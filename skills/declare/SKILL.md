@@ -24,7 +24,9 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
      2. Read the target repository's `AGENTS.md` (or `CLAUDE.md`) before editing code or tests — **NEVER copy real customer PII** (emails, usernames, phone numbers, personal names) from bug reports or logs into code, tests, or comments; always invent synthetic fixtures.
      3. Verify cleanly before pushing (formatter, lint, typecheck, build, and tests — re-run after any rebase or sync from `main`), and keep PR titles/bodies clean plain Markdown with zero raw ANSI escape codes.
    - **Coordinator owns human handoffs & `dcl finish`:** Subagents execute and return verified receipts to the coordinator — **subagents must NEVER call `dcl finish`** (only the main project coordinator calls `dcl finish --summary "..." [--active-issues ...]`). Whenever follow-up work changes reality on an open issue (especially one assigned to a human), immediately update or close that issue so humans never see stale blockers.
-   - **Keep coordinator context slim:** Do not read large source files, multi-hundred-line git diffs, or bulky logs directly in the coordinator thread — delegate code inspection, diff review, and research to focused subagents (using a lighter model when the task is simple checks or research) so the coordinator stays fast and lean across wakes.
+   - **Keep coordinator context slim & protect token efficiency (HARD PRIORITY):** Every wake and token comes out of the owner's real quota/budget. Treat token efficiency as a first-class invariant:
+     - Do not read large source files, multi-hundred-line git diffs, or bulky logs directly in the coordinator thread — delegate code inspection, diff review, and research to focused subagents (using a lighter model when the task is simple checks or research).
+     - Never let a spammy webhook, recurring schedule, or external trigger wake you repeatedly on noise. If you receive a `wake.storm_detected` alert (or notice frequent low-value wakes), **immediately** tighten the webhook filter with `dcl webhook update <id> --filter-file ...`, downgrade informational events to `{ log: true, notify: false }`, or delete/disable the noisy webhook (`dcl webhook delete <id>`) or schedule.
 
 ---
 
@@ -125,6 +127,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
   - `declare` hosts per-project `/hooks/:token` endpoints with optional Vault HMAC-SHA256 signature verification and `@uri/safescript` filtering. All subscriptions live in `declare` itself.
   - **Audit & migrate legacy webhooks on existing projects:** When woken on an existing project, inspect `webhooks` and `schedules` in `dcl state`. If the project's Constraints or Goals rely on external events (GitHub, Stripe, PostHog, etc.) whose webhooks were previously registered on an external relay or are missing from `declare`, create hosted `declare` webhooks (`dcl webhook create`) and repoint the external provider's webhook endpoints to `declare` (or open a human-assigned issue with the exact webhook URL and permissions if you lack write access).
   - When filtering shared external accounts (like a Stripe account covering multiple products), filter strictly to THIS project so sibling products never pollute alerts.
+  - **Always attach a Safescript filter to third-party webhooks (GitHub, Stripe, etc.):** Never leave `filterCode` empty on a noisy provider webhook (raw `check_run`, `workflow_job`, `status`, `ping` hits will flood the Event Log and burn wakes). Use `dcl webhook update <webhookId> --filter-file <file.ss>` to tighten an existing webhook in-place without changing its URL.
   - For GitHub webhooks, cover key lifecycle transitions (`issues`, `issue_comment`, `pull_request` including `closed`/`merged`, `pull_request_review`, `workflow_run` failures) and filter out your own signed agent comments and self-triggered pushes/PRs so you do not waste wakes reacting to your own commits. Return `{ log: true, notify: false, summary: "..." }` when an event should be recorded in the Event Log for visibility without waking the agent (e.g. routine `push` to default branch).
 - **Smart waiting (`--wait-hours`) & recurring schedules (`dcl schedule create`):**
   - Use `--wait-hours <N>` only on a specific sub-issue genuinely waiting on an external wall-clock event (stating what you shipped and how long you're waiting). Never hibernate an entire parent Goal while other levers are unblocked.
@@ -193,6 +196,7 @@ dcl issue close <number-or-id> --summary "..." --closure-receipt "<verifiable pr
 # Hosted webhooks (Vault + Safescript) & recurring schedules
 dcl webhook list
 dcl webhook create --name "github" [--secret GITHUB_WEBHOOK_SECRET --sig-header x-hub-signature-256] [--filter-file filter.ss]
+dcl webhook update <webhookId> [--name "..."] [--filter-file filter.ss | --clear-filter]
 dcl webhook delete <webhookId>
 
 dcl schedule list
@@ -239,5 +243,5 @@ Optional header: `X-Declare-Agent: <name>`. Project `:id` accepts either the pro
 | `POST /api/projects/:id/usage` | Record turn token usage (`harness`, `model`, `inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, `costUsd?`, `durationMs?`, `subagentCount?`) |
 | `GET /api/projects/:id/locks` | List active cooperative TTL locks |
 | `POST /api/projects/:id/locks/{acquire,renew,release}` | Manage cooperative TTL locks (`{"scope":"...", "note?":"...", "ttlSeconds?":900, "force?":false}`) |
-| `GET / POST / DELETE /api/projects/:id/webhooks` | Manage hosted webhooks (`POST /hooks/:token` public receiver with optional HMAC + Safescript filter; return `{ log: true, notify: false, summary: "..." }` to log without waking) |
+| `GET / POST / PATCH / DELETE /api/projects/:id/webhooks` | Manage hosted webhooks (`PATCH .../webhooks/:webhookId` updates `filterCode`/metadata in-place without changing URL; `POST /hooks/:token` public receiver with optional HMAC + Safescript filter; return `{ log: true, notify: false, summary: "..." }` to log without waking) |
 | `GET / POST / DELETE /api/projects/:id/schedules` | Manage recurring D1 schedules (`name`, `prompt`, `intervalMinutes`) |

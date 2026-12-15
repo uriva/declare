@@ -13,6 +13,7 @@ import {
   buildCliInstallPowerShellScript,
   buildCliInstallScript,
   buildLlmsTxt,
+  checkExternalWakeStorm,
   claimProjectWatcher,
   executeWebhookSafescriptFilter,
   getProjectAgentState,
@@ -25,6 +26,7 @@ import {
   sanitizeAgentName,
   sanitizeInjectedEventInput,
   sanitizeLockScope,
+  updateProjectWebhook,
   verifyWebhookHmacSha256,
 } from "../worker/lib/controlPlane";
 import { hmacSha256Hex } from "../worker/lib/crypto";
@@ -662,5 +664,163 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     expect(rendered).toContain("https://declare.uriv.me/cli/SKILL.md");
     expect(rendered).toContain("curl -fsSL https://declare.uriv.me/install.sh | sh");
     expect(rendered).toContain("dcl login --url https://declare.uriv.me --token dcl_...");
+  });
+
+  it("updates an existing webhook filter in-place and validates Safescript syntax", async () => {
+    const row: Record<string, unknown> = {
+      id: "whk_1",
+      project_id: "prj_1",
+      name: "github",
+      token_prefix: "whk_abc12345",
+      filter_code: null,
+      secret_name: null,
+      signature_header: null,
+      created_by: "uri@example.com",
+      last_triggered_at: null,
+      trigger_count: 10,
+      created_at: 1000,
+      updated_at: 1000,
+    };
+    const db = {
+      prepare(sql: string) {
+        const exec = (args: unknown[]) => ({
+          async first() {
+            if (sql.includes("FROM project_webhooks") && args[0] === "whk_1" && args[1] === "prj_1") {
+              return { ...row };
+            }
+            return null;
+          },
+          async run() {
+            if (sql.includes("UPDATE project_webhooks")) {
+              row.name = args[0];
+              row.filter_code = args[1];
+              row.secret_name = args[2];
+              row.signature_header = args[3];
+              row.updated_at = args[4];
+            }
+            return { success: true, meta: { changes: 1 } };
+          },
+        });
+        return { bind: (...args: unknown[]) => exec(args) };
+      },
+    } as unknown as D1Database;
+
+    const updated = await updateProjectWebhook(db, {
+      projectId: "prj_1",
+      webhookId: "whk_1",
+      filterCode: 'main = (body) => { return { notify: false } }',
+    });
+    expect(updated?.filterCode).toBe('main = (body) => { return { notify: false } }');
+    expect(updated?.tokenPrefix).toBe("whk_abc12345");
+
+    await expect(
+      updateProjectWebhook(db, {
+        projectId: "prj_1",
+        webhookId: "whk_1",
+        filterCode: "helper = () => { return 1 }",
+      }),
+    ).rejects.toThrow(/main/);
+
+    expect(
+      await updateProjectWebhook(db, {
+        projectId: "prj_missing",
+        webhookId: "whk_missing",
+        filterCode: 'main = (body) => { return { notify: false } }',
+      }),
+    ).toBeNull();
+  });
+
+  it("throttles noisy webhook/external wake storms and alerts Claire once per cooldown", async () => {
+    const events: Array<{
+      project_id: string;
+      actor: string;
+      kind: string;
+      created_at: number;
+    }> = [];
+    const db = {
+      prepare(sql: string) {
+        return {
+          bind(projectId: string, actor: string, since: number) {
+            return {
+              async first() {
+                const isStormQuery = sql.includes("kind = 'wake.storm_detected'");
+                const cnt = events.filter(
+                  (e) =>
+                    e.project_id === projectId &&
+                    e.actor === actor &&
+                    e.created_at >= since &&
+                    (isStormQuery
+                      ? e.kind === "wake.storm_detected"
+                      : e.kind !== "wake.storm_detected"),
+                ).length;
+                return { cnt };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const now = 1_700_000_000_000;
+    for (let i = 0; i < 5; i += 1) {
+      events.push({
+        project_id: "prj_1",
+        actor: "webhook:github",
+        kind: "webhook.received",
+        created_at: now - i * 30_000,
+      });
+    }
+    expect(
+      await checkExternalWakeStorm(db, {
+        projectId: "prj_1",
+        actor: "webhook:github",
+        now,
+      }),
+    ).toEqual({ throttled: false, recentCount: 5, shouldAlert: false });
+
+    // 6th wake crosses threshold -> throttled + alert Claire once
+    events.push({
+      project_id: "prj_1",
+      actor: "webhook:github",
+      kind: "webhook.received",
+      created_at: now - 10_000,
+    });
+    expect(
+      await checkExternalWakeStorm(db, {
+        projectId: "prj_1",
+        actor: "webhook:github",
+        now,
+      }),
+    ).toEqual({ throttled: true, recentCount: 6, shouldAlert: true });
+
+    // Once alert is recorded, further storm hits stay throttled without re-alerting during cooldown
+    events.push({
+      project_id: "prj_1",
+      actor: "webhook:github",
+      kind: "wake.storm_detected",
+      created_at: now,
+    });
+    expect(
+      await checkExternalWakeStorm(db, {
+        projectId: "prj_1",
+        actor: "webhook:github",
+        now: now + 60_000,
+      }),
+    ).toEqual({ throttled: true, recentCount: 6, shouldAlert: false });
+
+    // Wake prompt highlights token-efficiency priority when a storm alert is present
+    const prompt = buildWakePrompt("prj_1", [
+      {
+        id: 99,
+        projectId: "prj_1",
+        kind: "wake.storm_detected",
+        actor: "webhook:github",
+        summary: 'Spammy webhook "github" throttled',
+        payload: null,
+        createdAt: now,
+      },
+    ]);
+    expect(prompt).toContain("PRIORITY (token efficiency)");
+    expect(prompt).toContain("dcl webhook update");
   });
 });

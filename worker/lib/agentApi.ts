@@ -9,6 +9,7 @@ import { getVaultKey } from "../types";
 import {
   ackProjectWakeEvents,
   acquireProjectLock,
+  checkExternalWakeStorm,
   claimProjectWatcher,
   createApiToken,
   createProjectSchedule,
@@ -34,6 +35,7 @@ import {
   revokeApiToken,
   sanitizeAgentName,
   sanitizeInjectedEventInput,
+  updateProjectWebhook,
   verifyWebhookHmacSha256,
 } from "./controlPlane";
 import { mergeThreeWay } from "./diff";
@@ -967,19 +969,52 @@ export const registerControlPlaneRoutes = (
     });
 
     let wakeEventId: number | null = null;
+    let throttled = false;
     if (parsed.value.wake && access.project.status === "active") {
-      const wakeEvent = await enqueueWakeEvent(c.env.DB, {
+      const storm = await checkExternalWakeStorm(c.env.DB, {
         projectId: access.project.id,
-        kind: parsed.value.action,
         actor: parsed.value.actor,
-        summary: parsed.value.summary,
-        payload: parsed.value.metadata,
-        causeEventId: evt.id,
       });
-      wakeEventId = wakeEvent.id;
+      if (storm.throttled) {
+        throttled = true;
+        if (storm.shouldAlert) {
+          const alertSummary = `External source "${parsed.value.actor}" triggered ${storm.recentCount} wakes in 10m and was throttled. Block/rate-limit this source or switch it to quiet log-only events (wake: false) to protect token efficiency.`;
+          const alertEvt = await appendEvent(c.env.DB, {
+            projectId: access.project.id,
+            actor: "system",
+            action: "wake.storm_detected",
+            summary: alertSummary,
+            targetType: "external",
+            targetId: parsed.value.actor,
+          });
+          const alertWake = await enqueueWakeEvent(c.env.DB, {
+            projectId: access.project.id,
+            kind: "wake.storm_detected",
+            actor: parsed.value.actor,
+            summary: alertSummary,
+            payload: {
+              sourceType: "external_event",
+              actor: parsed.value.actor,
+              recentCount: storm.recentCount,
+            },
+            causeEventId: alertEvt.id,
+          });
+          wakeEventId = alertWake.id;
+        }
+      } else {
+        const wakeEvent = await enqueueWakeEvent(c.env.DB, {
+          projectId: access.project.id,
+          kind: parsed.value.action,
+          actor: parsed.value.actor,
+          summary: parsed.value.summary,
+          payload: parsed.value.metadata,
+          causeEventId: evt.id,
+        });
+        wakeEventId = wakeEvent.id;
+      }
     }
 
-    return c.json({ ok: true, event: evt, wakeEventId }, 201);
+    return c.json({ ok: true, event: evt, wakeEventId, ...(throttled ? { throttled: true } : {}) }, 201);
   });
 
   // --- Unified Wake Events (JSON poll, server-side ack cursor, single-agent SSE stream) ---
@@ -1335,6 +1370,47 @@ export const registerControlPlaneRoutes = (
     }
   });
 
+  app.patch("/api/projects/:id/webhooks/:webhookId", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      filterCode?: string | null;
+      secretName?: string | null;
+      signatureHeader?: string | null;
+      agentName?: string;
+    };
+    const updatedBy =
+      body.agentName || c.req.header("x-declare-agent") || c.get("userEmail");
+    try {
+      const updated = await updateProjectWebhook(c.env.DB, {
+        projectId: access.project.id,
+        webhookId: c.req.param("webhookId"),
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.filterCode !== undefined ? { filterCode: body.filterCode } : {}),
+        ...(body.secretName !== undefined ? { secretName: body.secretName } : {}),
+        ...(body.signatureHeader !== undefined
+          ? { signatureHeader: body.signatureHeader }
+          : {}),
+      });
+      if (!updated) return c.json({ error: "Webhook not found" }, 404);
+      await appendEvent(c.env.DB, {
+        projectId: access.project.id,
+        actor: sanitizeAgentName(updatedBy, c.get("userEmail")),
+        action: "webhook.updated",
+        summary: `Updated webhook "${updated.name}"`,
+        targetType: "webhook",
+        targetId: updated.id,
+      });
+      return c.json({ webhook: updated });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
   app.delete("/api/projects/:id/webhooks/:webhookId", async (c) => {
     const access = await deps.getProjectAccess(c, c.req.param("id"));
     if (!access) return c.json({ error: "Project not found" }, 404);
@@ -1449,18 +1525,17 @@ export const registerControlPlaneRoutes = (
       return c.json({ ok: true, ignored: true });
     }
 
-    const evt = shouldLog
-      ? await appendEvent(c.env.DB, {
-          projectId: project.id,
-          actor: `webhook:${webhook.name}`,
-          action: "webhook.received",
-          summary,
-          targetType: "webhook",
-          targetId: webhook.id,
-        })
-      : null;
-
     if (!notify) {
+      const evt = shouldLog
+        ? await appendEvent(c.env.DB, {
+            projectId: project.id,
+            actor: `webhook:${webhook.name}`,
+            action: "webhook.received",
+            summary,
+            targetType: "webhook",
+            targetId: webhook.id,
+          })
+        : null;
       return c.json({
         ok: true,
         logged: true,
@@ -1469,10 +1544,63 @@ export const registerControlPlaneRoutes = (
       });
     }
 
+    // Protect token efficiency: throttle spammy webhooks and alert Claire to tighten or disable them
+    const webhookActor = `webhook:${webhook.name}`;
+    const storm = await checkExternalWakeStorm(c.env.DB, {
+      projectId: project.id,
+      actor: webhookActor,
+    });
+    if (storm.throttled) {
+      let alertWakeId: number | null = null;
+      if (storm.shouldAlert) {
+        const alertSummary = `Spammy webhook "${webhook.name}" (${webhook.id}) triggered ${storm.recentCount} wakes in 10m and was throttled. Tighten its filter immediately with \`dcl webhook update ${webhook.id} --filter-file ...\` (using \`{ log: true, notify: false }\` for non-urgent events) or disable it with \`dcl webhook delete ${webhook.id}\` to protect token efficiency.`;
+        const alertEvt = await appendEvent(c.env.DB, {
+          projectId: project.id,
+          actor: "system",
+          action: "wake.storm_detected",
+          summary: alertSummary,
+          targetType: "webhook",
+          targetId: webhook.id,
+        });
+        const alertWake = await enqueueWakeEvent(c.env.DB, {
+          projectId: project.id,
+          kind: "wake.storm_detected",
+          actor: webhookActor,
+          summary: alertSummary,
+          payload: {
+            sourceType: "webhook",
+            webhookId: webhook.id,
+            webhookName: webhook.name,
+            hasFilter: Boolean(webhook.filterCode),
+            recentCount: storm.recentCount,
+          },
+          causeEventId: alertEvt.id,
+        });
+        alertWakeId = alertWake.id;
+      }
+      return c.json({
+        ok: true,
+        throttled: true,
+        reason: "wake_storm_throttled",
+        alertWakeId,
+      });
+    }
+
+    const evt = shouldLog
+      ? await appendEvent(c.env.DB, {
+          projectId: project.id,
+          actor: webhookActor,
+          action: "webhook.received",
+          summary,
+          targetType: "webhook",
+          targetId: webhook.id,
+        })
+      : null;
+
     const wakeEvent = await enqueueWakeEvent(c.env.DB, {
       projectId: project.id,
       kind: "webhook.received",
-      actor: `webhook:${webhook.name}`,
+      actor: webhookActor,
       summary,
       payload: wakePayload,
       causeEventId: evt?.id ?? null,
