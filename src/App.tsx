@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   BellRing,
+  ChevronDown,
   CircleDot,
   CreditCard,
   Download,
@@ -113,6 +114,15 @@ const LoadingSpinner = ({ fullScreen = false }: { fullScreen?: boolean }) => (
 const isMacPlatform = (): boolean =>
   typeof navigator !== "undefined" &&
   /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+
+const formatProjectOptionLabel = (p: ProjectSummary): string =>
+  `${p.unreadIssuesCount > 0 ? "● " : ""}${p.name}${
+    p.status === "paused"
+      ? " (paused)"
+      : p.status === "killed"
+        ? " (killed)"
+        : ""
+  }`;
 
 type Theme = "light" | "dark";
 const THEME_KEY = "declare-theme";
@@ -1208,6 +1218,16 @@ export const App = () => {
       ? detail
       : null;
   const project = activeDetail?.project ?? null;
+  const selectedProjectOption =
+    !isAssignedIssuesView && selectedId
+      ? (projects.find((p) => p.id === selectedId) ?? null)
+      : null;
+  const selectedProjectLabel =
+    projects.length === 0
+      ? "no projects"
+      : selectedProjectOption
+        ? formatProjectOptionLabel(selectedProjectOption)
+        : "all projects";
   const isProjectAdmin = activeDetail?.viewerRole === "admin";
   const latestDoc = activeDetail?.versions[0]?.content ?? "";
   const isDocDirty = Boolean(project) && draft !== latestDoc;
@@ -1589,40 +1609,50 @@ export const App = () => {
             /
           </span>
 
-          <select
-            value={isAssignedIssuesView ? "" : (selectedId ?? "")}
-            onChange={(e) => {
-              if (!e.target.value) {
-                if (projects.length > 0) openAssignedIssues();
-              } else {
-                handleSelectProject(e.target.value);
-              }
-            }}
-            className="text-sm sm:text-[15px] font-medium bg-transparent text-neutral-900 dark:text-neutral-100 focus:outline-none cursor-pointer min-w-0 max-w-full sm:max-w-[240px] truncate"
-          >
-            {projects.length === 0 ? (
-              <option value="">no projects</option>
-            ) : (
-              <option value="" className="bg-white dark:bg-[#111111]">
-                all projects
-              </option>
-            )}
-            {projects.map((p) => (
-              <option
-                key={p.id}
-                value={p.id}
-                className="bg-white dark:bg-[#111111]"
-              >
-                {p.unreadIssuesCount > 0 ? "● " : ""}
-                {p.name}
-                {p.status === "paused"
-                  ? " (paused)"
-                  : p.status === "killed"
-                    ? " (killed)"
-                    : ""}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center gap-1 py-1 min-w-0 max-w-full sm:max-w-[240px] rounded-md group has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400/60 dark:has-[:focus-visible]:ring-neutral-600">
+            <span
+              aria-hidden="true"
+              className="text-sm sm:text-[15px] font-medium text-neutral-900 dark:text-neutral-100 min-w-0 truncate pointer-events-none select-none"
+            >
+              {selectedProjectLabel}
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 transition-colors shrink-0 pointer-events-none"
+            />
+            <select
+              aria-label="Select project"
+              title={selectedProjectLabel}
+              value={isAssignedIssuesView ? "" : (selectedId ?? "")}
+              onChange={(e) => {
+                if (!e.target.value) {
+                  if (projects.length > 0) openAssignedIssues();
+                } else {
+                  handleSelectProject(e.target.value);
+                }
+              }}
+              className="absolute inset-0 w-full h-full opacity-0 appearance-none cursor-pointer text-neutral-900 dark:text-neutral-100 focus:outline-none"
+            >
+              {projects.length === 0 ? (
+                <option value="" className="bg-white dark:bg-[#111111]">
+                  no projects
+                </option>
+              ) : (
+                <option value="" className="bg-white dark:bg-[#111111]">
+                  all projects
+                </option>
+              )}
+              {projects.map((p) => (
+                <option
+                  key={p.id}
+                  value={p.id}
+                  className="bg-white dark:bg-[#111111]"
+                >
+                  {formatProjectOptionLabel(p)}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
             {project && isProjectAdmin && (
