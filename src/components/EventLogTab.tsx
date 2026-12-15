@@ -93,7 +93,7 @@ export const EventLogTab = ({
   const byId = useMemo(() => new Map(events.map((e) => [e.id, e])), [events]);
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full min-w-0 overflow-x-hidden">
       <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 min-h-[52px] py-2.5 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
@@ -143,7 +143,7 @@ export const EventLogTab = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
         {usage && usage.allTime.totalTokens > 0 && (
           <div className="border-b border-neutral-100 dark:border-neutral-800/80">
             <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-4 space-y-3">
@@ -241,7 +241,7 @@ export const EventLogTab = ({
           </div>
         )}
 
-        <div className="max-w-3xl mx-auto divide-y divide-neutral-100 dark:divide-neutral-800/70">
+        <div className="max-w-3xl mx-auto min-w-0 divide-y divide-neutral-100 dark:divide-neutral-800/70">
           {filtered.map((evt) => {
             const cause = evt.causeEventId ? byId.get(evt.causeEventId) : null;
             const isOpen = expandedId === evt.id;
@@ -251,14 +251,15 @@ export const EventLogTab = ({
             return (
               <button
                 key={evt.id}
+                type="button"
                 onClick={() => setExpandedId(isOpen ? null : evt.id)}
-                className={`w-full text-left py-3.5 transition-colors cursor-pointer ${
+                className={`block w-full min-w-0 max-w-full text-left py-3.5 transition-colors cursor-pointer ${
                   primaryBeat
-                    ? "pl-[22px] pr-6 border-l-2 border-amber-400 dark:border-amber-400/80 bg-amber-50/50 hover:bg-amber-50/85 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/[0.1]"
-                    : "px-6 hover:bg-neutral-50 dark:hover:bg-[#141414]"
+                    ? "pl-3 sm:pl-[22px] pr-3.5 sm:pr-6 border-l-2 border-amber-400 dark:border-amber-400/80 bg-amber-50/50 hover:bg-amber-50/85 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/[0.1]"
+                    : "px-3.5 sm:px-6 hover:bg-neutral-50 dark:hover:bg-[#141414]"
                 }`}
               >
-              <div className="flex items-center justify-between gap-2 text-xs font-mono mb-1">
+              <div className="flex items-center justify-between gap-2 text-xs font-mono mb-1 min-w-0">
                 <div className="flex items-center gap-2 min-w-0 flex-wrap">
                   <span
                     title={formatFullTimestamp(evt.timestamp)}
@@ -268,7 +269,7 @@ export const EventLogTab = ({
                   </span>
                   <span
                     title={evt.actor}
-                    className={`px-2 py-0.5 rounded-full text-xs ${
+                    className={`px-2 py-0.5 rounded-full text-xs max-w-full truncate ${
                       evt.actor === "claire"
                         ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                         : "bg-neutral-100 text-neutral-700 dark:bg-[#1c1c1c] dark:text-neutral-300"
@@ -276,7 +277,7 @@ export const EventLogTab = ({
                   >
                     {formatUserHandle(evt.actor)}
                   </span>
-                  <span className="text-neutral-400 dark:text-neutral-500">
+                  <span className="text-neutral-400 dark:text-neutral-500 [overflow-wrap:anywhere]">
                     {evt.action}
                   </span>
                 </div>
@@ -291,12 +292,12 @@ export const EventLogTab = ({
                 )}
               </div>
 
-              <p className="text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed">
+              <p className="text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed [overflow-wrap:anywhere]">
                 {evt.summary}
               </p>
 
               {primaryBeat && (
-                <p className="mt-1 text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                <p className="mt-1 text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed [overflow-wrap:anywhere]">
                   {primaryBeat.headline}
                   {primaryBeat.metric && (
                     <span className="ml-2 font-mono text-[11px] text-amber-700 dark:text-amber-300">
@@ -317,21 +318,21 @@ export const EventLogTab = ({
               )}
 
               {isOpen && beats && beats.length > 0 && (
-                <div className="mt-2.5 space-y-2">
+                <div className="mt-2.5 space-y-2 min-w-0">
                   {beats.map((beat) => (
                     <div
                       key={beat.id}
-                      className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/[0.08] border border-amber-200/80 dark:border-amber-500/20 space-y-1"
+                      className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/[0.08] border border-amber-200/80 dark:border-amber-500/20 space-y-1 min-w-0"
                     >
                       <div className="flex items-center gap-1.5 text-[11px] font-mono text-amber-800 dark:text-amber-300">
                         <Sparkles className="w-3 h-3 shrink-0" />
                         <span>Movie highlight</span>
                         {beat.dateLabel && <span>· {beat.dateLabel}</span>}
                       </div>
-                      <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                      <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100 [overflow-wrap:anywhere]">
                         {beat.headline}
                       </p>
-                      <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                      <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed [overflow-wrap:anywhere]">
                         {beat.tldr}
                       </p>
                     </div>
@@ -340,7 +341,7 @@ export const EventLogTab = ({
               )}
 
               {isOpen && evt.metadata && (
-                <pre className="mt-2 p-3 rounded-xl bg-neutral-50 dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-600 dark:text-neutral-400 overflow-x-auto">
+                <pre className="mt-2 p-3 rounded-xl bg-neutral-50 dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-600 dark:text-neutral-400 max-w-full overflow-x-auto">
                   {JSON.stringify(
                     { id: evt.id, causeEventId: evt.causeEventId, ...evt.metadata },
                     null,
