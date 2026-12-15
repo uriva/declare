@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -23,6 +24,8 @@ export interface WatchProjectState {
   threadId?: string;
   lastEventId: number;
   agyStepCursors?: Record<string, number>;
+  threadTurns?: number;
+  lastTurnAt?: number;
 }
 
 export type WatchStateMap = Record<string, WatchProjectState>;
@@ -31,6 +34,8 @@ const CONFIG_DIR = join(homedir(), ".config", "declare");
 const CONFIG_PATH = join(CONFIG_DIR, "config.json");
 const WATCH_STATE_PATH = join(CONFIG_DIR, "watch-state.json");
 export const DEFAULT_MAX_CONTEXT_TOKENS = 150_000;
+export const DEFAULT_MAX_IDLE_MINUTES = 30;
+export const DEFAULT_MAX_TURNS = 12;
 
 const loadConfig = (): Partial<CliConfig> => {
   try {
@@ -79,11 +84,20 @@ export const mergeWatchProjectState = (
     mergedCursors = { ...next.agyStepCursors };
   }
 
+  const mergedTurns = sameThread
+    ? Math.max(disk?.threadTurns ?? 0, next.threadTurns ?? 0)
+    : (next.threadTurns ?? 0);
+  const mergedLastTurnAt = sameThread
+    ? Math.max(disk?.lastTurnAt ?? 0, next.lastTurnAt ?? 0)
+    : (next.lastTurnAt ?? 0);
+
   return {
     ...(next.harness ? { harness: next.harness } : {}),
     ...(next.threadId ? { threadId: next.threadId } : {}),
     lastEventId: Math.max(disk?.lastEventId ?? 0, next.lastEventId),
     ...(mergedCursors ? { agyStepCursors: mergedCursors } : {}),
+    ...(mergedTurns > 0 ? { threadTurns: mergedTurns } : {}),
+    ...(mergedLastTurnAt > 0 ? { lastTurnAt: mergedLastTurnAt } : {}),
   };
 };
 
@@ -984,6 +998,57 @@ export class WatchWakeQueue {
   }
 }
 
+export const getAgyThreadMtimeMs = (
+  threadId: string,
+  brainDir = join(homedir(), ".gemini", "antigravity-cli", "brain"),
+): number | undefined => {
+  if (!threadId) return undefined;
+  const logPath = join(
+    brainDir,
+    threadId,
+    ".system_generated",
+    "logs",
+    "transcript.jsonl",
+  );
+  try {
+    if (!existsSync(logPath)) return undefined;
+    return Math.floor(statSync(logPath).mtimeMs);
+  } catch {
+    return undefined;
+  }
+};
+
+export const shouldRotateWatchThread = (opts: {
+  hasThread: boolean;
+  explicitThreadId?: string;
+  contextTokens?: number;
+  maxContextTokens: number;
+  threadTurns?: number;
+  maxTurns: number;
+  lastTurnAt?: number;
+  maxIdleMinutes: number;
+  now?: number;
+}): string | null => {
+  if (!opts.hasThread || opts.explicitThreadId) return null;
+  if (
+    opts.maxContextTokens > 0 &&
+    (opts.contextTokens ?? 0) >= opts.maxContextTokens
+  ) {
+    return `context ${formatCompactTokens(opts.contextTokens ?? 0)} >= ${formatCompactTokens(opts.maxContextTokens)} limit`;
+  }
+  if (opts.maxTurns > 0 && (opts.threadTurns ?? 0) >= opts.maxTurns) {
+    return `${opts.threadTurns ?? 0} turns >= ${opts.maxTurns} limit`;
+  }
+  if (opts.maxIdleMinutes > 0 && opts.lastTurnAt && opts.lastTurnAt > 0) {
+    const idleMs = (opts.now ?? Date.now()) - opts.lastTurnAt;
+    if (idleMs >= opts.maxIdleMinutes * 60_000) {
+      const idleMin = Math.round(idleMs / 60_000);
+      return `idle ${idleMin}m >= ${opts.maxIdleMinutes}m limit`;
+    }
+  }
+  return null;
+};
+
 const formatCompactTokens = (n: number): string => {
   if (n < 1_000) return String(n);
   if (n < 1_000_000) return `${(n / 1_000).toFixed(1)}K`;
@@ -1051,6 +1116,8 @@ interface WatchSingleProjectOpts {
   model?: string;
   effort?: string;
   maxContextTokens: number;
+  maxIdleMinutes: number;
+  maxTurns: number;
   debounceMs: number;
   explicitThreadId?: string;
   resetThread: boolean;
@@ -1091,6 +1158,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     model,
     effort,
     maxContextTokens,
+    maxIdleMinutes,
+    maxTurns,
     debounceMs,
     explicitThreadId,
     resetThread,
@@ -1109,12 +1178,16 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
   if (harness && projectState.harness && projectState.harness !== harness) {
     delete projectState.threadId;
     delete projectState.agyStepCursors;
+    delete projectState.threadTurns;
+    delete projectState.lastTurnAt;
   }
   if (harness) projectState.harness = harness;
   if (explicitThreadId) projectState.threadId = explicitThreadId;
   if (resetThread) {
     delete projectState.threadId;
     delete projectState.agyStepCursors;
+    delete projectState.threadTurns;
+    delete projectState.lastTurnAt;
   }
 
   const wakeQueue = new WatchWakeQueue();
@@ -1138,21 +1211,31 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     if (batch.length === 0) return;
     flushing = true;
 
-    // Rotate already-oversized agy thread before dispatching so the next wake starts slim
-    if (
-      !customCmd &&
-      harness === "agy" &&
-      projectState.threadId &&
-      !explicitThreadId &&
-      maxContextTokens > 0
-    ) {
-      const existingCtx = getAgyThreadContextTokens(projectState.threadId);
-      if (existingCtx >= maxContextTokens) {
+    // Rotate oversized, stale/idle, or turn-capped thread before dispatching
+    if (!customCmd && projectState.threadId && !explicitThreadId) {
+      const existingCtx =
+        harness === "agy" ? getAgyThreadContextTokens(projectState.threadId) : 0;
+      const lastActiveAt =
+        projectState.lastTurnAt ??
+        (harness === "agy" ? getAgyThreadMtimeMs(projectState.threadId) : undefined);
+      const rotateReason = shouldRotateWatchThread({
+        hasThread: true,
+        explicitThreadId,
+        contextTokens: existingCtx,
+        maxContextTokens,
+        threadTurns: projectState.threadTurns,
+        maxTurns,
+        lastTurnAt: lastActiveAt,
+        maxIdleMinutes,
+      });
+      if (rotateReason) {
         process.stderr.write(
-          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (context ${formatCompactTokens(existingCtx)} >= ${formatCompactTokens(maxContextTokens)} limit); starting fresh\n`,
+          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${rotateReason}); starting fresh\n`,
         );
         delete projectState.threadId;
         delete projectState.agyStepCursors;
+        delete projectState.threadTurns;
+        delete projectState.lastTurnAt;
       }
     }
 
@@ -1191,6 +1274,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         if (res.threadId && res.threadId !== projectState.threadId) {
           projectState.threadId = res.threadId;
           delete projectState.agyStepCursors;
+          projectState.threadTurns = 0;
           process.stderr.write(
             `${prefix} bound -> ${harness} thread ${res.threadId}\n`,
           );
@@ -1222,19 +1306,27 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         `${prefix} turn finished in ${elapsedSec}s (up to #${maxId})${usageNote}\n`,
       );
       const usageThreadId = projectState.threadId ?? null;
-      if (
-        !customCmd &&
-        harness === "agy" &&
-        projectState.threadId &&
-        !explicitThreadId &&
-        maxContextTokens > 0 &&
-        rootContextTokens >= maxContextTokens
-      ) {
-        process.stderr.write(
-          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (context ${formatCompactTokens(rootContextTokens)} >= ${formatCompactTokens(maxContextTokens)} limit); next wake starts fresh\n`,
-        );
-        delete projectState.threadId;
-        delete projectState.agyStepCursors;
+      if (!customCmd && projectState.threadId) {
+        projectState.threadTurns = (projectState.threadTurns ?? 0) + 1;
+        projectState.lastTurnAt = Date.now();
+        const postRotateReason = shouldRotateWatchThread({
+          hasThread: true,
+          explicitThreadId,
+          contextTokens: rootContextTokens,
+          maxContextTokens,
+          threadTurns: projectState.threadTurns,
+          maxTurns,
+          maxIdleMinutes: 0,
+        });
+        if (postRotateReason) {
+          process.stderr.write(
+            `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${postRotateReason}); next wake starts fresh\n`,
+          );
+          delete projectState.threadId;
+          delete projectState.agyStepCursors;
+          delete projectState.threadTurns;
+          delete projectState.lastTurnAt;
+        }
       }
       projectState.lastEventId = Math.max(projectState.lastEventId, maxId);
       wakeQueue.completeBatch(batch, projectState.lastEventId);
@@ -1456,6 +1548,22 @@ const runWatchLoop = async (
     Number.isFinite(parsedMaxContext) && parsedMaxContext >= 0
       ? Math.floor(parsedMaxContext)
       : DEFAULT_MAX_CONTEXT_TOKENS;
+  const rawMaxIdle =
+    strFlag(flags, "max-idle-minutes") ?? process.env.DECLARE_MAX_IDLE_MINUTES;
+  const parsedMaxIdle =
+    rawMaxIdle !== undefined ? Number(rawMaxIdle) : DEFAULT_MAX_IDLE_MINUTES;
+  const maxIdleMinutes =
+    Number.isFinite(parsedMaxIdle) && parsedMaxIdle >= 0
+      ? parsedMaxIdle
+      : DEFAULT_MAX_IDLE_MINUTES;
+  const rawMaxTurns =
+    strFlag(flags, "max-turns") ?? process.env.DECLARE_MAX_TURNS;
+  const parsedMaxTurns =
+    rawMaxTurns !== undefined ? Number(rawMaxTurns) : DEFAULT_MAX_TURNS;
+  const maxTurns =
+    Number.isFinite(parsedMaxTurns) && parsedMaxTurns >= 0
+      ? Math.floor(parsedMaxTurns)
+      : DEFAULT_MAX_TURNS;
   const skillPath = resolveSkillPath();
   const inlineSkillText =
     inlineSkill && existsSync(skillPath) ? readFileSync(skillPath, "utf8") : null;
@@ -1516,6 +1624,8 @@ const runWatchLoop = async (
       model,
       effort,
       maxContextTokens,
+      maxIdleMinutes,
+      maxTurns,
       debounceMs,
       explicitThreadId,
       resetThread,
@@ -1585,6 +1695,8 @@ const runWatchLoop = async (
           model,
           effort,
           maxContextTokens,
+          maxIdleMinutes,
+          maxTurns,
           debounceMs,
           explicitThreadId: undefined,
           resetThread,
@@ -1689,7 +1801,7 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish --summary "..." [--active-issues 1,2]
-  dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--debounce 5] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl skill install [--dir <path>]
 `;
 

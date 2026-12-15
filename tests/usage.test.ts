@@ -9,6 +9,7 @@ import {
   getAgyThreadContextTokens,
   mergeWatchProjectState,
   saveWatchProjectState,
+  shouldRotateWatchThread,
   WatchWakeQueue,
   type WakeEventMsg,
 } from "../cli/declare";
@@ -417,6 +418,95 @@ describe("mergeWatchProjectState & saveWatchProjectState", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("shouldRotateWatchThread", () => {
+  it("rotates on context, turn count, or idle gap, and respects pins and zero-disabled caps", () => {
+    const now = 1_000_000_000;
+
+    // Below all limits -> stay on thread
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        contextTokens: 80_000,
+        maxContextTokens: 150_000,
+        threadTurns: 4,
+        maxTurns: 12,
+        lastTurnAt: now - 10 * 60_000,
+        maxIdleMinutes: 30,
+        now,
+      }),
+    ).toBeNull();
+
+    // Exceeds context limit
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        contextTokens: 160_000,
+        maxContextTokens: 150_000,
+        threadTurns: 2,
+        maxTurns: 12,
+        lastTurnAt: now - 60_000,
+        maxIdleMinutes: 30,
+        now,
+      }),
+    ).toContain("context 160.0K >= 150.0K");
+
+    // Exceeds turn limit (protects non-agy harnesses)
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        contextTokens: 0,
+        maxContextTokens: 150_000,
+        threadTurns: 12,
+        maxTurns: 12,
+        lastTurnAt: now - 60_000,
+        maxIdleMinutes: 30,
+        now,
+      }),
+    ).toBe("12 turns >= 12 limit");
+
+    // Exceeds idle limit (avoids cold cache miss)
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        contextTokens: 60_000,
+        maxContextTokens: 150_000,
+        threadTurns: 3,
+        maxTurns: 12,
+        lastTurnAt: now - 45 * 60_000,
+        maxIdleMinutes: 30,
+        now,
+      }),
+    ).toBe("idle 45m >= 30m limit");
+
+    // Pinned --thread or 0 caps never rotate
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        explicitThreadId: "pinned_1",
+        contextTokens: 500_000,
+        maxContextTokens: 150_000,
+        threadTurns: 50,
+        maxTurns: 12,
+        lastTurnAt: now - 120 * 60_000,
+        maxIdleMinutes: 30,
+        now,
+      }),
+    ).toBeNull();
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        contextTokens: 500_000,
+        maxContextTokens: 0,
+        threadTurns: 50,
+        maxTurns: 0,
+        lastTurnAt: now - 120 * 60_000,
+        maxIdleMinutes: 0,
+        now,
+      }),
+    ).toBeNull();
   });
 });
 
