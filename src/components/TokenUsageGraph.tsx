@@ -33,49 +33,6 @@ const formatDayLabel = (ms: number): string => {
   }
 };
 
-export const TokenUsageSparkline = ({
-  buckets,
-  className = "",
-}: {
-  buckets: TokenUsageBucket[];
-  className?: string;
-}) => {
-  const slice = buckets.slice(-12);
-  if (slice.length === 0 || slice.every((b) => b.totalTokens <= 0)) {
-    return null;
-  }
-  const maxVal = Math.max(...slice.map((b) => b.totalTokens), 1);
-  const w = 24;
-  const h = 12;
-  const slot = w / slice.length;
-  const barW = Math.max(1.2, slot - 0.6);
-
-  return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      className={`w-6 h-3 shrink-0 ${className}`}
-      aria-hidden="true"
-    >
-      {slice.map((b, i) => {
-        const barH = b.totalTokens > 0 ? Math.max(2, (b.totalTokens / maxVal) * h) : 1;
-        const opacity = b.totalTokens > 0 ? 0.85 : 0.22;
-        return (
-          <rect
-            key={b.startAt}
-            x={i * slot + (slot - barW) / 2}
-            y={h - barH}
-            width={barW}
-            height={barH}
-            rx={0.5}
-            fill="currentColor"
-            fillOpacity={opacity}
-          />
-        );
-      })}
-    </svg>
-  );
-};
-
 export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
   const [window, setWindow] = useState<"24h" | "14d">(() =>
     usage.last24h.totalTokens > 0 ? "24h" : "14d",

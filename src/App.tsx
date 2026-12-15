@@ -74,7 +74,6 @@ import { NextWakeupBadge } from "./components/NextWakeupBadge";
 import { IssuesTab } from "./components/IssuesTab";
 import { VaultTab } from "./components/VaultTab";
 import { EventLogTab } from "./components/EventLogTab";
-import { TokenUsageSparkline } from "./components/TokenUsageGraph";
 import { NewProjectModal } from "./components/NewProjectModal";
 import { RenameProjectModal } from "./components/RenameProjectModal";
 import { CollaboratorsModal } from "./components/CollaboratorsModal";
@@ -1656,12 +1655,9 @@ export const App = () => {
                   type="button"
                   onClick={() => navigateTab("events")}
                   title={usageTooltip}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono tabular-nums text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                  className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono tabular-nums text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
                 >
-                  <TokenUsageSparkline buckets={projectUsage?.hourly24h ?? []} />
-                  <span>
-                    {formatTokenCount(primaryUsage.totalTokens)} · {primaryUsage.label}
-                  </span>
+                  {formatTokenCount(primaryUsage.totalTokens)} / {primaryUsage.label}
                 </button>
               )}
 
@@ -2507,12 +2503,9 @@ export const App = () => {
                         type="button"
                         onClick={() => navigateTab("events")}
                         title={usageTooltip}
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 border border-neutral-200/80 dark:border-neutral-800 cursor-pointer shrink-0"
+                        className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 border border-neutral-200/80 dark:border-neutral-800 cursor-pointer shrink-0"
                       >
-                        <TokenUsageSparkline buckets={projectUsage?.hourly24h ?? []} />
-                        <span>
-                          {formatTokenCount(primaryUsage.totalTokens)} · {primaryUsage.label}
-                        </span>
+                        {formatTokenCount(primaryUsage.totalTokens)} / {primaryUsage.label}
                       </button>
                     )}
                   </div>
