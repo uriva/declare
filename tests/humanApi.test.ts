@@ -390,4 +390,19 @@ describe("broken-down llms.txt & human-ownership rules in SKILL.md", () => {
     expect(SKILL_MD).toContain("assigneeType: \"human\"");
     expect(SKILL_MD).toContain("unless a human explicitly reassigns it");
   });
+
+  it("routes all /llms*.txt docs through the Worker before SPA fallback in wrangler.jsonc", () => {
+    const wrangler = JSON.parse(
+      readFileSync(resolve(process.cwd(), "wrangler.jsonc"), "utf8"),
+    ) as { assets?: { run_worker_first?: string[] } };
+    const routes = wrangler.assets?.run_worker_first ?? [];
+    for (const path of [
+      "/llms.txt",
+      "/llms-human.txt",
+      "/llms-agent.txt",
+      "/llms-integrations.txt",
+    ]) {
+      expect(routes).toContain(path);
+    }
+  });
 });
