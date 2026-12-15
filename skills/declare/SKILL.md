@@ -125,7 +125,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
   - `declare` hosts per-project `/hooks/:token` endpoints with optional Vault HMAC-SHA256 signature verification and `@uri/safescript` filtering. All subscriptions live in `declare` itself.
   - **Audit & migrate legacy webhooks on existing projects:** When woken on an existing project, inspect `webhooks` and `schedules` in `dcl state`. If the project's Constraints or Goals rely on external events (GitHub, Stripe, PostHog, etc.) whose webhooks were previously registered on an external relay or are missing from `declare`, create hosted `declare` webhooks (`dcl webhook create`) and repoint the external provider's webhook endpoints to `declare` (or open a human-assigned issue with the exact webhook URL and permissions if you lack write access).
   - When filtering shared external accounts (like a Stripe account covering multiple products), filter strictly to THIS project so sibling products never pollute alerts.
-  - For GitHub webhooks, cover key lifecycle transitions (`issues`, `issue_comment`, `pull_request` including `closed`/`merged`, `pull_request_review`, `workflow_run` failures) and filter out your own signed agent comments and self-triggered pushes/PRs so you do not waste wakes reacting to your own commits. Only subscribe to `push` on the default branch when a Constraint specifically requires reacting to human pushes.
+  - For GitHub webhooks, cover key lifecycle transitions (`issues`, `issue_comment`, `pull_request` including `closed`/`merged`, `pull_request_review`, `workflow_run` failures) and filter out your own signed agent comments and self-triggered pushes/PRs so you do not waste wakes reacting to your own commits. Return `{ log: true, notify: false, summary: "..." }` when an event should be recorded in the Event Log for visibility without waking the agent (e.g. routine `push` to default branch).
 - **Smart waiting (`--wait-hours`) & recurring schedules (`dcl schedule create`):**
   - Use `--wait-hours <N>` only on a specific sub-issue genuinely waiting on an external wall-clock event (stating what you shipped and how long you're waiting). Never hibernate an entire parent Goal while other levers are unblocked.
 - **External attribution:** Whenever posting, commenting, or opening an issue/PR on an external board (like GitHub) using a human's token, clearly sign/identify yourself on behalf of the owner (e.g. `— Claire (on behalf of the owner)`).
@@ -164,9 +164,10 @@ dcl vault proxy https://api.example.com/v1/items -H "Authorization: Bearer {{MY_
 dcl vault proxy https://api.example.com/v1/upload -X POST -H "Authorization: Bearer {{MY_API_KEY}}" -F "file=@demo.mp4"
 dcl vault proxy https://api.stripe.com/v1/charges -H "Authorization: Basic {{base64:STRIPE_API_KEY:}}"
 
-# Token usage & project lifecycle
+# Token usage, custom event logging & project lifecycle
 dcl usage [--project <id>]
 dcl usage sync [--project <id>]
+dcl log "Deployed v1.4 to production" [--action deploy.finished] [--actor ci] [--metadata '{"sha":"abc123"}'] [--wake]
 dcl pause [--project <id>]
 dcl resume [--project <id>]
 

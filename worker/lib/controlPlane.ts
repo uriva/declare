@@ -691,6 +691,7 @@ export const executeWebhookSafescriptFilter = async (input: {
   baseFetch?: typeof fetch;
 }): Promise<{
   notify: boolean;
+  log: boolean;
   summary: string | null;
   payload: Record<string, unknown> | null;
 }> => {
@@ -747,21 +748,20 @@ export const executeWebhookSafescriptFilter = async (input: {
   });
 
   if (rawResult === null || rawResult === undefined || rawResult === false) {
-    return { notify: false, summary: null, payload: null };
+    return { notify: false, log: false, summary: null, payload: null };
   }
   if (typeof rawResult === "string") {
     const summary = scrubSecretsFromString(rawResult.trim(), secretValues);
+    const hasText = summary.length > 0;
     return {
-      notify: summary.length > 0,
+      notify: hasText,
+      log: hasText,
       summary: summary || null,
       payload: null,
     };
   }
   if (typeof rawResult === "object") {
     const rec = rawResult as Record<string, unknown>;
-    if (rec.notify === false || rec.ignore === true || rec.skip === true) {
-      return { notify: false, summary: null, payload: null };
-    }
     const rawSummary =
       typeof rec.summary === "string"
         ? rec.summary.trim()
@@ -771,12 +771,108 @@ export const executeWebhookSafescriptFilter = async (input: {
     const summary = rawSummary
       ? scrubSecretsFromString(rawSummary, secretValues)
       : null;
+    const suppressed =
+      rec.notify === false || rec.ignore === true || rec.skip === true;
+    if (suppressed) {
+      if (rec.log === true) {
+        const scrubbedPayload = JSON.parse(
+          scrubSecretsFromString(JSON.stringify(rec), secretValues),
+        ) as Record<string, unknown>;
+        return { notify: false, log: true, summary, payload: scrubbedPayload };
+      }
+      return { notify: false, log: false, summary: null, payload: null };
+    }
     const scrubbedPayload = JSON.parse(
       scrubSecretsFromString(JSON.stringify(rec), secretValues),
     ) as Record<string, unknown>;
-    return { notify: true, summary, payload: scrubbedPayload };
+    return {
+      notify: true,
+      log: rec.log !== false,
+      summary,
+      payload: scrubbedPayload,
+    };
   }
-  return { notify: Boolean(rawResult), summary: null, payload: null };
+  const truthy = Boolean(rawResult);
+  return { notify: truthy, log: truthy, summary: null, payload: null };
+};
+
+const INJECTED_EVENT_ACTION_RE = /[^a-z0-9._-]+/g;
+const INJECTED_EVENT_ACTOR_RE = /[^a-zA-Z0-9._@:+-]+/g;
+const MAX_INJECTED_METADATA_BYTES = 8_192;
+
+export interface SanitizedInjectedEvent {
+  summary: string;
+  action: string;
+  actor: string;
+  targetType: string | null;
+  targetId: string | null;
+  metadata: Record<string, unknown> | null;
+  wake: boolean;
+}
+
+export const sanitizeInjectedEventInput = (
+  body: Record<string, unknown>,
+  defaultActor: string,
+): { ok: true; value: SanitizedInjectedEvent } | { ok: false; error: string } => {
+  const rawSummary = typeof body.summary === "string" ? body.summary.trim() : "";
+  if (!rawSummary) {
+    return { ok: false, error: "summary is required" };
+  }
+  const summary = rawSummary.slice(0, 1000);
+
+  const rawAction =
+    typeof body.action === "string" && body.action.trim()
+      ? body.action.trim().toLowerCase()
+      : "external.event";
+  const action =
+    rawAction.replace(INJECTED_EVENT_ACTION_RE, "_").replace(/^_+|_+$/g, "").slice(0, 64) ||
+    "external.event";
+
+  const rawActor =
+    typeof body.actor === "string" && body.actor.trim()
+      ? body.actor.trim()
+      : defaultActor.trim() || "external";
+  const actor =
+    rawActor.replace(INJECTED_EVENT_ACTOR_RE, "-").replace(/^-+|-+$/g, "").slice(0, 80) ||
+    "external";
+
+  const targetType =
+    typeof body.targetType === "string" && body.targetType.trim()
+      ? body.targetType.trim().slice(0, 40)
+      : null;
+  const targetId =
+    typeof body.targetId === "string" && body.targetId.trim()
+      ? body.targetId.trim().slice(0, 120)
+      : null;
+
+  let metadata: Record<string, unknown> | null = null;
+  if (body.metadata !== undefined && body.metadata !== null) {
+    if (typeof body.metadata !== "object" || Array.isArray(body.metadata)) {
+      return { ok: false, error: "metadata must be a JSON object" };
+    }
+    const serialized = JSON.stringify(body.metadata);
+    if (serialized.length > MAX_INJECTED_METADATA_BYTES) {
+      return {
+        ok: false,
+        error: `metadata exceeds maximum size of ${MAX_INJECTED_METADATA_BYTES} bytes`,
+      };
+    }
+    metadata = body.metadata as Record<string, unknown>;
+  }
+
+  const wake = body.wake === true;
+  return {
+    ok: true,
+    value: {
+      summary,
+      action,
+      actor,
+      targetType,
+      targetId,
+      metadata,
+      wake,
+    },
+  };
 };
 
 // --- Recurring Schedules (D1 + Worker Cron) ---

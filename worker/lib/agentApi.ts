@@ -33,6 +33,7 @@ import {
   renewProjectLock,
   revokeApiToken,
   sanitizeAgentName,
+  sanitizeInjectedEventInput,
   verifyWebhookHmacSha256,
 } from "./controlPlane";
 import { mergeThreeWay } from "./diff";
@@ -930,6 +931,57 @@ export const registerControlPlaneRoutes = (
     return handleAgentAction(c, deps, access.project, c.req.param("action"), body);
   });
 
+  // --- External Event Log Injection (quiet by default; optional wake) ---
+  app.post("/api/projects/:id/events", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    if (access.project.status === "killed") {
+      return c.json({ error: "Cannot log events to a killed project." }, 400);
+    }
+
+    const body = (await c.req.json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ error: "JSON object body is required" }, 400);
+    }
+
+    const defaultActor =
+      c.req.header("x-declare-agent")?.trim() ||
+      c.get("userEmail") ||
+      "external";
+    const parsed = sanitizeInjectedEventInput(body, defaultActor);
+    if (!parsed.ok) {
+      return c.json({ error: parsed.error }, 400);
+    }
+
+    const evt = await appendEvent(c.env.DB, {
+      projectId: access.project.id,
+      actor: parsed.value.actor,
+      action: parsed.value.action,
+      summary: parsed.value.summary,
+      targetType: parsed.value.targetType,
+      targetId: parsed.value.targetId,
+      metadata: parsed.value.metadata,
+    });
+
+    let wakeEventId: number | null = null;
+    if (parsed.value.wake && access.project.status === "active") {
+      const wakeEvent = await enqueueWakeEvent(c.env.DB, {
+        projectId: access.project.id,
+        kind: parsed.value.action,
+        actor: parsed.value.actor,
+        summary: parsed.value.summary,
+        payload: parsed.value.metadata,
+        causeEventId: evt.id,
+      });
+      wakeEventId = wakeEvent.id;
+    }
+
+    return c.json({ ok: true, event: evt, wakeEventId }, 201);
+  });
+
   // --- Unified Wake Events (JSON poll, server-side ack cursor, single-agent SSE stream) ---
   app.get("/api/projects/:id/events/wake", async (c) => {
     const access = await deps.getProjectAccess(c, c.req.param("id"));
@@ -1348,6 +1400,7 @@ export const registerControlPlaneRoutes = (
     await recordWebhookTrigger(c.env.DB, webhook.id);
 
     let notify = true;
+    let shouldLog = true;
     let summary = `Webhook "${webhook.name}" received`;
     let wakePayload: Record<string, unknown> = {
       webhookId: webhook.id,
@@ -1373,6 +1426,7 @@ export const registerControlPlaneRoutes = (
           vaultSecrets,
         });
         notify = filtered.notify;
+        shouldLog = filtered.log;
         if (filtered.summary) summary = filtered.summary;
         if (filtered.payload) {
           wakePayload = {
@@ -1391,18 +1445,29 @@ export const registerControlPlaneRoutes = (
       }
     }
 
-    if (!notify) {
+    if (!notify && !shouldLog) {
       return c.json({ ok: true, ignored: true });
     }
 
-    const evt = await appendEvent(c.env.DB, {
-      projectId: project.id,
-      actor: `webhook:${webhook.name}`,
-      action: "webhook.received",
-      summary,
-      targetType: "webhook",
-      targetId: webhook.id,
-    });
+    const evt = shouldLog
+      ? await appendEvent(c.env.DB, {
+          projectId: project.id,
+          actor: `webhook:${webhook.name}`,
+          action: "webhook.received",
+          summary,
+          targetType: "webhook",
+          targetId: webhook.id,
+        })
+      : null;
+
+    if (!notify) {
+      return c.json({
+        ok: true,
+        logged: true,
+        eventId: evt?.id ?? null,
+        wakeEventId: null,
+      });
+    }
 
     const wakeEvent = await enqueueWakeEvent(c.env.DB, {
       projectId: project.id,
@@ -1410,10 +1475,10 @@ export const registerControlPlaneRoutes = (
       actor: `webhook:${webhook.name}`,
       summary,
       payload: wakePayload,
-      causeEventId: evt.id,
+      causeEventId: evt?.id ?? null,
     });
 
-    return c.json({ ok: true, wakeEventId: wakeEvent.id });
+    return c.json({ ok: true, eventId: evt?.id ?? null, wakeEventId: wakeEvent.id });
   });
 
   // --- Recurring D1 Schedules ---

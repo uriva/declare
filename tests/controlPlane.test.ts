@@ -22,6 +22,7 @@ import {
   releaseProjectWatcher,
   renewProjectLock,
   sanitizeAgentName,
+  sanitizeInjectedEventInput,
   sanitizeLockScope,
   verifyWebhookHmacSha256,
 } from "../worker/lib/controlPlane";
@@ -536,5 +537,110 @@ describe("single-agent project lease & server-side event cursor", () => {
     await releaseProjectWatcher(db, "prj_1", "machine-b");
     expect(await listConnectedAgentWatchers(db, "prj_1", t0 + 30_000)).toHaveLength(0);
     expect((await getProjectAgentState(db, "prj_1")).ackedEventId).toBe(12);
+  });
+
+  it("supports log-only webhook filters ({ log: true, notify: false }) with secret scrubbing", async () => {
+    const code = `
+      main = (body, my_secret) => {
+        if (body.kind == "push") {
+          return { log: true, notify: false, summary: "Push to main (" + my_secret + ")", sha: body.sha }
+        }
+        return { notify: false }
+      }
+    `;
+    const logOnly = await executeWebhookSafescriptFilter({
+      code,
+      request: {
+        method: "POST",
+        headers: {},
+        body: { kind: "push", sha: "abc123" },
+        rawBody: JSON.stringify({ kind: "push", sha: "abc123" }),
+      },
+      vaultSecrets: [
+        { name: "MY_SECRET", value: "top_secret_val_999", hosts: ["api.github.com"] },
+      ],
+    });
+    expect(logOnly.notify).toBe(false);
+    expect(logOnly.log).toBe(true);
+    expect(logOnly.summary).toBe("Push to main ([redacted])");
+    expect(logOnly.payload?.sha).toBe("abc123");
+
+    const dropped = await executeWebhookSafescriptFilter({
+      code,
+      request: {
+        method: "POST",
+        headers: {},
+        body: { kind: "ping" },
+        rawBody: JSON.stringify({ kind: "ping" }),
+      },
+      vaultSecrets: [],
+    });
+    expect(dropped).toEqual({
+      notify: false,
+      log: false,
+      summary: null,
+      payload: null,
+    });
+  });
+
+  it("sanitizes and validates externally injected event payloads", () => {
+    const ok = sanitizeInjectedEventInput(
+      {
+        summary: "  Deployed v1.4 to production  ",
+        action: "Deploy Finished!",
+        actor: "github-actions",
+        targetType: "release",
+        targetId: "v1.4",
+        metadata: { sha: "abc123" },
+        wake: true,
+      },
+      "uri@example.com",
+    );
+    expect(ok).toEqual({
+      ok: true,
+      value: {
+        summary: "Deployed v1.4 to production",
+        action: "deploy_finished",
+        actor: "github-actions",
+        targetType: "release",
+        targetId: "v1.4",
+        metadata: { sha: "abc123" },
+        wake: true,
+      },
+    });
+
+    const defaults = sanitizeInjectedEventInput(
+      { summary: "Nightly backup finished" },
+      "uri@example.com",
+    );
+    expect(defaults).toEqual({
+      ok: true,
+      value: {
+        summary: "Nightly backup finished",
+        action: "external.event",
+        actor: "uri@example.com",
+        targetType: null,
+        targetId: null,
+        metadata: null,
+        wake: false,
+      },
+    });
+
+    expect(sanitizeInjectedEventInput({ summary: "   " }, "ext")).toEqual({
+      ok: false,
+      error: "summary is required",
+    });
+    expect(
+      sanitizeInjectedEventInput({ summary: "hi", metadata: ["nope"] }, "ext"),
+    ).toEqual({
+      ok: false,
+      error: "metadata must be a JSON object",
+    });
+    expect(
+      sanitizeInjectedEventInput(
+        { summary: "hi", metadata: { blob: "x".repeat(9000) } },
+        "ext",
+      ),
+    ).toMatchObject({ ok: false });
   });
 });

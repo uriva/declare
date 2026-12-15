@@ -1788,6 +1788,7 @@ Usage:
   dcl usage sync [--project <id>]
   dcl pause [--project <id>]
   dcl resume [--project <id>]
+  dcl log [<summary>] [--summary "..."] [--action <action>] [--actor <actor>] [--target-type <type>] [--target-id <id>] [--metadata '<json>'] [--wake]
   dcl lock list
   dcl lock acquire <scope> [--note "..."] [--ttl <sec>] [--force]
   dcl lock renew <scope> [--note "..."] [--ttl <sec>]
@@ -2249,6 +2250,48 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       await apiCall(conn, `/api/projects/${p}/settings`, {
         method: "PATCH",
         body: { status: "active" },
+      }),
+    );
+    return;
+  }
+
+  if (cmd === "log") {
+    const summary =
+      strFlag(flags, "summary", "message") || positional.slice(1).join(" ").trim();
+    if (!summary) {
+      throw new Error(
+        'Usage: dcl log "<summary>" [--action <action>] [--actor <actor>] [--metadata \'<json>\'] [--wake]',
+      );
+    }
+    const rawMeta = strFlag(flags, "metadata");
+    let metadata: Record<string, unknown> | undefined;
+    if (rawMeta) {
+      let parsedMeta: unknown;
+      try {
+        parsedMeta = JSON.parse(rawMeta);
+      } catch {
+        throw new Error("Invalid --metadata JSON");
+      }
+      if (!parsedMeta || typeof parsedMeta !== "object" || Array.isArray(parsedMeta)) {
+        throw new Error("--metadata must be a JSON object");
+      }
+      metadata = parsedMeta as Record<string, unknown>;
+    }
+    printJson(
+      await apiCall(conn, `/api/projects/${p}/events`, {
+        body: {
+          summary,
+          ...(strFlag(flags, "action") ? { action: strFlag(flags, "action") } : {}),
+          ...(strFlag(flags, "actor") ? { actor: strFlag(flags, "actor") } : {}),
+          ...(strFlag(flags, "target-type")
+            ? { targetType: strFlag(flags, "target-type") }
+            : {}),
+          ...(strFlag(flags, "target-id")
+            ? { targetId: strFlag(flags, "target-id") }
+            : {}),
+          ...(metadata ? { metadata } : {}),
+          ...(boolFlag(flags, "wake") ? { wake: true } : {}),
+        },
       }),
     );
     return;
