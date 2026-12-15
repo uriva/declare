@@ -1,14 +1,16 @@
 import type { Env } from "../types";
-import type { Project, WakeEvent } from "../../src/types";
+import type { AgentRun, Project, WakeEvent } from "../../src/types";
 import {
   advanceProjectSchedule,
   enqueueWakeEvent,
+  listConnectedAgentWatchers,
   listDueProjectSchedules,
 } from "./controlPlane";
 import {
   appendEvent,
   getProjectById,
   touchIssueWorkerRun,
+  updateClaireRunStep,
 } from "./store";
 
 export const resolveBaseUrl = (env: Env, fallbackOrigin?: string): string =>
@@ -58,7 +60,12 @@ export const wakeProjectAgents = async (
     eventMetadata?: Record<string, unknown> | null;
     causeEventId?: string | null;
   },
-): Promise<{ woken: boolean; wakeEvent?: WakeEvent; message?: string }> => {
+): Promise<{
+  woken: boolean;
+  wakeEvent?: WakeEvent;
+  run?: AgentRun | null;
+  message?: string;
+}> => {
   if (project.status !== "active") {
     return {
       woken: false,
@@ -94,9 +101,26 @@ export const wakeProjectAgents = async (
     causeEventId: input.causeEventId ?? ledgerEvent.id,
   });
 
+  let run: AgentRun | null = null;
+  try {
+    const watchers = await listConnectedAgentWatchers(env.DB, project.id);
+    if (watchers.length > 0) {
+      run = await updateClaireRunStep(
+        env.DB,
+        project.id,
+        `Starting: ${input.reason}`,
+        null,
+        "claire",
+      );
+    }
+  } catch {
+    // Non-fatal: run status is best-effort visibility
+  }
+
   return {
     woken: true,
     wakeEvent,
+    run,
   };
 };
 

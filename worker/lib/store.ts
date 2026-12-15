@@ -2100,11 +2100,11 @@ export const updateClaireRunStep = async (
   currentStep: string,
   conversationsLink?: string | null,
   agentName = "claire",
-): Promise<void> => {
+): Promise<AgentRun> => {
   const now = Date.now();
   const active = (await db
     .prepare(
-      "SELECT id FROM agent_runs WHERE project_id = ? AND role = 'claire' AND status = 'running' ORDER BY updated_at DESC LIMIT 1",
+      "SELECT * FROM agent_runs WHERE project_id = ? AND role = 'claire' AND status = 'running' ORDER BY updated_at DESC LIMIT 1",
     )
     .bind(projectId)
     .first()) as Row | null;
@@ -2118,15 +2118,22 @@ export const updateClaireRunStep = async (
       )
       .bind(agentName, currentStep, conversationsLink ?? null, now, String(active.id))
       .run();
-  } else {
-    await startAgentRun(db, {
-      projectId,
-      agentName,
-      role: "claire",
-      currentStep,
-      conversationsLink: conversationsLink ?? null,
+    return mapAgentRun({
+      ...active,
+      agent_name: agentName,
+      current_step: currentStep,
+      conversations_link: conversationsLink ?? active.conversations_link ?? null,
+      status: "running",
+      updated_at: now,
     });
   }
+  return await startAgentRun(db, {
+    projectId,
+    agentName,
+    role: "claire",
+    currentStep,
+    conversationsLink: conversationsLink ?? null,
+  });
 };
 
 export const finishAgentRun = async (

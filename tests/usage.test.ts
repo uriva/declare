@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildHarnessInvocation,
   collectAgyTranscriptUsageDelta,
+  computeWakeDebounceMs,
   extractHarnessUsageFromStdout,
   getAgyThreadContextTokens,
   mergeWatchProjectState,
@@ -541,5 +542,28 @@ describe("buildHarnessInvocation model & effort flags", () => {
     });
     expect(claudeInv.args).toContain("--model");
     expect(claudeInv.args).toContain("claude-sonnet-4");
+  });
+});
+
+describe("computeWakeDebounceMs", () => {
+  it("fast-flushes manual Ctrl+K steering/pings and keeps default debounce for background events", () => {
+    const mk = (kind: string): WakeEventMsg => ({
+      id: 1,
+      projectId: "prj_1",
+      kind,
+      actor: "uri@example.com",
+      summary: "test",
+      payload: null,
+      createdAt: 1000,
+    });
+
+    expect(computeWakeDebounceMs([mk("manual.request")], 5_000)).toBe(250);
+    expect(computeWakeDebounceMs([mk("manual.ping")], 5_000)).toBe(250);
+    expect(computeWakeDebounceMs([mk("manual.request")], 100)).toBe(100);
+    expect(computeWakeDebounceMs([mk("webhook.received")], 5_000)).toBe(5_000);
+    expect(computeWakeDebounceMs([mk("issue.human_replied")], 5_000)).toBe(5_000);
+    expect(
+      computeWakeDebounceMs([mk("webhook.received"), mk("manual.request")], 5_000),
+    ).toBe(250);
   });
 });

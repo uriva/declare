@@ -268,6 +268,14 @@ export interface WakeEventMsg {
   createdAt: number;
 }
 
+export const computeWakeDebounceMs = (
+  events: WakeEventMsg[],
+  defaultDebounceMs: number,
+): number =>
+  events.some((e) => e.kind === "manual.request" || e.kind === "manual.ping")
+    ? Math.min(defaultDebounceMs, 250)
+    : defaultDebounceMs;
+
 export const resolveSkillPath = (): string => {
   const installed = join(homedir(), ".agents", "skills", "declare", "SKILL.md");
   if (existsSync(installed)) return installed;
@@ -1199,12 +1207,14 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
 
   const wakeQueue = new WatchWakeQueue();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let flushDueAt: number | null = null;
   let flushing = false;
   let stopped = false;
   let consecutiveFailures = 0;
 
   const stopLocal = () => {
     stopped = true;
+    flushDueAt = null;
     if (flushTimer) {
       clearTimeout(flushTimer);
       flushTimer = null;
@@ -1340,7 +1350,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       stateMap[projectId] = saveWatchProjectState(projectId, projectState);
       await Promise.all([
         apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
-          body: { eventId: projectState.lastEventId },
+          body: { eventId: projectState.lastEventId, turnFinished: true },
         }).catch(() => {}),
         turnUsage
           ? apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/usage`, {
@@ -1379,9 +1389,15 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
 
   const scheduleFlush = (delayMs = debounceMs) => {
     if (stopped || signal.aborted) return;
+    const dueAt = Date.now() + delayMs;
+    if (flushTimer && flushDueAt !== null && flushDueAt <= dueAt) {
+      return;
+    }
     if (flushTimer) clearTimeout(flushTimer);
+    flushDueAt = dueAt;
     flushTimer = setTimeout(() => {
       flushTimer = null;
+      flushDueAt = null;
       void flushBatch();
     }, delayMs);
   };
@@ -1472,7 +1488,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           if (evName === "wake") {
             const wake = parsed as unknown as WakeEventMsg;
             if (wakeQueue.enqueue(wake, projectState.lastEventId)) {
-              scheduleFlush();
+              scheduleFlush(computeWakeDebounceMs([wake], debounceMs));
             }
           }
         } catch {

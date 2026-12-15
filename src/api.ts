@@ -1,4 +1,5 @@
 import type {
+  AgentRun,
   ApiTokenInfo,
   AssignedIssueSummary,
   BillingStatus,
@@ -234,7 +235,7 @@ export const api = {
       },
     ),
   wakeClaire: (projectId: string, prompt?: string) =>
-    request<{ woken: boolean; message?: string }>(
+    request<{ woken: boolean; message?: string; run?: AgentRun | null }>(
       `/api/projects/${projectId}/wake`,
       {
         method: "POST",

@@ -31,7 +31,7 @@ import type {
   ProjectDetail,
   ProjectSummary,
 } from "./types";
-import { formatUserHandle } from "./lib/format";
+import { formatTokenCount, formatUserHandle } from "./lib/format";
 import { isAssignedToOwner } from "./lib/issues";
 import { isRunActive } from "./lib/runs";
 import {
@@ -1215,6 +1215,25 @@ export const App = () => {
   const myOpenIssuesCount = openIssues.filter((i) =>
     isAssignedToOwner(i, userEmail),
   ).length;
+  const activeClaireRun =
+    activeDetail?.runs.find((r) => isRunActive(r, clockNow)) ?? null;
+  const projectUsage = activeDetail?.usage ?? null;
+  const primaryUsage =
+    projectUsage && projectUsage.allTime.totalTokens > 0
+      ? projectUsage.last24h.totalTokens > 0
+        ? { label: "24h", totalTokens: projectUsage.last24h.totalTokens }
+        : projectUsage.last7d.totalTokens > 0
+          ? { label: "7d", totalTokens: projectUsage.last7d.totalTokens }
+          : { label: "all", totalTokens: projectUsage.allTime.totalTokens }
+      : null;
+  const usageTooltip =
+    projectUsage && projectUsage.allTime.totalTokens > 0
+      ? [
+          `24h: ${formatTokenCount(projectUsage.last24h.totalTokens)} (${formatTokenCount(projectUsage.last24h.inputTokens + projectUsage.last24h.outputTokens)} in/out)`,
+          `7d: ${formatTokenCount(projectUsage.last7d.totalTokens)}`,
+          `All time: ${formatTokenCount(projectUsage.allTime.totalTokens)}`,
+        ].join(" · ")
+      : undefined;
 
   const handleRetryLoad = () => {
     if (projectsError && projects.length === 0) {
@@ -1698,40 +1717,6 @@ export const App = () => {
               >
                 <HelpCircle className="w-4 h-4" />
               </button>
-
-              {isProjectAdmin && project.status !== "killed" && (
-                <button
-                  type="button"
-                  disabled={togglingPause}
-                  onClick={() =>
-                    void handleToggleProjectStatus(
-                      project.id,
-                      project.status === "paused" ? "active" : "paused",
-                    )
-                  }
-                  className={`p-2 rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
-                    project.status === "paused"
-                      ? "text-amber-600 hover:text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:hover:text-amber-300 dark:hover:bg-amber-950/40"
-                      : "text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900"
-                  }`}
-                  title={
-                    project.status === "paused"
-                      ? "Resume project"
-                      : "Pause project"
-                  }
-                  aria-label={
-                    project.status === "paused"
-                      ? "Resume project"
-                      : "Pause project"
-                  }
-                >
-                  {project.status === "paused" ? (
-                    <Play className="w-4 h-4" />
-                  ) : (
-                    <Pause className="w-4 h-4" />
-                  )}
-                </button>
-              )}
 
               {isProjectAdmin && (
                 <button
@@ -2312,7 +2297,7 @@ export const App = () => {
             className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
               isMobileChromeCollapsed
                 ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-                : "max-h-24 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
+                : "max-h-36 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
             }`}
           >
             <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-4">
@@ -2413,20 +2398,83 @@ export const App = () => {
                 })}
               </div>
 
-              {project.status === "active" ? (
-                <div className="hidden sm:flex items-center gap-2 shrink-0">
-                  <NextWakeupBadge
-                    upcomingWakeups={upcomingWakeups}
-                    isClaireActive={hasRunningAgents}
-                    now={clockNow}
-                    onOpenIssueNumber={(num) => {
-                      setActiveTab("issues");
-                      setSelectedIssueNumber(num);
-                      syncUrl(project.slug, "issues", num, "push");
-                      refreshActiveProject(project.id);
-                    }}
-                    onWakeClaire={() => setShowCommandPalette(true)}
-                  />
+              <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+                {project.status === "active" &&
+                  (hasRunningAgents ? (
+                    <button
+                      type="button"
+                      onClick={() => navigateTab("events")}
+                      title={activeClaireRun?.currentStep ?? "Claire is working"}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                      />
+                      <span>Working</span>
+                    </button>
+                  ) : (
+                    <NextWakeupBadge
+                      upcomingWakeups={upcomingWakeups}
+                      isClaireActive={hasRunningAgents}
+                      now={clockNow}
+                      onOpenIssueNumber={(num) => {
+                        setActiveTab("issues");
+                        setSelectedIssueNumber(num);
+                        syncUrl(project.slug, "issues", num, "push");
+                        refreshActiveProject(project.id);
+                      }}
+                      onWakeClaire={() => setShowCommandPalette(true)}
+                    />
+                  ))}
+
+                {primaryUsage && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTab("events")}
+                    title={usageTooltip}
+                    className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono tabular-nums text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                  >
+                    {formatTokenCount(primaryUsage.totalTokens)} · {primaryUsage.label}
+                  </button>
+                )}
+
+                {isProjectAdmin && project.status !== "killed" && (
+                  <button
+                    type="button"
+                    disabled={togglingPause}
+                    onClick={() =>
+                      void handleToggleProjectStatus(
+                        project.id,
+                        project.status === "paused" ? "active" : "paused",
+                      )
+                    }
+                    title={
+                      project.status === "paused"
+                        ? "Resume project"
+                        : "Pause project"
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 shrink-0 ${
+                      project.status === "paused"
+                        ? "border-amber-300/90 bg-amber-50/70 text-amber-800 hover:bg-amber-100/80 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/50"
+                        : "border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600"
+                    }`}
+                  >
+                    {project.status === "paused" ? (
+                      <>
+                        <Play className="w-3 h-3 shrink-0" />
+                        <span>{togglingPause ? "Resuming…" : "Resume"}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3 h-3 shrink-0" />
+                        <span>{togglingPause ? "Pausing…" : "Pause"}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {project.status === "active" ? (
                   <button
                     type="button"
                     data-tour="ask-claire"
@@ -2440,9 +2488,7 @@ export const App = () => {
                       {shortcutLabel}
                     </kbd>
                   </button>
-                </div>
-              ) : projects.length > 1 ? (
-                <div className="hidden sm:flex items-center gap-2 shrink-0">
+                ) : projects.length > 1 ? (
                   <button
                     type="button"
                     onClick={() => setShowCommandPalette(true)}
@@ -2454,9 +2500,57 @@ export const App = () => {
                       {shortcutLabel}
                     </kbd>
                   </button>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
+
+            {(hasRunningAgents ||
+              Boolean(primaryUsage) ||
+              (isProjectAdmin && project.status === "active")) && (
+              <div className="sm:hidden border-t border-neutral-100/80 dark:border-neutral-800/70">
+                <div className="max-w-3xl mx-auto px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {project.status === "active" && hasRunningAgents && (
+                      <button
+                        type="button"
+                        onClick={() => navigateTab("events")}
+                        title={activeClaireRun?.currentStep ?? "Claire is working"}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-800 cursor-pointer shrink-0"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                        />
+                        <span>Working</span>
+                      </button>
+                    )}
+                    {primaryUsage && (
+                      <button
+                        type="button"
+                        onClick={() => navigateTab("events")}
+                        title={usageTooltip}
+                        className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 border border-neutral-200/80 dark:border-neutral-800 cursor-pointer shrink-0"
+                      >
+                        {formatTokenCount(primaryUsage.totalTokens)} · {primaryUsage.label}
+                      </button>
+                    )}
+                  </div>
+                  {isProjectAdmin && project.status === "active" && (
+                    <button
+                      type="button"
+                      disabled={togglingPause}
+                      onClick={() =>
+                        void handleToggleProjectStatus(project.id, "paused")
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer disabled:opacity-40 shrink-0"
+                    >
+                      <Pause className="w-3 h-3 shrink-0" />
+                      <span>{togglingPause ? "Pausing…" : "Pause"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </nav>
 
           {/* Single active view */}
@@ -2669,8 +2763,28 @@ export const App = () => {
             if (!res.woken) {
               throw new Error(res.message || "Could not queue request for agent.");
             }
-            await loadDetail(targetProjectId, false);
-            const hasWatcher = (activeDetail?.connectedWatchers?.length ?? 0) > 0;
+            if (res.run) {
+              setClockNow(Date.now());
+              setDetail((prev) => {
+                if (!prev || prev.project.id !== targetProjectId) return prev;
+                const without = prev.runs.filter((r) => r.id !== res.run!.id);
+                return { ...prev, runs: [res.run!, ...without] };
+              });
+              updateCachedProjectDetail(
+                detailCacheRef.current,
+                targetProjectId,
+                (cached) => {
+                  const without = cached.runs.filter(
+                    (r) => r.id !== res.run!.id,
+                  );
+                  return { ...cached, runs: [res.run!, ...without] };
+                },
+              );
+            }
+            void loadDetail(targetProjectId, false).catch(() => {});
+            const hasWatcher =
+              Boolean(res.run) ||
+              (activeDetail?.connectedWatchers?.length ?? 0) > 0;
             flash(hasWatcher ? "Sent to agent" : "Queued (no agent connected yet)");
           }}
           onBroadcastToAllProjects={async (prompt) => {

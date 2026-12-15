@@ -1038,7 +1038,10 @@ export const registerControlPlaneRoutes = (
   app.post("/api/projects/:id/events/ack", async (c) => {
     const access = await deps.getProjectAccess(c, c.req.param("id"));
     if (!access) return c.json({ error: "Project not found" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { eventId?: number };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      eventId?: number;
+      turnFinished?: boolean;
+    };
     const eventId = Number(body.eventId ?? 0);
     if (!Number.isFinite(eventId) || eventId < 0) {
       return c.json({ error: "Valid eventId is required" }, 400);
@@ -1048,6 +1051,14 @@ export const registerControlPlaneRoutes = (
       access.project.id,
       eventId,
     );
+    if (body.turnFinished === true) {
+      await finishAgentRun(c.env.DB, {
+        projectId: access.project.id,
+        role: "claire",
+        status: "done",
+        summary: "Turn completed",
+      }).catch(() => {});
+    }
     return c.json({ ok: true, ackedEventId });
   });
 
