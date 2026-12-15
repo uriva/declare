@@ -205,5 +205,39 @@ dcl movie save --file highlights.json
 dcl finish --summary "..." [--active-issues 3,7]
 
 # Single-threaded event watcher (watches all active projects by default; 1 persistent thread per project; auto-detects agy, claude, codex, gemini, opencode, or t3)
-dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--debounce 5] [--worktree main] [--takeover] [--inline-skill] [--cmd "<custom command>"]
+dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--worktree main] [--takeover] [--inline-skill] [--cmd "<custom command>"]
 ```
+
+---
+
+## 4. HTTP API Reference
+
+Base URL: `https://your-declare-url`
+
+Authenticate all `/api/*` endpoints with an API token created in **Account → API Tokens**:
+```http
+Authorization: Bearer dcl_...
+```
+Optional header: `X-Declare-Agent: <name>`. Project `:id` accepts either the project ID (`prj_...`) or project slug.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/projects` | List projects you have access to (includes status, issue counts, and usage rollups) |
+| `GET /api/projects/:id/state` | Compact project state (document, open issues, locks, webhooks, schedules, recent events); `?includeFullDocument=true` for full raw doc |
+| `PATCH /api/projects/:id/settings` | Update project settings or pause/resume (`{"status":"paused"}` or `{"status":"active"}`) |
+| `GET /api/projects/:id/doc` | Read document (`?page=...`, `?version=N`, `?offset=`, `?limit=`) |
+| `GET /api/projects/:id/issues/:ref` | Read issue by number or ID (`?includeProposedDocEdit=true`) |
+| `POST /api/projects/:id/agent/:action` | Agent actions: `update_document`, `open_issue`, `comment_issue`, `close_issue`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` |
+| `POST /api/projects/:id/events` | Inject an external event into the Event Log (`{"summary":"...", "action?":"external.event", "actor?":"...", "targetType?":"...", "targetId?":"...", "metadata?":{...}, "wake?":false}`) — quiet by default (0 agent tokens) |
+| `GET /api/projects/:id/events/wake` | Poll wake events (`?afterId=N&limit=50`) |
+| `GET /api/projects/:id/events/stream` | Single-agent SSE wake stream (`?watcherId=...&watcherLabel=...&afterId=N&takeover=true`) |
+| `POST /api/projects/:id/events/ack` | Advance server-side event cursor (`{"eventId":N}`) |
+| `POST /api/projects/:id/events/disconnect` | Release active watcher lease (`{"watcherId":"..."}`) |
+| `GET /api/projects/:id/vault` | List Vault secret names and allowed hosts (values are never returned) |
+| `POST /api/projects/:id/vault/proxy` | Host-scoped HTTPS proxy with `{{SECRET_NAME}}` / `{{base64:...}}` substitution, response scrubbing, and Event Log audit |
+| `GET /api/projects/:id/usage` | Per-project token usage summary (24h, 7d, all time, per-model breakdown) |
+| `POST /api/projects/:id/usage` | Record turn token usage (`harness`, `model`, `inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, `costUsd?`, `durationMs?`, `subagentCount?`) |
+| `GET /api/projects/:id/locks` | List active cooperative TTL locks |
+| `POST /api/projects/:id/locks/{acquire,renew,release}` | Manage cooperative TTL locks (`{"scope":"...", "note?":"...", "ttlSeconds?":900, "force?":false}`) |
+| `GET / POST / DELETE /api/projects/:id/webhooks` | Manage hosted webhooks (`POST /hooks/:token` public receiver with optional HMAC + Safescript filter; return `{ log: true, notify: false, summary: "..." }` to log without waking) |
+| `GET / POST / DELETE /api/projects/:id/schedules` | Manage recurring D1 schedules (`name`, `prompt`, `intervalMinutes`) |

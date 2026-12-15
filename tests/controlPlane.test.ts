@@ -12,6 +12,7 @@ import {
   acquireProjectLock,
   buildCliInstallPowerShellScript,
   buildCliInstallScript,
+  buildLlmsTxt,
   claimProjectWatcher,
   executeWebhookSafescriptFilter,
   getProjectAgentState,
@@ -642,5 +643,24 @@ describe("single-agent project lease & server-side event cursor", () => {
         "ext",
       ),
     ).toMatchObject({ ok: false });
+  });
+
+  it("renders /llms.txt from SKILL.md without frontmatter and with live instance origin", () => {
+    const sampleSkill = `---
+name: declare
+description: Test skill
+---
+
+# declare — Test
+
+Install: \`curl -fsSL https://your-declare-url/install.sh | sh\`
+Login: \`dcl login --url https://your-declare-url --token dcl_...\`
+`;
+    const rendered = buildLlmsTxt(sampleSkill, "https://declare.uriv.me/");
+    expect(rendered).not.toContain("name: declare");
+    expect(rendered).not.toContain("https://your-declare-url");
+    expect(rendered).toContain("https://declare.uriv.me/cli/SKILL.md");
+    expect(rendered).toContain("curl -fsSL https://declare.uriv.me/install.sh | sh");
+    expect(rendered).toContain("dcl login --url https://declare.uriv.me --token dcl_...");
   });
 });

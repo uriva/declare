@@ -46,6 +46,7 @@ export default defineConfig({
       "/hooks": "http://localhost:8787",
       "/install.sh": "http://localhost:8787",
       "/install.ps1": "http://localhost:8787",
+      "/llms.txt": "http://localhost:8787",
       "/webhooks": "http://localhost:8787",
       "/tools": "http://localhost:8787",
     },

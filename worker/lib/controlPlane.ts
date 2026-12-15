@@ -1366,3 +1366,29 @@ Write-Host "  dcl login --url $BaseUrl --token <YOUR_TOKEN>"
 Write-Host "  dcl watch"
 `;
 };
+
+export const buildLlmsTxt = (skillMarkdown: string, origin: string): string => {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const body = skillMarkdown
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "")
+    .replace(/https:\/\/your-declare-url/g, cleanOrigin)
+    .trim();
+
+  return [
+    "# declare",
+    "",
+    "> Declarative project control plane — living Goals/Constraints/Strategy documents, plain-English issues, host-scoped Vault HTTP proxy, Event Log injection, hosted webhooks, and recurring schedules.",
+    "",
+    "## Quick Links",
+    `- Instance: ${cleanOrigin}`,
+    `- Agent Skill (raw): ${cleanOrigin}/cli/SKILL.md`,
+    `- CLI source: ${cleanOrigin}/cli/dcl.ts`,
+    `- Install (macOS / Linux): \`curl -fsSL ${cleanOrigin}/install.sh | sh\``,
+    `- Install (Windows PowerShell): \`irm ${cleanOrigin}/install.ps1 | iex\``,
+    "",
+    "---",
+    "",
+    body,
+    "",
+  ].join("\n");
+};

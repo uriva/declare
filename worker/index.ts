@@ -48,6 +48,7 @@ import {
 import {
   buildCliInstallPowerShellScript,
   buildCliInstallScript,
+  buildLlmsTxt,
   getLatestWakeEventId,
   listActiveProjectLocks,
   listConnectedAgentWatchers,
@@ -1908,6 +1909,24 @@ app.get("/install.ps1", (c) => {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
+    },
+  });
+});
+
+// LLM-friendly documentation generated directly from the single-source SKILL.md
+app.get("/llms.txt", async (c) => {
+  const skillUrl = new URL("/cli/SKILL.md", c.req.url);
+  const assetRes = await c.env.ASSETS.fetch(new Request(skillUrl.toString()));
+  if (!assetRes.ok) {
+    return c.text("Documentation unavailable", 503);
+  }
+  const skillMarkdown = await assetRes.text();
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  return new Response(buildLlmsTxt(skillMarkdown, origin), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
     },
   });
 });
