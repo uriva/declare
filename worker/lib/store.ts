@@ -19,6 +19,8 @@ import type {
   ProjectSummary,
   PublicMovieDiffEntry,
   PublicMoviePayload,
+  VaultAccessLog,
+  VaultAccessLogAction,
   VaultSecret,
 } from "../../src/types";
 import { computeIssueUnread } from "../../src/lib/unread";
@@ -1891,7 +1893,11 @@ export const listEvents = async (
 ): Promise<LedgerEvent[]> => {
   const { results } = await db
     .prepare(
-      "SELECT * FROM events WHERE project_id = ? ORDER BY timestamp DESC LIMIT ?",
+      `SELECT * FROM events
+       WHERE project_id = ?
+         AND action NOT IN ('vault.proxy', 'vault.proxy_blocked')
+       ORDER BY timestamp DESC
+       LIMIT ?`,
     )
     .bind(projectId, limit)
     .all();
@@ -2152,6 +2158,160 @@ export const deleteVaultSecret = async (
   });
 
   return { name, event };
+};
+
+const parseSecretsUsedJson = (raw: unknown): string[] => {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s): s is string => typeof s === "string")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+const parseMetadataJson = (raw: unknown): Record<string, unknown> | null => {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const mapVaultAccessLog = (r: Row): VaultAccessLog => ({
+  id: String(r.id),
+  projectId: String(r.project_id),
+  timestamp: Number(r.timestamp),
+  actor: String(r.actor),
+  action:
+    String(r.action) === "vault.proxy_blocked"
+      ? "vault.proxy_blocked"
+      : "vault.proxy",
+  method: r.method ? String(r.method) : null,
+  host: r.host ? String(r.host) : null,
+  path: r.path ? String(r.path) : null,
+  status:
+    r.status !== null && r.status !== undefined && Number.isFinite(Number(r.status))
+      ? Number(r.status)
+      : null,
+  secretsUsed: parseSecretsUsedJson(r.secrets_used_json),
+  errorCode: r.error_code ? String(r.error_code) : null,
+  summary: String(r.summary),
+  metadata: parseMetadataJson(r.metadata_json),
+});
+
+export const appendVaultAccessLog = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    actor: string;
+    action: VaultAccessLogAction;
+    method?: string | null;
+    host?: string | null;
+    path?: string | null;
+    status?: number | null;
+    secretsUsed?: string[];
+    errorCode?: string | null;
+    summary: string;
+    metadata?: Record<string, unknown> | null;
+  },
+): Promise<VaultAccessLog> => {
+  const id = newId("val");
+  const timestamp = Date.now();
+  const secretsUsed = (input.secretsUsed ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const metadataJson = input.metadata ? JSON.stringify(input.metadata) : null;
+
+  await db
+    .prepare(
+      `INSERT INTO vault_access_logs
+       (id, project_id, timestamp, actor, action, method, host, path, status, secrets_used_json, error_code, summary, metadata_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      input.projectId,
+      timestamp,
+      input.actor,
+      input.action,
+      input.method ?? null,
+      input.host ?? null,
+      input.path ?? null,
+      input.status ?? null,
+      JSON.stringify(secretsUsed),
+      input.errorCode ?? null,
+      input.summary,
+      metadataJson,
+    )
+    .run();
+
+  return {
+    id,
+    projectId: input.projectId,
+    timestamp,
+    actor: input.actor,
+    action: input.action,
+    method: input.method ?? null,
+    host: input.host ?? null,
+    path: input.path ?? null,
+    status: input.status ?? null,
+    secretsUsed,
+    errorCode: input.errorCode ?? null,
+    summary: input.summary,
+    metadata: input.metadata ?? null,
+  };
+};
+
+export const listVaultAccessLogs = async (
+  db: D1Database,
+  projectId: string,
+  opts?: { limit?: number; secretName?: string | null },
+): Promise<VaultAccessLog[]> => {
+  const rawLimit = opts?.limit ?? 150;
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(500, Math.floor(rawLimit)))
+    : 150;
+  const cleanSecret = opts?.secretName?.trim().toLowerCase() ?? "";
+
+  try {
+    const { results } = cleanSecret
+      ? await db
+          .prepare(
+            `SELECT * FROM vault_access_logs
+             WHERE project_id = ?
+               AND json_valid(secrets_used_json)
+               AND EXISTS (
+                 SELECT 1 FROM json_each(secrets_used_json) WHERE lower(value) = ?
+               )
+             ORDER BY timestamp DESC
+             LIMIT ?`,
+          )
+          .bind(projectId, cleanSecret, limit)
+          .all()
+      : await db
+          .prepare(
+            `SELECT * FROM vault_access_logs
+             WHERE project_id = ?
+             ORDER BY timestamp DESC
+             LIMIT ?`,
+          )
+          .bind(projectId, limit)
+          .all();
+    return (results as Row[]).map(mapVaultAccessLog);
+  } catch {
+    // Gracefully handle pre-migration DBs/mocks
+    return [];
+  }
 };
 
 // --- Live Agent Activity Runs ---
@@ -2995,7 +3155,11 @@ export const saveProjectMovieHighlights = async (
       .bind(input.projectId)
       .first(),
     db
-      .prepare("SELECT COUNT(*) AS cnt FROM events WHERE project_id = ?")
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM events
+         WHERE project_id = ?
+           AND action NOT IN ('vault.proxy', 'vault.proxy_blocked')`,
+      )
       .bind(input.projectId)
       .first(),
   ]);
@@ -3422,6 +3586,8 @@ const NOISY_MOVIE_EVENT_ACTIONS = new Set([
   "email.failed",
   "claire.woken",
   "claire.finished",
+  "vault.proxy",
+  "vault.proxy_blocked",
 ]);
 
 export const buildMovieMaterialDigest = async (

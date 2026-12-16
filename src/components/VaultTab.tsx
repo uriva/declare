@@ -1,14 +1,27 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Pencil, Trash2 } from "lucide-react";
-import type { VaultSecret } from "../types";
-import { formatFullTimestamp, formatTimestamp } from "../lib/format";
+import type { VaultAccessLog, VaultSecret } from "../types";
+import { api } from "../api";
+import {
+  formatFullTimestamp,
+  formatTimestamp,
+  formatUserHandle,
+} from "../lib/format";
 import {
   appendSuggestedHost,
   inferHostsFromSecretValue,
   parseVaultHosts,
 } from "../lib/vaultHosts";
+import {
+  filterVaultAccessLogs,
+  formatVaultAccessErrorCode,
+} from "../lib/vaultLogs";
+import { ToolbarSearchInput } from "./ToolbarSearchInput";
+
+type VaultSubTab = "secrets" | "logs";
 
 interface VaultTabProps {
+  projectId: string;
   secrets: VaultSecret[];
   isKilled: boolean;
   onAdd: (input: { name: string; value: string; hosts: string[] }) => Promise<void>;
@@ -16,13 +29,28 @@ interface VaultTabProps {
   onDelete: (secretId: string) => Promise<void>;
 }
 
+const getStatusBadgeClasses = (status: number): string => {
+  if (status >= 200 && status < 300) {
+    return "bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300";
+  }
+  if (status >= 400 && status < 500) {
+    return "bg-amber-500/15 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300";
+  }
+  if (status >= 500) {
+    return "bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300";
+  }
+  return "bg-neutral-100 text-neutral-700 dark:bg-[#1c1c1c] dark:text-neutral-300";
+};
+
 export const VaultTab = ({
+  projectId,
   secrets,
   isKilled,
   onAdd,
   onUpdateHosts,
   onDelete,
 }: VaultTabProps) => {
+  const [subTab, setSubTab] = useState<VaultSubTab>("secrets");
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [hostsText, setHostsText] = useState("");
@@ -33,6 +61,94 @@ export const VaultTab = ({
   const [savingHostsId, setSavingHostsId] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [logs, setLogs] = useState<VaultAccessLog[]>([]);
+  const [logsLoaded, setLogsLoaded] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [logQuery, setLogQuery] = useState("");
+  const [onlyBlocked, setOnlyBlocked] = useState(false);
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const fetchSeqRef = useRef(0);
+
+  useEffect(() => {
+    fetchSeqRef.current += 1;
+    setSubTab("secrets");
+    setLogs([]);
+    setLogsLoaded(false);
+    setLogsError(null);
+    setLogQuery("");
+    setOnlyBlocked(false);
+    setExpandedLogId(null);
+    setEditingId(null);
+    setEditingHostsText("");
+    setEditError(null);
+    setError(null);
+  }, [projectId]);
+
+  const fetchLogs = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
+    try {
+      const res = await api.listVaultLogs(projectId);
+      if (fetchSeqRef.current !== seq) return;
+      setLogs(res.logs);
+      setLogsLoaded(true);
+      setLogsError(null);
+      setNow(Date.now());
+    } catch (err) {
+      if (fetchSeqRef.current !== seq) return;
+      setLogsLoaded(true);
+      setLogsError(
+        err instanceof Error ? err.message : "Failed to load vault access log",
+      );
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    if (subTab !== "logs") return;
+    void fetchLogs();
+
+    const pollTimer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void fetchLogs();
+    }, 5000);
+
+    const clockTimer = setInterval(() => {
+      setNow(Date.now());
+    }, 30_000);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void fetchLogs();
+      }
+    };
+
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+
+    return () => {
+      clearInterval(pollTimer);
+      clearInterval(clockTimer);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [subTab, fetchLogs]);
+
+  const blockedCount = useMemo(
+    () => logs.filter((l) => l.action === "vault.proxy_blocked").length,
+    [logs],
+  );
+
+  useEffect(() => {
+    if (blockedCount === 0 && onlyBlocked) {
+      setOnlyBlocked(false);
+    }
+  }, [blockedCount, onlyBlocked]);
+
+  const filteredLogs = useMemo(
+    () => filterVaultAccessLogs(logs, { query: logQuery, onlyBlocked }),
+    [logs, logQuery, onlyBlocked],
+  );
 
   const hostSuggestion = useMemo(
     () => inferHostsFromSecretValue(value),
@@ -111,255 +227,456 @@ export const VaultTab = ({
     }
   };
 
+  const isLogFiltered = Boolean(logQuery.trim()) || onlyBlocked;
+
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="max-w-3xl mx-auto px-6 py-6 space-y-4">
-        {!isKilled && (
-        <div
-          role="group"
-          aria-label="Add secret"
-          className="p-4 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] space-y-3"
-        >
-          <div className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-            Add secret
-          </div>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-            Post-quantum encrypted at rest (HKDF-SHA-256 + AES-256-GCM with
-            per-secret salt &amp; IV). Plaintext is never shown again; Claire
-            sees names and host scopes only.
-          </p>
-
-          <input
-            type="text"
-            name="vault_key_label"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={handleFieldKeyDown}
-            placeholder="Name (e.g. GITHUB_TOKEN, POSTHOG_API_KEY)"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-            className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
-          />
-
-          <input
-            type="text"
-            name="vault_token_payload"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={handleFieldKeyDown}
-            placeholder="Secret value"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-            className="vault-secret-mask w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
-          />
-
-          <input
-            type="text"
-            name="vault_allowed_hosts"
-            value={hostsText}
-            onChange={(e) => setHostsText(e.target.value)}
-            onKeyDown={handleFieldKeyDown}
-            placeholder="Allowed hosts (e.g. api.github.com, github.com)"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-            className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
-          />
-
-          {hostSuggestion && (
-            <div className="flex items-center flex-wrap gap-1.5 text-xs">
-              <span className="text-neutral-500 dark:text-neutral-400">
-                Detected {hostSuggestion.provider} ·
-              </span>
-              {hostSuggestion.hosts.map((host) => {
-                const alreadyAdded = currentHostsLower.has(host.toLowerCase());
-                return (
-                  <button
-                    key={host}
-                    type="button"
-                    disabled={alreadyAdded}
-                    onClick={() =>
-                      setHostsText((curr) => appendSuggestedHost(curr, host))
-                    }
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[11px] border transition-colors ${
-                      alreadyAdded
-                        ? "border-neutral-200 dark:border-neutral-800 text-neutral-400 dark:text-neutral-500 cursor-default"
-                        : "border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-black hover:text-black dark:hover:border-white dark:hover:text-white cursor-pointer"
-                    }`}
-                  >
-                    {alreadyAdded ? (
-                      <>
-                        <Check className="w-3 h-3" />
-                        {host}
-                      </>
-                    ) : (
-                      <>+ {host}</>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {error && (
-            <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
-          )}
-
-          <div className="flex justify-end pt-1">
+    <div className="flex flex-col h-full min-w-0 overflow-x-hidden">
+      <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 min-h-[52px] py-2.5 flex items-center justify-between gap-2 sm:gap-4 flex-wrap">
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616] shrink-0">
             <button
               type="button"
-              onClick={() => void handleSubmit()}
-              disabled={!name.trim() || !value.trim() || saving}
-              className="px-4 py-1.5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
+              onClick={() => setSubTab("secrets")}
+              className={`px-3 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                subTab === "secrets"
+                  ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                  : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+              }`}
             >
-              {saving ? "Saving…" : "Save secret"}
+              Secrets
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("logs")}
+              className={`px-3 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                subTab === "logs"
+                  ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                  : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+              }`}
+            >
+              Access log
             </button>
           </div>
-        </div>
-      )}
 
-      {secrets.length === 0 ? (
-        <div className="text-center py-10 px-4 text-sm text-neutral-400 dark:text-neutral-500">
-          Vault is empty. Claire will open a permission issue when she needs a
-          token.
+          {subTab === "logs" && (
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 justify-end">
+              <ToolbarSearchInput
+                value={logQuery}
+                onChange={setLogQuery}
+                placeholder="Search access log… (/)"
+                ariaLabel="Search vault access log"
+                className="flex-1 min-w-0 sm:flex-none"
+              />
+              {blockedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyBlocked((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full border transition-colors cursor-pointer shrink-0 ${
+                    onlyBlocked
+                      ? "bg-red-600 text-white border-red-600 dark:bg-red-500 dark:text-white dark:border-red-500"
+                      : "border-neutral-200 dark:border-neutral-800 text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white"
+                  }`}
+                >
+                  <span>Blocked</span>
+                  <span className="font-mono text-[11px] opacity-80">
+                    {blockedCount}
+                  </span>
+                </button>
+              )}
+              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                {isLogFiltered
+                  ? `${filteredLogs.length} / ${logs.length}`
+                  : `${logs.length} ${logs.length === 1 ? "call" : "calls"}`}
+              </span>
+            </div>
+          )}
         </div>
-      ) : (
-        <div className="space-y-2.5">
-          {secrets.map((sec) => {
-            const isEditing = editingId === sec.id;
-            const isSavingHosts = savingHostsId === sec.id;
-            return (
+      </div>
+
+      <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
+        {subTab === "secrets" ? (
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-6 space-y-4">
+            {!isKilled && (
               <div
-                key={sec.id}
-                className="px-4 py-3.5 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] space-y-2.5"
+                role="group"
+                aria-label="Add secret"
+                className="p-4 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] space-y-3"
               >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <span className="font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                        {sec.name}
-                      </span>
-                      <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
-                        {sec.hint}
+                <div className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                  Add secret
+                </div>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Post-quantum encrypted at rest (HKDF-SHA-256 + AES-256-GCM with
+                  per-secret salt &amp; IV). Plaintext is never shown again; Claire
+                  sees names and host scopes only.
+                </p>
+
+                <input
+                  type="text"
+                  name="vault_key_label"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  onKeyDown={handleFieldKeyDown}
+                  placeholder="Name (e.g. GITHUB_TOKEN, POSTHOG_API_KEY)"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                />
+
+                <input
+                  type="text"
+                  name="vault_token_payload"
+                  value={value}
+                  onChange={(e) => setValue(e.target.value)}
+                  onKeyDown={handleFieldKeyDown}
+                  placeholder="Secret value"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  className="vault-secret-mask w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                />
+
+                <input
+                  type="text"
+                  name="vault_allowed_hosts"
+                  value={hostsText}
+                  onChange={(e) => setHostsText(e.target.value)}
+                  onKeyDown={handleFieldKeyDown}
+                  placeholder="Allowed hosts (e.g. api.github.com, github.com)"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                />
+
+                {hostSuggestion && (
+                  <div className="flex items-center flex-wrap gap-1.5 text-xs">
+                    <span className="text-neutral-500 dark:text-neutral-400">
+                      Detected {hostSuggestion.provider} ·
+                    </span>
+                    {hostSuggestion.hosts.map((host) => {
+                      const alreadyAdded = currentHostsLower.has(host.toLowerCase());
+                      return (
+                        <button
+                          key={host}
+                          type="button"
+                          disabled={alreadyAdded}
+                          onClick={() =>
+                            setHostsText((curr) => appendSuggestedHost(curr, host))
+                          }
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[11px] border transition-colors ${
+                            alreadyAdded
+                              ? "border-neutral-200 dark:border-neutral-800 text-neutral-400 dark:text-neutral-500 cursor-default"
+                              : "border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-black hover:text-black dark:hover:border-white dark:hover:text-white cursor-pointer"
+                          }`}
+                        >
+                          {alreadyAdded ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              {host}
+                            </>
+                          ) : (
+                            <>+ {host}</>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {error && (
+                  <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+                )}
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSubmit()}
+                    disabled={!name.trim() || !value.trim() || saving}
+                    className="px-4 py-1.5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
+                  >
+                    {saving ? "Saving…" : "Save secret"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {secrets.length === 0 ? (
+              <div className="text-center py-10 px-4 text-sm text-neutral-400 dark:text-neutral-500">
+                Vault is empty. Claire will open a permission issue when she needs a
+                token.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {secrets.map((sec) => {
+                  const isEditing = editingId === sec.id;
+                  const isSavingHosts = savingHostsId === sec.id;
+                  return (
+                    <div
+                      key={sec.id}
+                      className="px-4 py-3.5 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2.5 flex-wrap">
+                            <span className="font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                              {sec.name}
+                            </span>
+                            <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
+                              {sec.hint}
+                            </span>
+                            <span
+                              title={`Added ${formatFullTimestamp(sec.createdAt)}`}
+                              className="font-mono text-xs text-neutral-400 dark:text-neutral-500"
+                            >
+                              · {formatTimestamp(sec.createdAt)}
+                            </span>
+                          </div>
+                          {!isEditing && (
+                            <div className="font-mono text-xs text-neutral-400 dark:text-neutral-500 truncate">
+                              {sec.hosts.length > 0
+                                ? sec.hosts.join(", ")
+                                : "No allowed hosts"}
+                            </div>
+                          )}
+                        </div>
+
+                        {!isKilled && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isEditing
+                                  ? cancelEditingHosts()
+                                  : startEditingHosts(sec)
+                              }
+                              disabled={isSavingHosts || deletingId === sec.id}
+                              className="p-2 rounded-full text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 disabled:opacity-30 cursor-pointer"
+                              title="Edit allowed hosts"
+                              aria-label={`Edit allowed hosts for ${sec.name}`}
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(sec.id)}
+                              disabled={deletingId === sec.id || isSavingHosts}
+                              className="p-2 rounded-full text-neutral-400 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-30 cursor-pointer"
+                              title="Remove secret"
+                              aria-label={`Remove ${sec.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {isEditing && !isKilled && (
+                        <div className="space-y-2 pt-0.5">
+                          <input
+                            type="text"
+                            name="vault_edit_allowed_hosts"
+                            value={editingHostsText}
+                            onChange={(e) => setEditingHostsText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleSaveHosts(sec);
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                cancelEditingHosts();
+                              }
+                            }}
+                            placeholder="Allowed hosts (e.g. api.github.com, github.com)"
+                            autoFocus
+                            autoComplete="off"
+                            autoCorrect="off"
+                            autoCapitalize="off"
+                            spellCheck={false}
+                            disabled={isSavingHosts}
+                            className="w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white disabled:opacity-50"
+                          />
+                          {editError && (
+                            <p className="text-xs text-red-600 dark:text-red-400">
+                              {editError}
+                            </p>
+                          )}
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={cancelEditingHosts}
+                              disabled={isSavingHosts}
+                              className="px-3 py-1 text-xs font-medium rounded-full text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 disabled:opacity-30 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveHosts(sec)}
+                              disabled={isSavingHosts}
+                              className="px-3.5 py-1 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
+                            >
+                              {isSavingHosts ? "Saving…" : "Save hosts"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : !logsLoaded ? (
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-12 text-center text-sm text-neutral-400 dark:text-neutral-500">
+            Loading vault access log…
+          </div>
+        ) : logsError && logs.length === 0 ? (
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-12 text-center space-y-3">
+            <p className="text-sm text-red-600 dark:text-red-400">{logsError}</p>
+            <button
+              type="button"
+              onClick={() => void fetchLogs()}
+              className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : logs.length === 0 ? (
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-12 text-center text-sm text-neutral-400 dark:text-neutral-500">
+            No vault proxy calls yet. Requests made via{" "}
+            <code className="font-mono text-xs">dcl vault proxy</code> appear here
+            instead of the main log.
+          </div>
+        ) : filteredLogs.length === 0 ? (
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-12 text-center text-sm text-neutral-400 dark:text-neutral-500">
+            No matching vault access logs.
+          </div>
+        ) : (
+          <div className="max-w-3xl mx-auto min-w-0 divide-y divide-neutral-100 dark:divide-neutral-800/70">
+            {filteredLogs.map((log) => {
+              const isOpen = expandedLogId === log.id;
+              const isBlocked = log.action === "vault.proxy_blocked";
+              const errorLabel = isBlocked
+                ? formatVaultAccessErrorCode(log.errorCode)
+                : null;
+
+              return (
+                <button
+                  key={log.id}
+                  type="button"
+                  onClick={() => setExpandedLogId(isOpen ? null : log.id)}
+                  className={`block w-full min-w-0 max-w-full text-left py-3.5 transition-colors cursor-pointer ${
+                    isBlocked
+                      ? "pl-3 sm:pl-[22px] pr-3.5 sm:pr-6 border-l-2 border-red-400 dark:border-red-500/70 bg-red-50/40 hover:bg-red-50/70 dark:bg-red-500/[0.05] dark:hover:bg-red-500/[0.09]"
+                      : "px-3.5 sm:px-6 hover:bg-neutral-50 dark:hover:bg-[#141414]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-mono mb-1 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                      <span
+                        title={formatFullTimestamp(log.timestamp)}
+                        className="text-neutral-400 dark:text-neutral-500 shrink-0"
+                      >
+                        {formatTimestamp(log.timestamp, now, { seconds: true })}
                       </span>
                       <span
-                        title={`Added ${formatFullTimestamp(sec.createdAt)}`}
-                        className="font-mono text-xs text-neutral-400 dark:text-neutral-500"
+                        title={log.actor}
+                        className={`px-2 py-0.5 rounded-full text-xs max-w-full truncate ${
+                          log.actor === "claire"
+                            ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                            : "bg-neutral-100 text-neutral-700 dark:bg-[#1c1c1c] dark:text-neutral-300"
+                        }`}
                       >
-                        · {formatTimestamp(sec.createdAt)}
+                        {formatUserHandle(log.actor)}
                       </span>
                     </div>
-                    {!isEditing && (
-                      <div className="font-mono text-xs text-neutral-400 dark:text-neutral-500 truncate">
-                        {sec.hosts.length > 0
-                          ? sec.hosts.join(", ")
-                          : "No allowed hosts"}
+
+                    {isBlocked ? (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-red-500/10 text-red-700 dark:bg-red-400/15 dark:text-red-300 shrink-0">
+                        blocked
+                      </span>
+                    ) : log.status != null ? (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-mono shrink-0 ${getStatusBadgeClasses(log.status)}`}
+                      >
+                        {log.status}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-2 flex-wrap min-w-0">
+                    {log.method && log.host ? (
+                      <span className="font-mono text-sm text-neutral-900 dark:text-neutral-100 [overflow-wrap:anywhere]">
+                        <span className="font-medium">{log.method}</span>{" "}
+                        {log.host}
+                        {log.path ?? ""}
+                      </span>
+                    ) : (
+                      <span className="text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed [overflow-wrap:anywhere]">
+                        {log.summary}
+                      </span>
+                    )}
+
+                    {log.secretsUsed.length > 0 && (
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {log.secretsUsed.map((secretName) => (
+                          <span
+                            key={secretName}
+                            className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-[#1c1c1c] text-neutral-600 dark:text-neutral-300"
+                          >
+                            {secretName}
+                          </span>
+                        ))}
                       </div>
                     )}
                   </div>
 
-                  {!isKilled && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          isEditing
-                            ? cancelEditingHosts()
-                            : startEditingHosts(sec)
-                        }
-                        disabled={isSavingHosts || deletingId === sec.id}
-                        className="p-2 rounded-full text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 disabled:opacity-30 cursor-pointer"
-                        title="Edit allowed hosts"
-                        aria-label={`Edit allowed hosts for ${sec.name}`}
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(sec.id)}
-                        disabled={deletingId === sec.id || isSavingHosts}
-                        className="p-2 rounded-full text-neutral-400 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-30 cursor-pointer"
-                        title="Remove secret"
-                        aria-label={`Remove ${sec.name}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                  {errorLabel && (
+                    <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                      {errorLabel}
+                    </p>
                   )}
-                </div>
 
-                {isEditing && !isKilled && (
-                  <div className="space-y-2 pt-0.5">
-                    <input
-                      type="text"
-                      name="vault_edit_allowed_hosts"
-                      value={editingHostsText}
-                      onChange={(e) => setEditingHostsText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void handleSaveHosts(sec);
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          cancelEditingHosts();
-                        }
-                      }}
-                      placeholder="Allowed hosts (e.g. api.github.com, github.com)"
-                      autoFocus
-                      autoComplete="off"
-                      autoCorrect="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      disabled={isSavingHosts}
-                      className="w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white disabled:opacity-50"
-                    />
-                    {editError && (
-                      <p className="text-xs text-red-600 dark:text-red-400">
-                        {editError}
-                      </p>
-                    )}
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={cancelEditingHosts}
-                        disabled={isSavingHosts}
-                        className="px-3 py-1 text-xs font-medium rounded-full text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 disabled:opacity-30 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveHosts(sec)}
-                        disabled={isSavingHosts}
-                        className="px-3.5 py-1 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
-                      >
-                        {isSavingHosts ? "Saving…" : "Save hosts"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+                  {isOpen && (
+                    <pre className="mt-2 p-3 rounded-xl bg-neutral-50 dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-600 dark:text-neutral-400 max-w-full overflow-x-auto">
+                      {JSON.stringify(
+                        {
+                          id: log.id,
+                          action: log.action,
+                          method: log.method,
+                          host: log.host,
+                          path: log.path,
+                          status: log.status,
+                          secretsUsed: log.secretsUsed,
+                          ...(log.metadata ?? {}),
+                        },
+                        null,
+                        2,
+                      )}
+                    </pre>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

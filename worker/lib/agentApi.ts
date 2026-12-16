@@ -58,6 +58,7 @@ import {
 import {
   addIssueComment,
   appendEvent,
+  appendVaultAccessLog,
   buildMovieMaterialDigest,
   closeIssueByAgent,
   commitDocVersion,
@@ -72,6 +73,7 @@ import {
   listDecryptedVaultSecrets,
   listEvents,
   listProjectMembers,
+  listVaultAccessLogs,
   listVaultSecrets,
   openIssue,
   reconcileWorkerRunsOnFinishCycle,
@@ -1706,6 +1708,22 @@ export const registerControlPlaneRoutes = (
     });
   });
 
+  app.get("/api/projects/:id/vault/logs", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const rawLimit = c.req.query("limit");
+    const parsedLimit = rawLimit ? Number(rawLimit) : NaN;
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.max(1, Math.min(500, Math.floor(parsedLimit)))
+      : 150;
+    const secretName = c.req.query("secret")?.trim() || null;
+    const logs = await listVaultAccessLogs(c.env.DB, access.project.id, {
+      limit,
+      secretName,
+    });
+    return c.json({ logs });
+  });
+
   app.post("/api/projects/:id/vault/proxy", async (c) => {
     const access = await deps.getProjectAccess(c, c.req.param("id"));
     if (!access) return c.json({ error: "Project not found" }, 404);
@@ -1795,12 +1813,17 @@ export const registerControlPlaneRoutes = (
         result.code === "blocked_host" ||
         result.code === "host_not_allowed"
       ) {
-        await appendEvent(c.env.DB, {
+        await appendVaultAccessLog(c.env.DB, {
           projectId: access.project.id,
           actor,
           action: "vault.proxy_blocked",
+          method: result.method ?? null,
+          host: result.host ?? null,
+          path: result.path ?? null,
+          status: null,
+          secretsUsed: result.secretName ? [result.secretName] : [],
+          errorCode: result.code,
           summary: `Blocked vault proxy ${result.method ?? "REQUEST"} ${result.host ?? ""}${result.path ?? ""}${result.secretName ? ` for ${result.secretName}` : ""}`,
-          targetType: "vault",
           metadata: {
             method: result.method ?? null,
             host: result.host ?? null,
@@ -1817,12 +1840,17 @@ export const registerControlPlaneRoutes = (
       );
     }
 
-    await appendEvent(c.env.DB, {
+    await appendVaultAccessLog(c.env.DB, {
       projectId: access.project.id,
       actor,
       action: "vault.proxy",
+      method: result.method,
+      host: result.host,
+      path: result.path,
+      status: result.status,
+      secretsUsed: result.secretsUsed,
+      errorCode: null,
       summary: `Proxied ${result.method} ${result.host}${result.path} (${result.status}) using ${result.secretsUsed.join(", ")}`,
-      targetType: "vault",
       metadata: {
         method: result.method,
         host: result.host,

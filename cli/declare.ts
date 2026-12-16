@@ -1806,6 +1806,7 @@ Usage:
   dcl issue comment <number-or-id> (--body "..." | --body-file <md>) [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
   dcl issue close <number-or-id> --summary "..." --closure-receipt "..."
   dcl vault list
+  dcl vault logs [--limit <N>] [--secret <NAME>]
   dcl vault proxy <https-url> [-X METHOD] [-H "Header: {{SECRET}}"] [-d '<body|json>' | --data-file <path> | -F key=val | -F file=@path] [-i] [-f] [-o <path>] [--json]
   dcl usage [--project <id>]
   dcl usage sync [--project <id>]
@@ -2346,7 +2347,17 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       printJson(await apiCall(conn, `/api/projects/${p}/vault`));
       return;
     }
-    throw new Error("Usage: dcl vault list | dcl vault proxy <https-url> ...");
+    if (sub === "logs") {
+      const qs = new URLSearchParams();
+      if (strFlag(flags, "limit")) qs.set("limit", strFlag(flags, "limit")!);
+      if (strFlag(flags, "secret")) qs.set("secret", strFlag(flags, "secret")!);
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      printJson(await apiCall(conn, `/api/projects/${p}/vault/logs${suffix}`));
+      return;
+    }
+    throw new Error(
+      "Usage: dcl vault list | dcl vault logs [--limit N] [--secret NAME] | dcl vault proxy <https-url> ...",
+    );
   }
 
   if (cmd === "state") {

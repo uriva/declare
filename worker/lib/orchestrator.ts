@@ -159,6 +159,11 @@ export const deleteProject = async (
     .bind(project.id)
     .run()
     .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM vault_access_logs WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
 };
 
 export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => {

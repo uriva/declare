@@ -186,6 +186,24 @@ export interface VaultSecret {
   updatedAt: number;
 }
 
+export type VaultAccessLogAction = "vault.proxy" | "vault.proxy_blocked";
+
+export interface VaultAccessLog {
+  id: string;
+  projectId: string;
+  timestamp: number;
+  actor: string;
+  action: VaultAccessLogAction;
+  method: string | null;
+  host: string | null;
+  path: string | null;
+  status: number | null;
+  secretsUsed: string[];
+  errorCode: string | null;
+  summary: string;
+  metadata: Record<string, unknown> | null;
+}
+
 export interface AgentRun {
   id: string;
   projectId: string;

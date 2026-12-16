@@ -15,6 +15,7 @@ import type {
   ProjectSummary,
   ProjectWebhook,
   PublicMoviePayload,
+  VaultAccessLog,
 } from "./types";
 import type { WidgetMetricData } from "./lib/widgetSpec";
 
@@ -175,6 +176,18 @@ export const api = {
     request<{ ok: boolean }>(`/api/projects/${projectId}/secrets/${secretId}`, {
       method: "DELETE",
     }),
+  listVaultLogs: (
+    projectId: string,
+    opts?: { limit?: number; secret?: string },
+  ) => {
+    const qs = new URLSearchParams();
+    if (opts?.limit != null) qs.set("limit", String(opts.limit));
+    if (opts?.secret) qs.set("secret", opts.secret);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{ logs: VaultAccessLog[] }>(
+      `/api/projects/${projectId}/vault/logs${suffix}`,
+    );
+  },
   updateSettings: (
     id: string,
     input: {

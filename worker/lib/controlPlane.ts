@@ -1701,6 +1701,7 @@ export const buildIntegrationsLlmsTxt = (origin: string): string => {
     "",
     "## 4. Host-Scoped Vault HTTP Proxy",
     "- List secret names & allowed hosts (values are never returned): `GET /api/projects/:id/vault`.",
+    "- Audit Vault proxy calls (recorded in Vault → Access log separately from the main Event Log): `GET /api/projects/:id/vault/logs` (`?limit=150&secret=NAME`).",
     "- Execute server-side HTTPS call with `{{SECRET_NAME}}` or `{{base64:SECRET_NAME:}}` substitution in HTTP headers, auth query params, `/bot{{SECRET}}/` paths, or top-level auth JSON/form body fields (`token`, `_token`, `api_key`, `apiKey`, `apiToken`, `secret`, `client_secret`, etc.): `POST /api/projects/:id/vault/proxy` with JSON `{\"url\":\"https://api.example.com/...\",\"method\":\"GET\",\"headers\":{},\"body\":null}` or raw streaming mode via `X-Declare-Proxy-Url`. Non-auth or nested body fields are never substituted and emit an error or warning (`x-declare-proxy-unsubstituted-placeholders` / `unsubstitutedPlaceholders`) if a known secret placeholder remains.",
     "",
     "## 5. Cooperative TTL Locks",

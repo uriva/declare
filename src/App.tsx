@@ -2653,6 +2653,7 @@ export const App = () => {
 
             {activeTab === "vault" && (
               <VaultTab
+                projectId={project.id}
                 secrets={activeDetail.secrets}
                 isKilled={project.status === "killed"}
                 onAdd={async (input) => {
