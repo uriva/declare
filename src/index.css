@@ -30,3 +30,12 @@ html.dark body {
   -webkit-text-security: disc;
   text-security: disc;
 }
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

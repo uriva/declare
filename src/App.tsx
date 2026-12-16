@@ -2640,8 +2640,8 @@ export const App = () => {
                 : "max-h-36 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
             }`}
           >
-            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-4">
-              <div className="flex items-center gap-1 flex-nowrap overflow-x-auto min-w-0">
+            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+              <div className="flex items-center gap-0.5 sm:gap-1 flex-nowrap overflow-x-auto no-scrollbar min-w-0">
                 {(
                   [
                     {
@@ -2708,7 +2708,7 @@ export const App = () => {
                       data-tour={`tab-${t.id}`}
                       title={t.title}
                       onClick={() => navigateTab(t.id)}
-                      className={`px-2.5 sm:px-3.5 py-1.5 rounded-full text-[13px] sm:text-sm font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+                      className={`px-2.5 py-1.5 rounded-full text-[13px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 shrink-0 ${
                         active
                           ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                           : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
@@ -2749,24 +2749,27 @@ export const App = () => {
 
               {project.status === "active" ? (
                 <div className="hidden sm:flex items-center gap-2 shrink-0">
-                  <NextWakeupBadge
-                    upcomingWakeups={upcomingWakeups}
-                    isClaireActive={hasRunningAgents}
-                    now={clockNow}
-                    onOpenIssueNumber={(num) => {
-                      setActiveTab("issues");
-                      setSelectedIssueNumber(num);
-                      syncUrl(project.slug, "issues", num, "push");
-                      refreshActiveProject(project.id);
-                    }}
-                    onWakeClaire={() => setShowCommandPalette(true)}
-                  />
+                  <div className="hidden md:flex items-center">
+                    <NextWakeupBadge
+                      upcomingWakeups={upcomingWakeups}
+                      isClaireActive={hasRunningAgents}
+                      now={clockNow}
+                      compact
+                      onOpenIssueNumber={(num) => {
+                        setActiveTab("issues");
+                        setSelectedIssueNumber(num);
+                        syncUrl(project.slug, "issues", num, "push");
+                        refreshActiveProject(project.id);
+                      }}
+                      onWakeClaire={() => setShowCommandPalette(true)}
+                    />
+                  </div>
                   <button
                     type="button"
                     data-tour="ask-claire"
                     onClick={() => setShowCommandPalette(true)}
                     title={`Switch projects or ask agent (${shortcutLabel})`}
-                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
                     <span>Ask agent</span>
@@ -2781,7 +2784,7 @@ export const App = () => {
                     type="button"
                     onClick={() => setShowCommandPalette(true)}
                     title={`Switch projects (${shortcutLabel})`}
-                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
                   >
                     <span>Switch project</span>
                     <kbd className="font-mono text-[10px] text-neutral-400 dark:text-neutral-500">

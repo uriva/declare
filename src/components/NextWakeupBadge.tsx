@@ -15,6 +15,7 @@ interface NextWakeupBadgeProps {
   onOpenIssueNumber: (issueNumber: number) => void;
   onWakeClaire: () => void;
   align?: "left" | "right";
+  compact?: boolean;
 }
 
 export const NextWakeupBadge = ({
@@ -24,6 +25,7 @@ export const NextWakeupBadge = ({
   onOpenIssueNumber,
   onWakeClaire,
   align = "right",
+  compact = false,
 }: NextWakeupBadgeProps) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -62,7 +64,7 @@ export const NextWakeupBadge = ({
         className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs whitespace-nowrap text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer shrink-0"
       >
         <Clock className="w-3.5 h-3.5 shrink-0 opacity-70" />
-        <span>No wakeup scheduled</span>
+        <span>{compact ? "No wakeup" : "No wakeup scheduled"}</span>
       </button>
     );
   }
@@ -81,7 +83,11 @@ export const NextWakeupBadge = ({
         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs whitespace-nowrap text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-100/80 dark:hover:bg-neutral-900 transition-colors cursor-pointer shrink-0"
       >
         <Clock className="w-3.5 h-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
-        <span>{formatNextWakeupChipText(next, now)}</span>
+        <span>
+          {compact
+            ? formatNextWakeupRelative(next.at, now)
+            : formatNextWakeupChipText(next, now)}
+        </span>
       </button>
 
       {open && (

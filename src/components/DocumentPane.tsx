@@ -415,7 +415,7 @@ export const DocumentPane = ({
         <div className="flex-1 overflow-y-auto overflow-x-hidden">
           <div data-tour="doc-canvas" className="max-w-3xl mx-auto px-6 py-6 min-w-0">
             {projectStatus === "active" && !isClaireActive && (
-              <div className="sm:hidden mb-4 -ml-2">
+              <div className="md:hidden mb-4 -ml-2">
                 <NextWakeupBadge
                   upcomingWakeups={upcomingWakeups}
                   isClaireActive={isClaireActive}

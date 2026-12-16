@@ -342,7 +342,7 @@ export const HighlightsFeed = ({
         </div>
 
         {availableFilters.length > 1 && (
-          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 pb-2.5 flex items-center gap-1 overflow-x-auto">
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 pb-2.5 flex items-center gap-1 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => setFilter("all")}
