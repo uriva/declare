@@ -1256,6 +1256,28 @@ export const App = () => {
     showNewModal,
   ]);
 
+  const activeDetail =
+    !isCrossProjectView && detail && selectedId && detail.project.id === selectedId
+      ? detail
+      : null;
+  const isProjectAdmin = activeDetail?.viewerRole === "admin";
+  const projectFeedItems = useMemo(
+    () =>
+      activeDetail
+        ? buildProjectHighlightsFeed({
+            project: activeDetail.project,
+            highlights: activeDetail.highlights,
+            movieHighlights: activeDetail.movieHighlights,
+            versions: activeDetail.versions,
+            issues: activeDetail.issues,
+            events: activeDetail.events,
+            viewerEmail: userEmail,
+            isProjectAdmin,
+          })
+        : [],
+    [activeDetail, userEmail, isProjectAdmin],
+  );
+
   if (publicMovieToken) {
     return (
       <PublicMoviePage
@@ -1304,10 +1326,6 @@ export const App = () => {
     );
   }
 
-  const activeDetail =
-    !isCrossProjectView && detail && selectedId && detail.project.id === selectedId
-      ? detail
-      : null;
   const project = activeDetail?.project ?? null;
   const selectedProjectOption =
     !isCrossProjectView && selectedId
@@ -1319,23 +1337,6 @@ export const App = () => {
       : selectedProjectOption
         ? formatProjectOptionLabel(selectedProjectOption)
         : "all projects";
-  const isProjectAdmin = activeDetail?.viewerRole === "admin";
-  const projectFeedItems = useMemo(
-    () =>
-      activeDetail
-        ? buildProjectHighlightsFeed({
-            project: activeDetail.project,
-            highlights: activeDetail.highlights,
-            movieHighlights: activeDetail.movieHighlights,
-            versions: activeDetail.versions,
-            issues: activeDetail.issues,
-            events: activeDetail.events,
-            viewerEmail: userEmail,
-            isProjectAdmin,
-          })
-        : [],
-    [activeDetail, userEmail, isProjectAdmin],
-  );
   const latestDoc = activeDetail?.versions[0]?.content ?? "";
   const isDocDirty = Boolean(project) && draft !== latestDoc;
   const openIssues = activeDetail?.issues.filter((i) => i.status === "open") ?? [];
