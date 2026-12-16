@@ -29,10 +29,13 @@ import { api } from "./api";
 import type {
   AssignedIssueSummary,
   BillingStatus,
+  HighlightFeedItem,
+  HighlightKind,
   ProjectDetail,
   ProjectSummary,
 } from "./types";
 import { formatTokenCount, formatUserHandle } from "./lib/format";
+import { buildProjectHighlightsFeed } from "./lib/highlightsFeed";
 import { isAssignedToOwner } from "./lib/issues";
 import { isRunActive } from "./lib/runs";
 import {
@@ -57,8 +60,10 @@ import {
   ASSIGNED_ISSUES_PATH,
   buildIssuePath,
   buildProjectPath,
+  HIGHLIGHTS_FEED_PATH,
   HOW_IT_WORKS_PATH,
   isAssignedIssuesPath,
+  isHighlightsFeedPath,
   isHowItWorksPath,
   parsePublicMovieToken,
   parseRoute,
@@ -68,7 +73,11 @@ import { groupUnreadIdsByProject } from "./lib/assignedIssues";
 import { LoginView } from "./components/LoginView";
 import { HowItWorksView } from "./components/HowItWorksView";
 import { PublicMoviePage } from "./components/PublicMoviePage";
-import { AssignedIssuesPage } from "./components/AssignedIssuesPage";
+import {
+  AssignedIssuesPage,
+  type CrossProjectTab,
+} from "./components/AssignedIssuesPage";
+import { HighlightsFeed } from "./components/HighlightsFeed";
 import { DocumentPane } from "./components/DocumentPane";
 import { DocumentSideLog } from "./components/DocumentSideLog";
 import { NextWakeupBadge } from "./components/NextWakeupBadge";
@@ -145,7 +154,7 @@ export const App = () => {
   const initialRoute =
     typeof window !== "undefined"
       ? parseRoute(window.location.pathname, window.location.search)
-      : { projectRef: null, tab: "doc" as WorkspaceTab, issueNumber: null };
+      : { projectRef: null, tab: "highlights" as WorkspaceTab, issueNumber: null };
 
   const [publicMovieToken, setPublicMovieToken] = useState<string | null>(() =>
     typeof window !== "undefined"
@@ -157,14 +166,33 @@ export const App = () => {
       ? isHowItWorksPath(window.location.pathname)
       : false,
   );
-  const [isAssignedIssuesView, setIsAssignedIssuesView] = useState<boolean>(
-    () =>
-      typeof window !== "undefined"
-        ? isAssignedIssuesPath(window.location.pathname)
-        : false,
+  const [isCrossProjectView, setIsCrossProjectView] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? isHighlightsFeedPath(window.location.pathname) ||
+        isAssignedIssuesPath(window.location.pathname)
+      : false,
   );
-  const isAssignedIssuesViewRef = useRef(isAssignedIssuesView);
-  isAssignedIssuesViewRef.current = isAssignedIssuesView;
+  const [crossProjectTab, setCrossProjectTab] = useState<CrossProjectTab>(() =>
+    typeof window !== "undefined" &&
+    isAssignedIssuesPath(window.location.pathname)
+      ? "issues"
+      : "highlights",
+  );
+  const isCrossProjectViewRef = useRef(isCrossProjectView);
+  isCrossProjectViewRef.current = isCrossProjectView;
+  const [unifiedFeedItems, setUnifiedFeedItems] = useState<HighlightFeedItem[]>(
+    [],
+  );
+  const [unifiedFeedLimit, setUnifiedFeedLimit] = useState(60);
+  const unifiedFeedLimitRef = useRef(60);
+  unifiedFeedLimitRef.current = unifiedFeedLimit;
+  const [unifiedFeedHasMore, setUnifiedFeedHasMore] = useState(false);
+  const [unifiedFeedLoading, setUnifiedFeedLoading] = useState(false);
+  const [unifiedFeedLoaded, setUnifiedFeedLoaded] = useState(false);
+  const unifiedFeedLoadedRef = useRef(false);
+  unifiedFeedLoadedRef.current = unifiedFeedLoaded;
+  const [unifiedFeedLoadingMore, setUnifiedFeedLoadingMore] = useState(false);
+  const [unifiedFeedError, setUnifiedFeedError] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -239,7 +267,7 @@ export const App = () => {
   // Reset mobile header auto-hide whenever leaving the Issues tab or switching projects
   useEffect(() => {
     setMobileChromeHidden(false);
-  }, [activeTab, selectedId, isAssignedIssuesView]);
+  }, [activeTab, selectedId, isCrossProjectView]);
 
   // Global Cmd+K / Ctrl+K shortcut to switch projects or say something to Claire
   useEffect(() => {
@@ -390,14 +418,40 @@ export const App = () => {
     [],
   );
 
-  // Support browser back/forward navigation across tabs, projects, issues, /issues, /m/:token, and /how-it-works
+  const loadUnifiedFeed = useCallback(
+    async (
+      limit = unifiedFeedLimitRef.current,
+      opts?: { showSpinner?: boolean; loadingMore?: boolean },
+    ) => {
+      if (opts?.showSpinner) setUnifiedFeedLoading(true);
+      if (opts?.loadingMore) setUnifiedFeedLoadingMore(true);
+      try {
+        const res = await api.listHighlightsFeed({ limit });
+        setUnifiedFeedItems(res.items);
+        setUnifiedFeedHasMore(res.hasMore);
+        setUnifiedFeedError(null);
+        setUnifiedFeedLoaded(true);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Failed to load highlights feed";
+        setUnifiedFeedError(msg);
+        setUnifiedFeedLoaded(true);
+      } finally {
+        if (opts?.showSpinner) setUnifiedFeedLoading(false);
+        if (opts?.loadingMore) setUnifiedFeedLoadingMore(false);
+      }
+    },
+    [],
+  );
+
+  // Support browser back/forward navigation across tabs, projects, issues, /highlights, /issues, /m/:token, and /how-it-works
   useEffect(() => {
     const onPopState = () => {
       const nextMovieToken = parsePublicMovieToken(window.location.pathname);
       setPublicMovieToken(nextMovieToken);
       if (nextMovieToken) {
         setIsHowItWorks(false);
-        setIsAssignedIssuesView(false);
+        setIsCrossProjectView(false);
         return;
       }
       if (isHowItWorksPath(window.location.pathname)) {
@@ -405,12 +459,21 @@ export const App = () => {
         return;
       }
       setIsHowItWorks(false);
-      if (isAssignedIssuesPath(window.location.pathname)) {
-        setIsAssignedIssuesView(true);
+      if (isHighlightsFeedPath(window.location.pathname)) {
+        setIsCrossProjectView(true);
+        setCrossProjectTab("highlights");
         void loadProjects().catch(() => {});
+        void loadUnifiedFeed(unifiedFeedLimitRef.current);
         return;
       }
-      setIsAssignedIssuesView(false);
+      if (isAssignedIssuesPath(window.location.pathname)) {
+        setIsCrossProjectView(true);
+        setCrossProjectTab("issues");
+        void loadProjects().catch(() => {});
+        void loadUnifiedFeed(unifiedFeedLimitRef.current);
+        return;
+      }
+      setIsCrossProjectView(false);
       const route = parseRoute(window.location.pathname, window.location.search);
       if (route.projectRef) {
         const match = projects.find(
@@ -430,14 +493,14 @@ export const App = () => {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [projects, selectedId, hydrateProjectFromCache, loadProjects]);
+  }, [projects, selectedId, hydrateProjectFromCache, loadProjects, loadUnifiedFeed]);
 
   // Normalize URL once active project loads
   useEffect(() => {
     if (
       publicMovieToken ||
       isHowItWorks ||
-      isAssignedIssuesView ||
+      isCrossProjectView ||
       authState !== "authed" ||
       !detail?.project ||
       detail.project.id !== selectedId
@@ -448,7 +511,7 @@ export const App = () => {
   }, [
     publicMovieToken,
     isHowItWorks,
-    isAssignedIssuesView,
+    isCrossProjectView,
     authState,
     detail?.project,
     selectedId,
@@ -491,7 +554,7 @@ export const App = () => {
       requiredIssueNumber: number | null = null,
       ttlMs = DEFAULT_PREFETCH_TTL_MS,
     ) => {
-      if (!id || (!isAssignedIssuesViewRef.current && id === selectedIdRef.current))
+      if (!id || (!isCrossProjectViewRef.current && id === selectedIdRef.current))
         return;
       if (prefetchInFlightRef.current.has(id)) return;
       if (
@@ -554,7 +617,7 @@ export const App = () => {
   }, [authState, loadProjects, flash]);
 
   useEffect(() => {
-    if (authState !== "authed" || !selectedId || isAssignedIssuesView) return;
+    if (authState !== "authed" || !selectedId || isCrossProjectView) return;
     let cancelled = false;
     setDetailError(null);
     void loadDetail(selectedId, true).catch((err) => {
@@ -567,7 +630,14 @@ export const App = () => {
     return () => {
       cancelled = true;
     };
-  }, [authState, selectedId, isAssignedIssuesView, loadDetail, flash]);
+  }, [authState, selectedId, isCrossProjectView, loadDetail, flash]);
+
+  useEffect(() => {
+    if (authState !== "authed" || !isCrossProjectView) return;
+    void loadUnifiedFeed(unifiedFeedLimitRef.current, {
+      showSpinner: !unifiedFeedLoadedRef.current,
+    });
+  }, [authState, isCrossProjectView, loadUnifiedFeed]);
 
   const [clockNow, setClockNow] = useState(Date.now);
 
@@ -593,18 +663,18 @@ export const App = () => {
 
   const mergedAssignedIssues = useMemo(() => {
     const currentDetail =
-      !isAssignedIssuesView &&
+      !isCrossProjectView &&
       detail &&
       selectedId &&
       detail.project.id === selectedId
         ? detail
         : null;
     return mergeAssignedIssues(assignedIssues, currentDetail, userEmail);
-  }, [assignedIssues, detail, selectedId, userEmail, isAssignedIssuesView]);
+  }, [assignedIssues, detail, selectedId, userEmail, isCrossProjectView]);
 
   const nextAssignedIssue = useMemo(() => {
     const currentDetail =
-      !isAssignedIssuesView &&
+      !isCrossProjectView &&
       detail &&
       selectedId &&
       detail.project.id === selectedId
@@ -613,11 +683,11 @@ export const App = () => {
     return pickNextAssignedIssue({
       assignedIssues: mergedAssignedIssues,
       projects,
-      currentProjectId: isAssignedIssuesView
+      currentProjectId: isCrossProjectView
         ? null
         : (currentDetail?.project.id ?? selectedId),
       currentIssueNumber:
-        !isAssignedIssuesView && activeTab === "issues"
+        !isCrossProjectView && activeTab === "issues"
           ? selectedIssueNumber
           : null,
     });
@@ -628,7 +698,7 @@ export const App = () => {
     projects,
     activeTab,
     selectedIssueNumber,
-    isAssignedIssuesView,
+    isCrossProjectView,
   ]);
 
   // Refresh cross-project assigned issues whenever Ctrl+K opens so the count is fresh
@@ -703,7 +773,7 @@ export const App = () => {
     if (
       authState !== "authed" ||
       !nextAssignedIssue ||
-      (!isAssignedIssuesView && nextAssignedIssue.projectId === selectedId)
+      (!isCrossProjectView && nextAssignedIssue.projectId === selectedId)
     ) {
       return;
     }
@@ -717,19 +787,22 @@ export const App = () => {
     nextAssignedIssue?.projectId,
     nextAssignedIssue?.number,
     selectedId,
-    isAssignedIssuesView,
+    isCrossProjectView,
     showCommandPalette,
     prefetchProjectDetail,
   ]);
 
-  // Poll every 2s while Claire is running, 4s when idle (or on /issues), and refresh immediately on tab focus/visibility
+  // Poll every 2s while Claire is running, 4s when idle (or on /highlights / /issues), and refresh immediately on tab focus/visibility
   useEffect(() => {
     if (authState !== "authed") return;
-    if (isAssignedIssuesView) {
-      const refreshAssigned = () => {
+    if (isCrossProjectView) {
+      const refreshCrossProject = () => {
         if (refreshInFlightRef.current) return;
         refreshInFlightRef.current = true;
-        void loadProjects()
+        void Promise.all([
+          loadProjects(),
+          loadUnifiedFeed(unifiedFeedLimitRef.current),
+        ])
           .catch(() => {
             // ignore transient background poll errors
           })
@@ -739,11 +812,11 @@ export const App = () => {
       };
       const timer = setInterval(() => {
         if (document.visibilityState === "hidden") return;
-        refreshAssigned();
+        refreshCrossProject();
       }, 4000);
       const onVisibilityOrFocus = () => {
         if (document.visibilityState === "visible") {
-          refreshAssigned();
+          refreshCrossProject();
         }
       };
       window.addEventListener("focus", onVisibilityOrFocus);
@@ -782,10 +855,11 @@ export const App = () => {
   }, [
     authState,
     selectedId,
-    isAssignedIssuesView,
+    isCrossProjectView,
     hasRunningAgents,
     refreshActiveProject,
     loadProjects,
+    loadUnifiedFeed,
   ]);
 
   // Register PWA service worker and capture install prompt if available
@@ -821,8 +895,9 @@ export const App = () => {
     const onSwMessage = (event: MessageEvent) => {
       const data = event.data as { type?: string } | null;
       if (data?.type === "declare:push") {
-        if (isAssignedIssuesViewRef.current) {
+        if (isCrossProjectViewRef.current) {
           void loadProjects().catch(() => {});
+          void loadUnifiedFeed(unifiedFeedLimitRef.current);
         } else if (selectedIdRef.current) {
           refreshActiveProject(selectedIdRef.current);
         }
@@ -833,7 +908,7 @@ export const App = () => {
       cancelled = true;
       navigator.serviceWorker.removeEventListener("message", onSwMessage);
     };
-  }, [authState, refreshActiveProject, loadProjects]);
+  }, [authState, refreshActiveProject, loadProjects, loadUnifiedFeed]);
 
   const unreadOpenIssuesCount =
     detail?.issues.filter((i) => i.status === "open" && i.isUnread).length ?? 0;
@@ -854,8 +929,13 @@ export const App = () => {
       document.title = "declare";
       return;
     }
-    if (isAssignedIssuesView) {
-      const baseTitle = "Assigned to you — declare";
+    if (isCrossProjectView) {
+      const baseTitle =
+        crossProjectTab === "highlights"
+          ? "Highlights — declare"
+          : crossProjectTab === "projects"
+            ? "Projects — declare"
+            : "Assigned to you — declare";
       document.title =
         unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
       return;
@@ -869,7 +949,8 @@ export const App = () => {
       unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
   }, [
     authState,
-    isAssignedIssuesView,
+    isCrossProjectView,
+    crossProjectTab,
     detail?.project?.name,
     totalUnreadAssignedCount,
   ]);
@@ -1114,8 +1195,10 @@ export const App = () => {
     setIsHowItWorks(false);
     if (typeof window !== "undefined") {
       const target =
-        authState === "authed" && isAssignedIssuesView
-          ? ASSIGNED_ISSUES_PATH
+        authState === "authed" && isCrossProjectView
+          ? crossProjectTab === "issues"
+            ? ASSIGNED_ISSUES_PATH
+            : HIGHLIGHTS_FEED_PATH
           : authState === "authed" && detail?.project
             ? activeTab === "issues" && selectedIssueNumber != null
               ? buildIssuePath(detail.project.slug, selectedIssueNumber)
@@ -1135,7 +1218,7 @@ export const App = () => {
       authState !== "authed" ||
       publicMovieToken ||
       isHowItWorks ||
-      isAssignedIssuesView ||
+      isCrossProjectView ||
       !detail ||
       !selectedId ||
       detail.project.id !== selectedId
@@ -1165,7 +1248,7 @@ export const App = () => {
     authState,
     publicMovieToken,
     isHowItWorks,
-    isAssignedIssuesView,
+    isCrossProjectView,
     detail,
     selectedId,
     projects.length,
@@ -1202,7 +1285,7 @@ export const App = () => {
     selectedId,
     loadedProjectId: detail?.project.id ?? null,
     detailError,
-    isAssignedIssuesView,
+    isAssignedIssuesView: isCrossProjectView,
   });
 
   if (appView === "loading") {
@@ -1222,12 +1305,12 @@ export const App = () => {
   }
 
   const activeDetail =
-    !isAssignedIssuesView && detail && selectedId && detail.project.id === selectedId
+    !isCrossProjectView && detail && selectedId && detail.project.id === selectedId
       ? detail
       : null;
   const project = activeDetail?.project ?? null;
   const selectedProjectOption =
-    !isAssignedIssuesView && selectedId
+    !isCrossProjectView && selectedId
       ? (projects.find((p) => p.id === selectedId) ?? null)
       : null;
   const selectedProjectLabel =
@@ -1237,6 +1320,22 @@ export const App = () => {
         ? formatProjectOptionLabel(selectedProjectOption)
         : "all projects";
   const isProjectAdmin = activeDetail?.viewerRole === "admin";
+  const projectFeedItems = useMemo(
+    () =>
+      activeDetail
+        ? buildProjectHighlightsFeed({
+            project: activeDetail.project,
+            highlights: activeDetail.highlights,
+            movieHighlights: activeDetail.movieHighlights,
+            versions: activeDetail.versions,
+            issues: activeDetail.issues,
+            events: activeDetail.events,
+            viewerEmail: userEmail,
+            isProjectAdmin,
+          })
+        : [],
+    [activeDetail, userEmail, isProjectAdmin],
+  );
   const latestDoc = activeDetail?.versions[0]?.content ?? "";
   const isDocDirty = Boolean(project) && draft !== latestDoc;
   const openIssues = activeDetail?.issues.filter((i) => i.status === "open") ?? [];
@@ -1406,7 +1505,7 @@ export const App = () => {
       setDetail(null);
       setDetailError(null);
       setDraft("");
-      setActiveTab("doc");
+      setActiveTab("highlights");
       setSelectedIssueNumber(null);
       const res = await api.listProjects();
       setProjects(res.projects);
@@ -1420,7 +1519,7 @@ export const App = () => {
       }
       setSelectedId(next?.id ?? null);
       if (next) {
-        syncUrl(next.slug, "doc", null, "replace");
+        syncUrl(next.slug, "highlights", null, "replace");
       } else if (typeof window !== "undefined") {
         window.history.replaceState(null, "", "/");
       }
@@ -1434,34 +1533,145 @@ export const App = () => {
     }
   };
 
-  const openAssignedIssues = () => {
+  const openCrossProjectView = (tab: CrossProjectTab = "highlights") => {
     setShowMobileMenu(false);
     setShowCommandPalette(false);
-    setIsAssignedIssuesView(true);
+    setIsCrossProjectView(true);
+    setCrossProjectTab(tab);
     if (typeof window !== "undefined") {
+      const target =
+        tab === "issues" ? ASSIGNED_ISSUES_PATH : HIGHLIGHTS_FEED_PATH;
       const current = `${window.location.pathname}${window.location.search}`;
-      if (current !== ASSIGNED_ISSUES_PATH) {
-        window.history.pushState(null, "", ASSIGNED_ISSUES_PATH);
+      if (current !== target) {
+        window.history.pushState(null, "", target);
       }
       window.scrollTo(0, 0);
     }
     void loadProjects().catch(() => {});
+    void loadUnifiedFeed(unifiedFeedLimitRef.current, {
+      showSpinner: !unifiedFeedLoaded,
+    });
   };
 
-  const handleSelectProject = (nextId: string | null) => {
-    setIsAssignedIssuesView(false);
+  const openAssignedIssues = () => openCrossProjectView("issues");
+
+  const handleCrossProjectTabChange = (nextTab: CrossProjectTab) => {
+    setCrossProjectTab(nextTab);
+    if (typeof window !== "undefined") {
+      const target =
+        nextTab === "issues" ? ASSIGNED_ISSUES_PATH : HIGHLIGHTS_FEED_PATH;
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== target && (nextTab === "issues" || nextTab === "highlights")) {
+        window.history.pushState(null, "", target);
+      }
+    }
+    if (nextTab === "highlights") {
+      void loadUnifiedFeed(unifiedFeedLimitRef.current, {
+        showSpinner: !unifiedFeedLoaded,
+      });
+    }
+  };
+
+  const handleSelectProject = (
+    nextId: string | null,
+    targetTab: WorkspaceTab = "highlights",
+  ) => {
+    setIsCrossProjectView(false);
     setDetailError(null);
     selectedIdRef.current = nextId;
     if (nextId && nextId !== detail?.project.id) {
       hydrateProjectFromCache(nextId);
     }
     setSelectedId(nextId);
-    setActiveTab("doc");
+    setActiveTab(targetTab);
     setSelectedIssueNumber(null);
     setScrollIssueToBottomTarget(null);
     const nextProj = projects.find((p) => p.id === nextId);
     if (nextProj) {
-      syncUrl(nextProj.slug, "doc", null, "push");
+      syncUrl(nextProj.slug, targetTab, null, "push");
+    }
+  };
+
+  const handleOpenProjectIssue = (
+    projectId: string,
+    projectSlug: string,
+    issueNumber: number,
+  ) => {
+    const resolvedSlug =
+      projects.find((p) => p.id === projectId)?.slug ?? projectSlug;
+    setIsCrossProjectView(false);
+    setDetailError(null);
+    setScrollIssueToBottomTarget(null);
+    const isSameProject = projectId === selectedId;
+    if (!isSameProject || !detail || detail.project.id !== projectId) {
+      selectedIdRef.current = projectId;
+      hydrateProjectFromCache(projectId, issueNumber);
+      setSelectedId(projectId);
+    }
+    setActiveTab("issues");
+    setSelectedIssueNumber(issueNumber);
+    syncUrl(resolvedSlug, "issues", issueNumber, "push");
+    if (isSameProject) {
+      refreshActiveProject(projectId);
+    }
+  };
+
+  const handleCreateHighlight = async (input: {
+    kind: HighlightKind;
+    badge?: string | null;
+    title: string;
+    body?: string | null;
+    linkUrl?: string | null;
+  }) => {
+    if (!project) return;
+    const { highlight } = await api.createHighlight(project.id, input);
+    setDetail((prev) =>
+      prev && prev.project.id === project.id
+        ? { ...prev, highlights: [highlight, ...(prev.highlights ?? [])] }
+        : prev,
+    );
+    updateCachedProjectDetail(detailCacheRef.current, project.id, (cached) => ({
+      ...cached,
+      highlights: [highlight, ...(cached.highlights ?? [])],
+    }));
+    flash("Highlight posted");
+    void loadDetail(project.id, false).catch(() => {});
+  };
+
+  const handleDeleteHighlight = async (
+    targetProjectId: string,
+    highlightId: string,
+  ) => {
+    await api.deleteHighlight(targetProjectId, highlightId);
+    setDetail((prev) =>
+      prev && prev.project.id === targetProjectId
+        ? {
+            ...prev,
+            highlights: (prev.highlights ?? []).filter(
+              (h) => h.id !== highlightId,
+            ),
+          }
+        : prev,
+    );
+    updateCachedProjectDetail(
+      detailCacheRef.current,
+      targetProjectId,
+      (cached) => ({
+        ...cached,
+        highlights: (cached.highlights ?? []).filter(
+          (h) => h.id !== highlightId,
+        ),
+      }),
+    );
+    setUnifiedFeedItems((prev) =>
+      prev.filter((item) => item.highlightId !== highlightId),
+    );
+    flash("Removed highlight");
+    if (selectedId === targetProjectId) {
+      void loadDetail(targetProjectId, false).catch(() => {});
+    }
+    if (isCrossProjectViewRef.current) {
+      void loadUnifiedFeed(unifiedFeedLimitRef.current);
     }
   };
 
@@ -1469,7 +1679,7 @@ export const App = () => {
     const resolvedSlug =
       projects.find((p) => p.id === target.projectId)?.slug ??
       target.projectSlug;
-    setIsAssignedIssuesView(false);
+    setIsCrossProjectView(false);
     setDetailError(null);
     setScrollIssueToBottomTarget({
       projectSlug: resolvedSlug,
@@ -1567,9 +1777,15 @@ export const App = () => {
     setDetail(null);
     setDetailError(null);
     setDraft("");
-    setActiveTab("doc");
+    setActiveTab("highlights");
     setSelectedIssueNumber(null);
-    setIsAssignedIssuesView(false);
+    setIsCrossProjectView(false);
+    setCrossProjectTab("highlights");
+    setUnifiedFeedItems([]);
+    setUnifiedFeedLoaded(false);
+    setUnifiedFeedHasMore(false);
+    setUnifiedFeedLimit(60);
+    setUnifiedFeedError(null);
     setScrollIssueToBottomTarget(null);
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", "/");
@@ -1579,7 +1795,7 @@ export const App = () => {
   const isMobileChromeCollapsed =
     mobileChromeHidden &&
     activeTab === "issues" &&
-    !isAssignedIssuesView &&
+    !isCrossProjectView &&
     !showMobileMenu &&
     !showCommandPalette;
 
@@ -1595,7 +1811,7 @@ export const App = () => {
       >
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <a
-            href={ASSIGNED_ISSUES_PATH}
+            href={HIGHLIGHTS_FEED_PATH}
             onClick={(e) => {
               if (
                 !e.metaKey &&
@@ -1605,10 +1821,10 @@ export const App = () => {
                 e.button === 0
               ) {
                 e.preventDefault();
-                openAssignedIssues();
+                openCrossProjectView("highlights");
               }
             }}
-            title="All projects & assigned issues"
+            title="Highlights feed & all projects"
             className="text-base sm:text-lg font-semibold tracking-tight shrink-0 hover:opacity-75 transition-opacity cursor-pointer"
           >
             declare
@@ -1631,10 +1847,10 @@ export const App = () => {
             <select
               aria-label="Select project"
               title={selectedProjectLabel}
-              value={isAssignedIssuesView ? "" : (selectedId ?? "")}
+              value={isCrossProjectView ? "" : (selectedId ?? "")}
               onChange={(e) => {
                 if (!e.target.value) {
-                  if (projects.length > 0) openAssignedIssues();
+                  if (projects.length > 0) openCrossProjectView("highlights");
                 } else {
                   handleSelectProject(e.target.value);
                 }
@@ -1838,14 +2054,18 @@ export const App = () => {
                 openAssignedIssues();
               }
             }}
-            aria-current={isAssignedIssuesView ? "page" : undefined}
+            aria-current={
+              isCrossProjectView && crossProjectTab === "issues"
+                ? "page"
+                : undefined
+            }
             title={
               totalUnreadAssignedCount > 0
                 ? `Assigned to you across projects (${totalUnreadAssignedCount} unread · ${mergedAssignedIssues.length} open)`
                 : `Assigned to you across projects (${mergedAssignedIssues.length} open)`
             }
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-              isAssignedIssuesView
+              isCrossProjectView && crossProjectTab === "issues"
                 ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                 : "border border-neutral-200/80 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900"
             }`}
@@ -1861,7 +2081,7 @@ export const App = () => {
             {mergedAssignedIssues.length > 0 && (
               <span
                 className={`font-mono text-[11px] tabular-nums leading-none ${
-                  isAssignedIssuesView
+                  isCrossProjectView && crossProjectTab === "issues"
                     ? "opacity-80"
                     : "text-neutral-900 dark:text-neutral-100"
                 }`}
@@ -1973,7 +2193,11 @@ export const App = () => {
                 openAssignedIssues();
               }
             }}
-            aria-current={isAssignedIssuesView ? "page" : undefined}
+            aria-current={
+              isCrossProjectView && crossProjectTab === "issues"
+                ? "page"
+                : undefined
+            }
             title="Issues assigned to you across projects"
             aria-label={`My issues (${mergedAssignedIssues.length})`}
             className={`inline-flex items-center gap-1 rounded-full transition-colors cursor-pointer shrink-0 ${
@@ -1981,7 +2205,7 @@ export const App = () => {
                 ? "px-2 py-1.5"
                 : "p-2"
             } ${
-              isAssignedIssuesView
+              isCrossProjectView && crossProjectTab === "issues"
                 ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                 : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
             }`}
@@ -2001,7 +2225,7 @@ export const App = () => {
           </a>
 
           {((project && (project.status === "active" || projects.length > 1)) ||
-            (isAssignedIssuesView && projects.length > 0)) && (
+            (isCrossProjectView && projects.length > 0)) && (
             <button
               type="button"
               data-tour="ask-claire"
@@ -2339,13 +2563,40 @@ export const App = () => {
         </div>
       ) : appView === "assigned_issues" ? (
         <AssignedIssuesPage
+          view={crossProjectTab}
+          onViewChange={handleCrossProjectTabChange}
+          feedItems={unifiedFeedItems}
+          feedLoading={unifiedFeedLoading && !unifiedFeedLoaded}
+          feedError={unifiedFeedError}
+          feedHasMore={unifiedFeedHasMore}
+          feedLoadingMore={unifiedFeedLoadingMore}
+          onRetryFeed={() =>
+            void loadUnifiedFeed(unifiedFeedLimitRef.current, {
+              showSpinner: true,
+            })
+          }
+          onLoadMoreFeed={() => {
+            const nextLimit = Math.min(240, unifiedFeedLimit + 40);
+            setUnifiedFeedLimit(nextLimit);
+            void loadUnifiedFeed(nextLimit, { loadingMore: true });
+          }}
+          onOpenFeedProject={(targetProjectId, tab) =>
+            handleSelectProject(targetProjectId, tab ?? "highlights")
+          }
+          onOpenFeedIssue={handleOpenProjectIssue}
+          onPrefetchFeedItem={(item) =>
+            prefetchProjectDetail(item.projectId, item.issueNumber ?? null)
+          }
+          onDeleteHighlight={handleDeleteHighlight}
           issues={mergedAssignedIssues}
           projects={projects}
           projectsCount={projects.length}
           activeProjectsCount={projects.filter((p) => p.status === "active").length}
           shortcutLabel={shortcutLabel}
           onOpenIssue={handleOpenAssignedIssue}
-          onOpenProject={handleSelectProject}
+          onOpenProject={(targetProjectId) =>
+            handleSelectProject(targetProjectId)
+          }
           onToggleProjectStatus={handleToggleProjectStatus}
           onPrefetchIssue={(issue) =>
             prefetchProjectDetail(issue.projectId, issue.number)
@@ -2392,6 +2643,15 @@ export const App = () => {
               <div className="flex items-center gap-1 flex-nowrap overflow-x-auto min-w-0">
                 {(
                   [
+                    {
+                      id: "highlights" as const,
+                      label: "Highlights",
+                      badge: null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: false,
+                      title: undefined as string | undefined,
+                    },
                     {
                       id: "doc" as const,
                       label: "State",
@@ -2567,6 +2827,41 @@ export const App = () => {
 
           {/* Single active view */}
           <main className="flex-1 min-h-0">
+            {activeTab === "highlights" && (
+              <HighlightsFeed
+                mode="project"
+                items={projectFeedItems}
+                versions={activeDetail.versions}
+                issues={activeDetail.issues}
+                projectId={project.id}
+                projectSlug={project.slug}
+                isKilled={project.status === "killed"}
+                onOpenProject={(targetProjectId, tab) => {
+                  if (targetProjectId === project.id && tab) {
+                    navigateTab(tab);
+                  } else {
+                    handleSelectProject(targetProjectId, tab ?? "highlights");
+                  }
+                }}
+                onOpenIssue={(targetProjectId, targetSlug, issueNumber) => {
+                  if (targetProjectId === project.id) {
+                    setActiveTab("issues");
+                    setSelectedIssueNumber(issueNumber);
+                    syncUrl(project.slug, "issues", issueNumber, "push");
+                    refreshActiveProject(project.id);
+                  } else {
+                    handleOpenProjectIssue(
+                      targetProjectId,
+                      targetSlug,
+                      issueNumber,
+                    );
+                  }
+                }}
+                onCreateHighlight={handleCreateHighlight}
+                onDeleteHighlight={handleDeleteHighlight}
+              />
+            )}
+
             {activeTab === "doc" && (
               <div className="flex h-full min-h-0">
                 <div className="flex-1 min-w-0 h-full">
@@ -2600,6 +2895,7 @@ export const App = () => {
                 <DocumentSideLog
                   runs={activeDetail.runs}
                   events={activeDetail.events}
+                  highlights={activeDetail.highlights}
                   movieHighlights={activeDetail.movieHighlights}
                   projectStatus={project.status}
                   nextWakeup={upcomingWakeups[0] ?? null}
@@ -2682,6 +2978,7 @@ export const App = () => {
               <EventLogTab
                 events={activeDetail.events}
                 runs={activeDetail.runs}
+                highlights={activeDetail.highlights}
                 movieHighlights={activeDetail.movieHighlights}
                 usage={activeDetail.usage}
               />
@@ -2695,7 +2992,7 @@ export const App = () => {
           onClose={() => setShowNewModal(false)}
           onCreated={async (id) => {
             setShowNewModal(false);
-            setIsAssignedIssuesView(false);
+            setIsCrossProjectView(false);
             setActiveTab("doc");
             setSelectedIssueNumber(null);
             selectedIdRef.current = id;
@@ -2749,17 +3046,17 @@ export const App = () => {
         <CommandPaletteModal
           projects={projects}
           currentProject={
-            isAssignedIssuesView
+            isCrossProjectView
               ? null
               : (project ?? projects.find((p) => p.id === selectedId) ?? null)
           }
-          isAssignedIssuesView={isAssignedIssuesView}
+          isAssignedIssuesView={isCrossProjectView}
           recentProjectIds={recentProjectIds}
           nextAssignedIssue={nextAssignedIssue}
           assignedIssuesCount={mergedAssignedIssues.length}
           unreadAssignedCount={totalUnreadAssignedCount}
           activeRun={
-            isAssignedIssuesView
+            isCrossProjectView
               ? null
               : (detail?.runs.find((r) => isRunActive(r)) ?? null)
           }
@@ -2863,6 +3160,8 @@ export const App = () => {
           project={project}
           versions={detail.versions}
           issues={detail.issues}
+          highlights={detail.highlights}
+          events={detail.events}
           movieHighlights={detail.movieHighlights}
           isEditingHighlights={detail.runs.some(
             (r) =>

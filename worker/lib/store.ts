@@ -3,6 +3,8 @@ import type {
   AssignedIssueSummary,
   AssigneeType,
   DocVersion,
+  HighlightFeedItem,
+  HighlightKind,
   Issue,
   IssueComment,
   IssueKind,
@@ -12,6 +14,7 @@ import type {
   MovieHighlightBeatKind,
   MovieHighlightMetric,
   Project,
+  ProjectHighlight,
   ProjectMember,
   ProjectMemberRole,
   ProjectMovieHighlights,
@@ -25,6 +28,18 @@ import type {
 } from "../../src/types";
 import { computeIssueUnread } from "../../src/lib/unread";
 import { formatUserHandle } from "../../src/lib/format";
+import {
+  buildAlertIssueFeedItem,
+  buildClosedIssueFeedItem,
+  buildDocEditFeedItem,
+  dedupeAndSortHighlightFeedItems,
+  HIGHLIGHT_KIND_LABELS,
+  mapExplicitHighlightToFeedItem,
+  mapMajorEventToFeedItem,
+  mapMovieBeatToFeedItem,
+  sanitizeHighlightKind,
+  sanitizeHighlightMetric,
+} from "../../src/lib/highlightsFeed";
 import { sanitizeTagColor, sanitizeTagLabel } from "../../src/lib/issueTag";
 import {
   parseStoredIssueActions,
@@ -137,6 +152,7 @@ const mapEvent = (r: Row): LedgerEvent => ({
 export const appendEvent = async (
   db: D1Database,
   input: {
+    id?: string;
     projectId: string;
     actor: string;
     action: string;
@@ -147,7 +163,7 @@ export const appendEvent = async (
     metadata?: Record<string, unknown> | null;
   },
 ): Promise<LedgerEvent> => {
-  const id = newId("evt");
+  const id = input.id?.trim() || newId("evt");
   const timestamp = Date.now();
   const metadataJson = input.metadata ? JSON.stringify(input.metadata) : null;
   await db
@@ -2982,35 +2998,6 @@ const clampStr = (raw: unknown, maxLen: number): string =>
     ? raw.replace(/\s+/g, " ").trim().slice(0, maxLen)
     : "";
 
-const sanitizeBeatMetric = (raw: unknown): MovieHighlightMetric | null => {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  const label = clampStr(obj.label, 80);
-  const after = clampStr(
-    typeof obj.after === "number" ? String(obj.after) : obj.after,
-    36,
-  );
-  if (!label || !after) return null;
-  const before = clampStr(
-    typeof obj.before === "number" ? String(obj.before) : obj.before,
-    36,
-  );
-  const delta = clampStr(obj.delta, 24);
-  const rawDir =
-    typeof obj.goodDirection === "string"
-      ? obj.goodDirection.trim().toLowerCase()
-      : "";
-  const goodDirection: "up" | "down" =
-    rawDir === "down" || rawDir === "lower" ? "down" : "up";
-  return {
-    label,
-    before: before || null,
-    after,
-    delta: delta || null,
-    goodDirection,
-  };
-};
-
 export const sanitizeMovieHighlightBeats = (
   rawBeats: unknown,
   fallbackTimestamp: number = Date.now(),
@@ -3031,7 +3018,13 @@ export const sanitizeMovieHighlightBeats = (
     const headline = clampStr(obj.headline, 140);
     if (!headline) continue;
     const tldr = clampStr(obj.tldr ?? obj.summary ?? "", 280);
-    const metric = sanitizeBeatMetric(obj.metric);
+    const metric = sanitizeHighlightMetric(obj.metric);
+    const rawTone =
+      typeof obj.tone === "string" ? obj.tone.trim().toLowerCase() : "";
+    const tone =
+      rawTone === "neutral" || rawTone === "positive" || rawTone === "alert"
+        ? rawTone
+        : undefined;
     const threads = Array.isArray(obj.threads)
       ? obj.threads
           .map((t) => clampStr(t, 72))
@@ -3074,6 +3067,7 @@ export const sanitizeMovieHighlightBeats = (
       badge: clampStr(obj.badge, 40) || null,
       headline,
       tldr,
+      ...(tone ? { tone } : {}),
       metric,
       threads: threads && threads.length > 0 ? threads : null,
       eventIds: eventIds && eventIds.length > 0 ? eventIds : null,
@@ -3594,10 +3588,11 @@ export const buildMovieMaterialDigest = async (
   db: D1Database,
   project: Project,
 ) => {
-  const [versions, issues, events, widgetRows] = await Promise.all([
+  const [versions, issues, events, highlights, widgetRows] = await Promise.all([
     getDocVersions(db, project.id),
     getIssuesWithComments(db, project.id),
     listEvents(db, project.id, 250),
+    listProjectHighlights(db, project.id, 100),
     db
       .prepare(
         "SELECT result_json, fetched_at FROM widget_cache WHERE project_id = ? ORDER BY fetched_at DESC LIMIT 24",
@@ -3733,7 +3728,555 @@ export const buildMovieMaterialDigest = async (
     latestDocumentExcerpt: (latestDoc?.content ?? "").slice(0, 3000),
     docVersions: docTimeline,
     issues: issueTimeline,
+    highlights: highlights.map((h) => ({
+      id: h.id,
+      eventId: h.eventId ?? null,
+      eventIds: h.eventIds ?? null,
+      kind: h.kind,
+      badge: h.badge ?? HIGHLIGHT_KIND_LABELS[h.kind],
+      title: h.title,
+      body: h.body ? h.body.slice(0, 320) : null,
+      issueNumber: h.issueNumber,
+      docVersion: h.docVersion,
+      metric: h.metric ?? null,
+      author: h.author,
+      timestamp: h.createdAt,
+      date: formatDigestDate(h.createdAt),
+    })),
     cachedMetrics,
     keyEvents,
+  };
+};
+
+// --- Project Highlights & Unified Cross-Project Feed ---
+
+const parseStringArrayJson = (raw: unknown): string[] | null => {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const out = parsed
+      .map((item) => (typeof item === "string" ? item.trim() : ""))
+      .filter(Boolean);
+    return out.length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+};
+
+const parseMetricJson = (raw: unknown): MovieHighlightMetric | null => {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    return sanitizeHighlightMetric(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+};
+
+const mapProjectHighlight = (r: Row): ProjectHighlight => ({
+  id: String(r.id),
+  projectId: String(r.project_id),
+  kind: sanitizeHighlightKind(r.kind) ?? "highlight",
+  badge: r.badge ? String(r.badge) : null,
+  title: String(r.title),
+  body: r.body ? String(r.body) : null,
+  author: String(r.author),
+  issueNumber: r.issue_number != null ? Number(r.issue_number) : null,
+  docVersion: r.doc_version != null ? Number(r.doc_version) : null,
+  linkUrl: r.link_url ? String(r.link_url) : null,
+  linkLabel: r.link_label ? String(r.link_label) : null,
+  eventId: r.event_id ? String(r.event_id) : null,
+  eventIds: parseStringArrayJson(r.event_ids_json),
+  metric: parseMetricJson(r.metric_json),
+  createdAt: Number(r.created_at),
+});
+
+export const createProjectHighlight = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    kind: HighlightKind;
+    badge?: string | null;
+    title: string;
+    body?: string | null;
+    author: string;
+    issueNumber?: number | null;
+    docVersion?: number | null;
+    linkUrl?: string | null;
+    linkLabel?: string | null;
+    eventIds?: string[] | null;
+    metric?: MovieHighlightMetric | null;
+  },
+): Promise<{ highlight: ProjectHighlight; event: LedgerEvent }> => {
+  const id = newId("hl");
+  const eventId = newId("evt");
+  const createdAt = Date.now();
+  const badge = input.badge?.trim() || null;
+  const badgeLabel = badge || HIGHLIGHT_KIND_LABELS[input.kind];
+  const body = input.body?.trim() || null;
+  const issueNumber = input.issueNumber ?? null;
+  const docVersion = input.docVersion ?? null;
+  const linkUrl = input.linkUrl?.trim() || null;
+  const linkLabel = linkUrl ? input.linkLabel?.trim() || null : null;
+  const eventIds =
+    input.eventIds && input.eventIds.length > 0 ? input.eventIds : null;
+  const eventIdsJson = eventIds ? JSON.stringify(eventIds) : null;
+  const metric = input.metric ?? null;
+  const metricJson = metric ? JSON.stringify(metric) : null;
+
+  await db
+    .prepare(
+      `INSERT INTO project_highlights
+         (id, project_id, kind, badge, title, body, author, issue_number, doc_version, link_url, link_label, event_id, event_ids_json, metric_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      input.projectId,
+      input.kind,
+      badge,
+      input.title,
+      body,
+      input.author,
+      issueNumber,
+      docVersion,
+      linkUrl,
+      linkLabel,
+      eventId,
+      eventIdsJson,
+      metricJson,
+      createdAt,
+    )
+    .run();
+
+  const event = await appendEvent(db, {
+    id: eventId,
+    projectId: input.projectId,
+    actor: input.author,
+    action: "highlight.posted",
+    summary: `[${badgeLabel}] ${input.title}`,
+    targetType: "highlight",
+    targetId: id,
+    metadata: {
+      highlightId: id,
+      kind: input.kind,
+      badge,
+      issueNumber,
+      docVersion,
+      ...(metric ? { metric } : {}),
+    },
+  });
+
+  return {
+    highlight: {
+      id,
+      projectId: input.projectId,
+      kind: input.kind,
+      badge,
+      title: input.title,
+      body,
+      author: input.author,
+      issueNumber,
+      docVersion,
+      linkUrl,
+      linkLabel,
+      eventId,
+      eventIds,
+      metric,
+      createdAt,
+    },
+    event,
+  };
+};
+
+export const listProjectHighlights = async (
+  db: D1Database,
+  projectId: string,
+  limit = 100,
+): Promise<ProjectHighlight[]> => {
+  const safeLimit = Number.isFinite(limit)
+    ? Math.max(1, Math.min(250, Math.floor(limit)))
+    : 100;
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM project_highlights
+         WHERE project_id = ?
+         ORDER BY created_at DESC
+         LIMIT ?`,
+      )
+      .bind(projectId, safeLimit)
+      .all();
+    return (results as Row[]).map(mapProjectHighlight);
+  } catch {
+    return [];
+  }
+};
+
+export const deleteProjectHighlight = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    highlightId: string;
+    actorEmail: string;
+    isAdmin: boolean;
+    isAgent: boolean;
+  },
+): Promise<
+  { deleted: true } | { deleted: false; notFound?: true; forbidden?: true }
+> => {
+  const row = (await db
+    .prepare(
+      `SELECT * FROM project_highlights
+       WHERE id = ? AND project_id = ?
+       LIMIT 1`,
+    )
+    .bind(input.highlightId, input.projectId)
+    .first()) as Row | null;
+
+  if (!row) {
+    return { deleted: false, notFound: true };
+  }
+
+  const existing = mapProjectHighlight(row);
+  const canDelete =
+    input.isAdmin ||
+    input.isAgent ||
+    existing.author.toLowerCase() === input.actorEmail.trim().toLowerCase();
+
+  if (!canDelete) {
+    return { deleted: false, forbidden: true };
+  }
+
+  await db
+    .prepare("DELETE FROM project_highlights WHERE id = ? AND project_id = ?")
+    .bind(input.highlightId, input.projectId)
+    .run();
+
+  return { deleted: true };
+};
+
+export const listUnifiedHighlightsFeed = async (
+  db: D1Database,
+  viewerEmail: string,
+  opts?: {
+    limit?: number;
+    projectId?: string | null;
+    isAgent?: boolean;
+  },
+): Promise<{ items: HighlightFeedItem[]; hasMore: boolean }> => {
+  const normalizedViewer = viewerEmail.trim().toLowerCase();
+  const rawLimit = opts?.limit ?? 60;
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(240, Math.floor(rawLimit)))
+    : 60;
+  const fetchLimit = limit + 1;
+  const docFetchLimit = Math.min(fetchLimit, 60);
+  const projectId = opts?.projectId?.trim() || null;
+  const isAgent = Boolean(opts?.isAgent);
+
+  const projectClause = projectId ? " AND p.id = ?" : "";
+  const accessBind: unknown[] = [
+    normalizedViewer,
+    normalizedViewer,
+    ...(projectId ? [projectId] : []),
+  ];
+
+  const [highlightRes, movieCutRes, docRes, issueRes, eventRes] =
+    await Promise.all([
+      db
+        .prepare(
+          `SELECT h.*,
+                  p.slug AS project_slug,
+                  p.name AS project_name,
+                  CASE
+                    WHEN lower(p.owner_email) = ? OR EXISTS (
+                      SELECT 1 FROM project_members pm2
+                      WHERE pm2.project_id = p.id AND lower(pm2.email) = ? AND pm2.role = 'admin'
+                    ) THEN 1
+                    ELSE 0
+                  END AS is_admin
+           FROM project_highlights h
+           INNER JOIN projects p ON p.id = h.project_id
+           WHERE (
+             lower(p.owner_email) = ?
+             OR EXISTS (
+               SELECT 1 FROM project_members pm
+               WHERE pm.project_id = p.id AND lower(pm.email) = ?
+             )
+           )
+             AND p.status != 'killed'${projectClause}
+           ORDER BY h.created_at DESC
+           LIMIT ?`,
+        )
+        .bind(normalizedViewer, normalizedViewer, ...accessBind, fetchLimit)
+        .all()
+        .catch(() => ({ results: [] as Row[] })),
+
+      db
+        .prepare(
+          `SELECT c.project_id,
+                  c.beats_json,
+                  c.generated_at,
+                  p.slug AS project_slug,
+                  p.name AS project_name
+           FROM project_movie_cuts c
+           INNER JOIN projects p ON p.id = c.project_id
+           WHERE c.generated_at = (
+             SELECT MAX(c2.generated_at) FROM project_movie_cuts c2 WHERE c2.project_id = c.project_id
+           )
+             AND (
+               lower(p.owner_email) = ?
+               OR EXISTS (
+                 SELECT 1 FROM project_members pm
+                 WHERE pm.project_id = p.id AND lower(pm.email) = ?
+               )
+             )
+             AND p.status != 'killed'${projectClause}
+           ORDER BY c.generated_at DESC
+           LIMIT ?`,
+        )
+        .bind(...accessBind, fetchLimit)
+        .all()
+        .catch(() => ({ results: [] as Row[] })),
+
+      db
+        .prepare(
+          `SELECT v.id,
+                  v.project_id,
+                  v.version,
+                  v.content,
+                  v.commit_message,
+                  v.author,
+                  v.reason,
+                  v.issue_number,
+                  v.created_at,
+                  prev.version AS prev_version,
+                  prev.content AS prev_content,
+                  p.slug AS project_slug,
+                  p.name AS project_name
+           FROM doc_versions v
+           INNER JOIN projects p ON p.id = v.project_id
+           LEFT JOIN doc_versions prev
+             ON prev.project_id = v.project_id AND prev.version = v.version - 1
+           WHERE (
+             lower(p.owner_email) = ?
+             OR EXISTS (
+               SELECT 1 FROM project_members pm
+               WHERE pm.project_id = p.id AND lower(pm.email) = ?
+             )
+           )
+             AND p.status != 'killed'${projectClause}
+           ORDER BY v.created_at DESC
+           LIMIT ?`,
+        )
+        .bind(...accessBind, docFetchLimit)
+        .all()
+        .catch(() => ({ results: [] as Row[] })),
+
+      db
+        .prepare(
+          `SELECT i.id,
+                  i.project_id,
+                  i.number,
+                  i.title,
+                  i.body,
+                  i.kind,
+                  i.tag_label,
+                  i.status,
+                  i.created_at,
+                  i.updated_at,
+                  i.closed_at,
+                  p.slug AS project_slug,
+                  p.name AS project_name,
+                  (SELECT c.body FROM issue_comments c
+                   WHERE c.issue_id = i.id AND lower(ltrim(c.body)) LIKE 'closed:%'
+                   ORDER BY c.created_at DESC LIMIT 1) AS closed_comment_body,
+                  (SELECT c.author FROM issue_comments c
+                   WHERE c.issue_id = i.id AND lower(ltrim(c.body)) LIKE 'closed:%'
+                   ORDER BY c.created_at DESC LIMIT 1) AS closed_comment_author
+           FROM issues i
+           INNER JOIN projects p ON p.id = i.project_id
+           WHERE (
+             lower(p.owner_email) = ?
+             OR EXISTS (
+               SELECT 1 FROM project_members pm
+               WHERE pm.project_id = p.id AND lower(pm.email) = ?
+             )
+           )
+             AND p.status != 'killed'
+             AND (i.status = 'closed' OR i.kind IN ('rule_violation', 'kill_proposal'))${projectClause}
+           ORDER BY COALESCE(i.closed_at, i.created_at) DESC
+           LIMIT ?`,
+        )
+        .bind(...accessBind, fetchLimit)
+        .all()
+        .catch(() => ({ results: [] as Row[] })),
+
+      db
+        .prepare(
+          `SELECT e.id,
+                  e.project_id,
+                  e.timestamp,
+                  e.actor,
+                  e.action,
+                  e.summary,
+                  p.slug AS project_slug,
+                  p.name AS project_name
+           FROM events e
+           INNER JOIN projects p ON p.id = e.project_id
+           WHERE (
+             lower(p.owner_email) = ?
+             OR EXISTS (
+               SELECT 1 FROM project_members pm
+               WHERE pm.project_id = p.id AND lower(pm.email) = ?
+             )
+           )
+             AND p.status != 'killed'
+             AND e.action IN ('project.renamed', 'project.paused', 'project.resumed', 'wake.storm_detected')${projectClause}
+           ORDER BY e.timestamp DESC
+           LIMIT ?`,
+        )
+        .bind(...accessBind, fetchLimit)
+        .all()
+        .catch(() => ({ results: [] as Row[] })),
+    ]);
+
+  const rawItems: HighlightFeedItem[] = [];
+
+  for (const row of (highlightRes.results ?? []) as Row[]) {
+    const h = mapProjectHighlight(row);
+    const proj = {
+      id: h.projectId,
+      slug: String(row.project_slug),
+      name: String(row.project_name),
+    };
+    const canDelete = Boolean(
+      isAgent ||
+        Number(row.is_admin) === 1 ||
+        h.author.toLowerCase() === normalizedViewer,
+    );
+    rawItems.push(mapExplicitHighlightToFeedItem(h, proj, canDelete));
+  }
+
+  const seenCutProjects = new Set<string>();
+  for (const row of (movieCutRes.results ?? []) as Row[]) {
+    const pid = String(row.project_id);
+    if (seenCutProjects.has(pid)) continue;
+    seenCutProjects.add(pid);
+    try {
+      const parsed = JSON.parse(String(row.beats_json ?? "[]"));
+      const beats = sanitizeMovieHighlightBeats(
+        parsed,
+        Number(row.generated_at ?? 0),
+      );
+      const proj = {
+        id: pid,
+        slug: String(row.project_slug),
+        name: String(row.project_name),
+      };
+      for (const beat of beats) {
+        const mapped = mapMovieBeatToFeedItem(beat, proj);
+        if (mapped) rawItems.push(mapped);
+      }
+    } catch {
+      // skip malformed cut JSON
+    }
+  }
+
+  for (const row of (docRes.results ?? []) as Row[]) {
+    const proj = {
+      id: String(row.project_id),
+      slug: String(row.project_slug),
+      name: String(row.project_name),
+    };
+    rawItems.push(
+      buildDocEditFeedItem({
+        versionId: String(row.id),
+        version: Number(row.version),
+        commitMessage: String(row.commit_message),
+        author: row.author ? String(row.author) : "owner",
+        reason: row.reason ? String(row.reason) : null,
+        issueNumber: row.issue_number != null ? Number(row.issue_number) : null,
+        createdAt: Number(row.created_at),
+        prevVersion: row.prev_version != null ? Number(row.prev_version) : null,
+        prevContent: row.prev_content != null ? String(row.prev_content) : null,
+        content: String(row.content ?? ""),
+        project: proj,
+        maxCompactItems: 40,
+      }),
+    );
+  }
+
+  for (const row of (issueRes.results ?? []) as Row[]) {
+    const proj = {
+      id: String(row.project_id),
+      slug: String(row.project_slug),
+      name: String(row.project_name),
+    };
+    const issueId = String(row.id);
+    const issueNumber = Number(row.number);
+    const issueTitle = String(row.title);
+    const issueKind = String(row.kind);
+    const status = String(row.status);
+
+    if (status === "closed") {
+      rawItems.push(
+        buildClosedIssueFeedItem({
+          issueId,
+          issueNumber,
+          issueTitle,
+          issueKind,
+          closedAt:
+            row.closed_at != null
+              ? Number(row.closed_at)
+              : Number(row.updated_at),
+          commentBody: row.closed_comment_body
+            ? String(row.closed_comment_body)
+            : null,
+          commentAuthor: row.closed_comment_author
+            ? String(row.closed_comment_author)
+            : null,
+          project: proj,
+        }),
+      );
+    }
+
+    const alertItem = buildAlertIssueFeedItem({
+      issueId,
+      issueNumber,
+      issueTitle,
+      issueBody: String(row.body ?? ""),
+      issueKind,
+      tagLabel: row.tag_label ? String(row.tag_label) : null,
+      createdAt: Number(row.created_at),
+      project: proj,
+    });
+    if (alertItem) rawItems.push(alertItem);
+  }
+
+  for (const row of (eventRes.results ?? []) as Row[]) {
+    const proj = {
+      id: String(row.project_id),
+      slug: String(row.project_slug),
+      name: String(row.project_name),
+    };
+    const mapped = mapMajorEventToFeedItem(
+      {
+        id: String(row.id),
+        timestamp: Number(row.timestamp),
+        actor: String(row.actor),
+        action: String(row.action),
+        summary: String(row.summary),
+      },
+      proj,
+    );
+    if (mapped) rawItems.push(mapped);
+  }
+
+  const sorted = dedupeAndSortHighlightFeedItems(rawItems);
+  return {
+    items: sorted.slice(0, limit),
+    hasMore: sorted.length > limit,
   };
 };

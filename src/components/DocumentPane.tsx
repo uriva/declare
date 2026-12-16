@@ -7,13 +7,11 @@ import type {
   ScheduledWakeup,
 } from "../types";
 import {
-  compactDiffLines,
   diffLines,
   hasConflictMarkers,
   mergeThreeWay,
 } from "../../worker/lib/diff";
 import { isStarterDocContent, parseDocGraph, resolveDocPage } from "../lib/docGraph";
-import { isClaireAuthor, resolveLiveClaireDiff } from "../lib/liveDocDiff";
 import {
   formatFullTimestamp,
   formatTimestamp,
@@ -93,16 +91,6 @@ export const DocumentPane = ({
   const [committing, setCommitting] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [selectedVerIdx, setSelectedVerIdx] = useState(0);
-  const [liveDiffBaseVersion, setLiveDiffBaseVersion] = useState<number | null>(
-    null,
-  );
-  const [dismissedLiveDiffVersion, setDismissedLiveDiffVersion] = useState<
-    number | null
-  >(null);
-  const [showFullLiveDiff, setShowFullLiveDiff] = useState(false);
-  const prevSeenVersionRef = useRef<{ projectId: string; version: number } | null>(
-    latest ? { projectId, version: latest.version } : null,
-  );
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -122,65 +110,7 @@ export const DocumentPane = ({
   useEffect(() => {
     setMode(isStarterOnly && !isKilled ? "edit" : "view");
     setSearchQuery("");
-    setLiveDiffBaseVersion(null);
-    setDismissedLiveDiffVersion(null);
-    setShowFullLiveDiff(false);
-    prevSeenVersionRef.current = latest
-      ? { projectId, version: latest.version }
-      : null;
   }, [projectId]);
-
-  // Capture live Claire document commits as they arrive while viewing the project
-  useEffect(() => {
-    if (!latest) return;
-    const prev = prevSeenVersionRef.current;
-    if (prev && prev.projectId === projectId && latest.version > prev.version) {
-      if (isClaireAuthor(latest.author)) {
-        setLiveDiffBaseVersion((existing) => existing ?? prev.version);
-        setDismissedLiveDiffVersion(null);
-      } else {
-        setLiveDiffBaseVersion(null);
-      }
-    }
-    prevSeenVersionRef.current = { projectId, version: latest.version };
-  }, [projectId, latest?.version, latest?.author]);
-
-  const liveDiff = useMemo(
-    () =>
-      resolveLiveClaireDiff({
-        versions,
-        baselineVersionNumber: liveDiffBaseVersion,
-        dismissedAtVersion: dismissedLiveDiffVersion,
-        isClaireActive,
-        now,
-      }),
-    [
-      versions,
-      liveDiffBaseVersion,
-      dismissedLiveDiffVersion,
-      isClaireActive,
-      now,
-    ],
-  );
-
-  const liveDiffLineCount = liveDiff
-    ? liveDiff.latestVersion.content.split("\n").length
-    : 0;
-  const liveDiffIsLong = liveDiffLineCount > 40;
-  const liveDiffItems = useMemo(() => {
-    if (!liveDiff) return [];
-    if (!liveDiffIsLong || showFullLiveDiff) {
-      return diffLines(
-        liveDiff.baseVersion.content,
-        liveDiff.latestVersion.content,
-      );
-    }
-    return compactDiffLines(
-      liveDiff.baseVersion.content,
-      liveDiff.latestVersion.content,
-      3,
-    );
-  }, [liveDiff, liveDiffIsLong, showFullLiveDiff]);
 
   const isDirty = latest ? draft !== latest.content : draft.trim().length > 0;
   const hasNewerVersion =
@@ -495,68 +425,6 @@ export const DocumentPane = ({
                   align="left"
                 />
               </div>
-            )}
-            {liveDiff && !searchQuery.trim() && (
-              <section
-                aria-label="Live Claire document changes"
-                className="mb-8 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0e0e0e] overflow-hidden"
-              >
-                <div className="px-4 py-2.5 border-b border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/70 dark:bg-[#141414] flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-2 text-xs font-mono min-w-0">
-                    <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 ${
-                        isClaireActive ? "animate-pulse" : ""
-                      }`}
-                    />
-                    <span className="font-medium text-neutral-900 dark:text-neutral-100 truncate">
-                      {isClaireActive
-                        ? "Claire is updating the document"
-                        : "Claire updated the document"}
-                    </span>
-                    <span className="text-neutral-400 dark:text-neutral-500 shrink-0">
-                      v{liveDiff.baseVersion.version} → v
-                      {liveDiff.latestVersion.version}
-                    </span>
-                    {liveDiff.additions > 0 && (
-                      <span className="text-emerald-600 dark:text-emerald-400 shrink-0">
-                        +{liveDiff.additions}
-                      </span>
-                    )}
-                    {liveDiff.removals > 0 && (
-                      <span className="text-red-600 dark:text-red-400 shrink-0">
-                        −{liveDiff.removals}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 text-xs">
-                    {liveDiffIsLong && (
-                      <button
-                        type="button"
-                        onClick={() => setShowFullLiveDiff((v) => !v)}
-                        className="text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
-                      >
-                        {showFullLiveDiff ? "Compact" : "Full diff"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDismissedLiveDiffVersion(
-                          liveDiff.latestVersion.version,
-                        );
-                        setLiveDiffBaseVersion(null);
-                      }}
-                      className="px-2.5 py-0.5 rounded-full border border-neutral-200 dark:border-neutral-700 text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white transition-colors cursor-pointer"
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                </div>
-                <div className="p-4 overflow-x-auto max-h-[50vh] overflow-y-auto">
-                  <DiffView items={liveDiffItems} size="xs" />
-                </div>
-              </section>
             )}
             <div className="space-y-10 min-w-0">
               {searchQuery.trim() && visiblePages.length === 0 ? (

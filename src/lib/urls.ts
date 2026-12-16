@@ -1,4 +1,9 @@
-export type WorkspaceTab = "doc" | "issues" | "vault" | "events";
+export type WorkspaceTab = "highlights" | "doc" | "issues" | "vault" | "events";
+
+export const HIGHLIGHTS_FEED_PATH = "/highlights";
+
+export const isHighlightsFeedPath = (pathname: string): boolean =>
+  pathname.replace(/\/+$/, "") === HIGHLIGHTS_FEED_PATH;
 
 export const HOW_IT_WORKS_PATH = "/how-it-works";
 
@@ -51,11 +56,16 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
   }
 
   const tabMatch = cleanPath.match(
-    /^\/projects\/([^/]+)\/(issues|vault|log)$/,
+    /^\/projects\/([^/]+)\/(highlights|state|doc|issues|vault|log)$/,
   );
   if (tabMatch) {
     const seg = tabMatch[2];
-    const tab: WorkspaceTab = seg === "log" ? "events" : (seg as WorkspaceTab);
+    const tab: WorkspaceTab =
+      seg === "log"
+        ? "events"
+        : seg === "state" || seg === "doc"
+          ? "doc"
+          : (seg as WorkspaceTab);
     return {
       projectRef: decodeURIComponent(tabMatch[1]),
       tab,
@@ -77,7 +87,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
   if (projectMatch) {
     return {
       projectRef: decodeURIComponent(projectMatch[1]),
-      tab: "doc",
+      tab: "highlights",
       issueNumber: null,
     };
   }
@@ -87,17 +97,18 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
   const issueNumber = parsePositiveInt(params.get("issue"));
   return {
     projectRef,
-    tab: issueNumber != null ? "issues" : "doc",
+    tab: issueNumber != null ? "issues" : "highlights",
     issueNumber,
   };
 };
 
 export const buildProjectPath = (
   projectSlug: string,
-  tab: WorkspaceTab = "doc",
+  tab: WorkspaceTab = "highlights",
 ): string => {
   const base = `/projects/${encodeURIComponent(projectSlug)}`;
-  if (tab === "doc") return base;
+  if (tab === "highlights") return base;
+  if (tab === "doc") return `${base}/state`;
   if (tab === "events") return `${base}/log`;
   return `${base}/${tab}`;
 };

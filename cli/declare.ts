@@ -1861,6 +1861,9 @@ Usage:
   dcl schedule list
   dcl schedule create --name "..." --every <minutes> --prompt "..."
   dcl schedule delete <scheduleId>
+  dcl highlight list [--limit <N>] [--feed]
+  dcl highlight delete <highlightId>
+  dcl highlight [<title>] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--body "..." | --body-file <md>] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."]
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish --summary "..." [--active-issues 1,2]
@@ -2686,6 +2689,82 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       );
       return;
     }
+  }
+
+  if (cmd === "highlight") {
+    if (sub === "list") {
+      const qs = new URLSearchParams();
+      if (strFlag(flags, "limit")) qs.set("limit", strFlag(flags, "limit")!);
+      if (boolFlag(flags, "feed")) qs.set("feed", "true");
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      printJson(await apiCall(conn, `/api/projects/${p}/highlights${suffix}`));
+      return;
+    }
+    if (sub === "delete") {
+      const id = positional[2];
+      if (!id) throw new Error("Usage: dcl highlight delete <highlightId>");
+      printJson(
+        await apiCall(
+          conn,
+          `/api/projects/${p}/highlights/${encodeURIComponent(id)}`,
+          { method: "DELETE" },
+        ),
+      );
+      return;
+    }
+    const title = strFlag(flags, "title") || positional.slice(1).join(" ").trim();
+    if (!title) {
+      throw new Error(
+        'Usage: dcl highlight "<title>" [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--body "..." | --body-file <md>] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric \'<json>\'] [--link <url>] [--link-label "..."]',
+      );
+    }
+    const bodyText = readTextOption(flags, "body", "body-file");
+    const rawEventIds = strFlag(flags, "event-ids");
+    const eventIds = rawEventIds
+      ? rawEventIds
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined;
+    const rawMetric = strFlag(flags, "metric");
+    let metric: Record<string, unknown> | undefined;
+    if (rawMetric) {
+      let parsedMetric: unknown;
+      try {
+        parsedMetric = JSON.parse(rawMetric);
+      } catch {
+        throw new Error("Invalid --metric JSON");
+      }
+      if (
+        !parsedMetric ||
+        typeof parsedMetric !== "object" ||
+        Array.isArray(parsedMetric)
+      ) {
+        throw new Error("--metric must be a JSON object");
+      }
+      metric = parsedMetric as Record<string, unknown>;
+    }
+    printJson(
+      await apiCall(conn, `/api/projects/${p}/highlights`, {
+        body: {
+          title,
+          ...(strFlag(flags, "kind") ? { kind: strFlag(flags, "kind") } : {}),
+          ...(strFlag(flags, "badge") ? { badge: strFlag(flags, "badge") } : {}),
+          ...(bodyText !== undefined ? { body: bodyText } : {}),
+          ...(strFlag(flags, "issue") ? { issueNumber: strFlag(flags, "issue") } : {}),
+          ...(strFlag(flags, "doc-version")
+            ? { docVersion: strFlag(flags, "doc-version") }
+            : {}),
+          ...(eventIds && eventIds.length > 0 ? { eventIds } : {}),
+          ...(metric ? { metric } : {}),
+          ...(strFlag(flags, "link") ? { linkUrl: strFlag(flags, "link") } : {}),
+          ...(strFlag(flags, "link-label")
+            ? { linkLabel: strFlag(flags, "link-label") }
+            : {}),
+        },
+      }),
+    );
+    return;
   }
 
   if (cmd === "movie") {

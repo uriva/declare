@@ -21,6 +21,7 @@ import {
   isUnlimitedUserEmail,
   resolveEffectivePlanId,
 } from "../src/lib/pricing";
+import { sanitizeHighlightInput } from "../src/lib/highlightsFeed";
 import {
   createStripeBillingPortalSession,
   createStripeCheckoutSession,
@@ -96,7 +97,9 @@ import {
   countActiveOwnedProjects,
   createAuthLoginCode,
   createProject,
+  createProjectHighlight,
   deleteAuthLoginCode,
+  deleteProjectHighlight,
   deletePushSubscription,
   deleteVaultSecret,
   disableProjectMovieShare,
@@ -119,9 +122,11 @@ import {
   listAgentRuns,
   listAssignedIssues,
   listEvents,
+  listProjectHighlights,
   listProjectMembers,
   listProjectMovieHighlights,
   listProjects,
+  listUnifiedHighlightsFeed,
   listVaultSecrets,
   markAllIssuesRead,
   markIssueRead,
@@ -803,6 +808,29 @@ app.delete("/api/push/subscribe", async (c) => {
   return c.json({ ok: true });
 });
 
+app.get("/api/highlights", async (c) => {
+  const viewerEmail = c.get("userEmail");
+  const tokenProjectId = c.get("tokenProjectId");
+  const isAgent = c.get("tokenScope") === "agent";
+  const rawLimit = Number(c.req.query("limit"));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 60;
+  const projectParam = c.req.query("project")?.trim() || null;
+
+  let effectiveProjectId: string | null = tokenProjectId ?? null;
+  if (projectParam) {
+    const access = await getProjectAccess(c, projectParam);
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    effectiveProjectId = access.project.id;
+  }
+
+  const feed = await listUnifiedHighlightsFeed(c.env.DB, viewerEmail, {
+    limit,
+    projectId: effectiveProjectId,
+    isAgent,
+  });
+  return c.json(feed);
+});
+
 app.get("/api/projects", async (c) => {
   const viewerEmail = c.get("userEmail");
   const tokenProjectId = c.get("tokenProjectId");
@@ -920,6 +948,7 @@ app.get("/api/projects/:id", async (c) => {
     secrets,
     runs,
     events,
+    highlights,
     movieHighlights,
     locks,
     webhooks,
@@ -934,6 +963,7 @@ app.get("/api/projects/:id", async (c) => {
     listVaultSecrets(c.env.DB, project.id),
     listAgentRuns(c.env.DB, project.id, 25),
     listEvents(c.env.DB, project.id, 150),
+    listProjectHighlights(c.env.DB, project.id, 100),
     listProjectMovieHighlights(c.env.DB, project.id),
     listActiveProjectLocks(c.env.DB, project.id),
     listProjectWebhooks(c.env.DB, project.id),
@@ -974,12 +1004,84 @@ app.get("/api/projects/:id", async (c) => {
     schedules,
     connectedWatchers,
     events,
+    highlights,
     movieHighlights,
     scheduledWakeups,
     latestWakeEventId,
     usage,
   };
   return c.json(detail);
+});
+
+app.get("/api/projects/:id/highlights", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const rawLimit = Number(c.req.query("limit"));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 100;
+  if (c.req.query("feed") === "true") {
+    const feed = await listUnifiedHighlightsFeed(c.env.DB, c.get("userEmail"), {
+      limit,
+      projectId: access.project.id,
+      isAgent: c.get("tokenScope") === "agent",
+    });
+    return c.json(feed);
+  }
+  const highlights = await listProjectHighlights(
+    c.env.DB,
+    access.project.id,
+    limit,
+  );
+  return c.json({ highlights });
+});
+
+app.post("/api/projects/:id/highlights", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.project.status === "killed") {
+    return c.json({ error: "Cannot post highlights on a killed project" }, 400);
+  }
+  const raw = (await c.req.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return c.json({ error: "JSON object body is required" }, 400);
+  }
+  const parsed = sanitizeHighlightInput(raw);
+  if (!parsed.ok) {
+    return c.json({ error: parsed.error }, 400);
+  }
+  const author =
+    c.get("tokenScope") === "agent" ? "claire" : c.get("userEmail");
+  const { highlight } = await createProjectHighlight(c.env.DB, {
+    projectId: access.project.id,
+    author,
+    ...parsed.value,
+  });
+  return c.json({ highlight }, 201);
+});
+
+app.delete("/api/projects/:id/highlights/:highlightId", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const res = await deleteProjectHighlight(c.env.DB, {
+    projectId: access.project.id,
+    highlightId: c.req.param("highlightId"),
+    actorEmail: c.get("userEmail"),
+    isAdmin: access.role === "admin",
+    isAgent: c.get("tokenScope") === "agent",
+  });
+  if (!res.deleted) {
+    return c.json(
+      {
+        error: res.notFound
+          ? "Highlight not found"
+          : "You can only delete your own highlights",
+      },
+      res.notFound ? 404 : 403,
+    );
+  }
+  return c.json({ ok: true });
 });
 
 app.post("/api/projects/:id/members", async (c) => {

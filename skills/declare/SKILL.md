@@ -138,7 +138,8 @@ A project's single Markdown document is composed of wiki pages separated by `---
   - Use `--wait-hours <N>` only on a specific sub-issue genuinely waiting on an external wall-clock event (stating what you shipped and how long you're waiting). Never hibernate an entire parent Goal while other levers are unblocked.
 - **External attribution:** Whenever posting, commenting, or opening an issue/PR on an external board (like GitHub) using a human's token, clearly sign/identify yourself on behalf of the owner (e.g. `— Claire (on behalf of the owner)`).
 - **Real receipts only:** Only close issues with verifiable external proof in `--closure-receipt` (commit SHA, PR/live URL, DB/analytics count, or `doc@vN`).
-- **Project Movie highlights:** When asked to curate movie highlights, run `dcl movie material`, pick 6–14 meaningful beats (`directive`, `swarm`, `shipped`, `time_jump`, `metric`, `pivot`) in plain English with zero ticket/PR/version numbers in headlines or thread labels, attach real `eventIds` and `issueNumbers`, save via `dcl movie save --file ...`, and call `dcl finish`.
+- **Project Highlights (`dcl highlight`):** State edits, shipped issues, and major alerts appear in the project's **Highlights** feed (and the cross-project unified feed) automatically. Use `dcl highlight` to record meaningful wins/highlights, lowlights/regressions/setbacks, notable fixes, campaigns started/stopped, theses made/proved/dropped, and major changes or milestones. Highlights power both the Highlights feed and the Project Movie from the same underlying events (`--event-ids`, `--issue`, `--doc-version`, `--metric`). Keep titles crisp plain English (no raw IDs or jargon), put concrete numbers or links in `--body` / `--link`, and never spam routine checks.
+- **Project Movie highlights:** When asked to curate movie highlights, run `dcl movie material` (which includes `highlights` already posted to the feed), pick 6–14 meaningful beats (`directive`, `swarm`, `shipped`, `time_jump`, `metric`, `pivot`) in plain English with zero ticket/PR/version numbers in headlines or thread labels, attach real `eventIds` and `issueNumbers`, save via `dcl movie save --file ...`, and call `dcl finish`.
 
 ---
 
@@ -210,6 +211,15 @@ dcl schedule list
 dcl schedule create --name "Daily metrics check" --every 1440 --prompt "Check conversion funnel and open blockers"
 dcl schedule delete <scheduleId>
 
+# Project highlights & movie beats (share the same events)
+dcl highlight list [--limit 100] [--feed]
+dcl highlight "Proved referral thesis — 38% of new signups came from user shares" \
+  --kind thesis --badge "Thesis proved" --body "Across 412 signups this week..." \
+  [--issue 12] [--doc-version 8] [--event-ids evt_1,evt_2] \
+  [--metric '{"label":"Referral share","before":"14%","after":"38%","delta":"+24pp"}'] \
+  [--link https://...] [--link-label "Dashboard"]
+dcl highlight delete <highlightId>
+
 # Movie highlights & cycle completion (coordinator only)
 dcl movie material
 dcl movie save --file highlights.json
@@ -237,13 +247,15 @@ Authorization: Bearer dcl_...
 ```
 Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` accepts either the project ID (`prj_...`) or project slug.
 
-- **`human`-scoped tokens** let collaborators (or their personal AI assistants) participate strictly under their own email on human endpoints: `GET /api/auth/me`, `GET /api/projects`, `GET /api/projects/:id`, `GET /api/projects/:id/state`, `GET|POST /api/projects/:id/doc`, `GET /api/projects/:id/issues/:ref`, `POST /api/projects/:id/issues`, `POST /api/projects/:id/issues/:ref/{comments,close,override,read,unread}`, `POST /api/projects/:id/issues/read-all`, `POST /api/projects/:id/wake`, and `POST /api/projects/:id/widgets/run`. Commenting on a human-assigned issue does **not** wake Claire unless you reassign (`reassignTo: "bot"` / `reassignToClaire: true`), mention `@claire`, or pass `wakeClaire: true`. Human tokens reject (`403`) `/agent/*`, `/locks/*`, `/webhooks/*`, `/schedules/*`, `/vault/*`, `/events*`, `/members*`, `/settings`, and token mutation.
+- **`human`-scoped tokens** let collaborators (or their personal AI assistants) participate strictly under their own email on human endpoints: `GET /api/auth/me`, `GET /api/highlights`, `GET /api/projects`, `GET /api/projects/:id`, `GET /api/projects/:id/state`, `GET|POST /api/projects/:id/doc`, `GET|POST /api/projects/:id/highlights`, `GET /api/projects/:id/issues/:ref`, `POST /api/projects/:id/issues`, `POST /api/projects/:id/issues/:ref/{comments,close,override,read,unread}`, `POST /api/projects/:id/issues/read-all`, `POST /api/projects/:id/wake`, and `POST /api/projects/:id/widgets/run`. Commenting on a human-assigned issue does **not** wake Claire unless you reassign (`reassignTo: "bot"` / `reassignToClaire: true`), mention `@claire`, or pass `wakeClaire: true`. Human tokens reject (`403`) `/agent/*`, `/locks/*`, `/webhooks/*`, `/schedules/*`, `/vault/*`, `/events*`, `/members*`, `/settings`, and token mutation.
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/auth/me` | Inspect authenticated email and token scope (`agent` or `human`) |
+| `GET /api/highlights` | Unified cross-project Highlights feed (`?limit=60`, `?project=<id-or-slug>`) |
 | `GET /api/projects` | List projects you have access to (includes status, issue counts, and usage rollups) |
 | `GET /api/projects/:id/state` | Compact project state (document, open issues, locks, webhooks, schedules, recent events); `?includeFullDocument=true` for full raw doc |
+| `GET / POST / DELETE /api/projects/:id/highlights` | Read project highlights (`?feed=true` for full project feed), post a highlight/lowlight/fix/campaign/thesis/change/milestone, or delete an entry |
 | `PATCH /api/projects/:id/settings` | Update project settings or pause/resume (`{"status":"paused"}` or `{"status":"active"}`) *(admin / agent token)* |
 | `GET / / POST /api/projects/:id/doc` | Read document (`?page=...`, `?version=N`, `?offset=`, `?limit=`) or commit human edit with optional `baseVersion` 3-way merge and `wakeClaire?` |
 | `GET /api/projects/:id/issues/:ref` | Read issue by number (`54`) or ID (`iss_...`) (`?includeProposedDocEdit=true`) |
@@ -251,7 +263,7 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `POST /api/projects/:id/issues/:ref/comments` | Reply/reassign as human (`body`, `reassignTo?`, `reassignToClaire?`, `assigneeEmail?`, `wakeClaire?`) |
 | `POST /api/projects/:id/issues/:ref/close` | Close an issue as human (`summary`, `closureReceipt?`) |
 | `POST /api/projects/:id/issues/:ref/override` | Override/dismiss an issue as human (`reason`) |
-| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `update_document`, `open_issue`, `comment_issue`, `close_issue`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` |
+| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `update_document`, `open_issue`, `comment_issue`, `close_issue`, `post_highlight`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` |
 | `POST /api/projects/:id/events` | Inject an external event into the Event Log *(agent token only; quiet by default)* |
 | `GET /api/projects/:id/events/wake` | Poll wake events *(agent token only)* (`?afterId=N&limit=50`) |
 | `GET /api/projects/:id/events/stream` | Single-agent SSE wake stream *(agent token only)* (`?watcherId=...&watcherLabel=...&afterId=N&takeover=true`) |

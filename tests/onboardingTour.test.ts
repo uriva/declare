@@ -9,16 +9,17 @@ import {
 } from "../src/lib/onboardingTour";
 
 describe("onboardingTour", () => {
-  it("builds 5 clear tour steps covering all primary UI areas", () => {
+  it("builds 6 clear tour steps covering all primary UI areas", () => {
     const steps = buildOnboardingTourSteps("⌘K");
     expect(steps.map((s) => s.id)).toEqual([
       "document",
+      "highlights",
       "issues",
       "vault",
       "log",
       "ask-claire",
     ]);
-    expect(steps[4].description).toContain("⌘K");
+    expect(steps[5].description).toContain("⌘K");
   });
 
   it("auto-starts only once for new users on a starter project", () => {

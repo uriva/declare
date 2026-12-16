@@ -14,6 +14,7 @@ import type {
 } from "../types";
 import { compactDiffLines } from "../../worker/lib/diff";
 import { formatUserHandle } from "./format";
+import { isMetricToneAlert } from "./highlightsFeed";
 import { resolveIssueTag } from "./issueTag";
 import { normalizeAgentMarkdown } from "./markdownNormalize";
 
@@ -587,17 +588,6 @@ export interface BuildHighlightMovieTimelineInput {
   speed?: MovieSpeed;
 }
 
-const isMetricToneAlert = (metric: MovieHighlightMetric | null | undefined): boolean => {
-  if (!metric?.delta) return false;
-  const trimmed = metric.delta.trim();
-  const isNeg = trimmed.startsWith("-") || trimmed.startsWith("−");
-  const isPos = trimmed.startsWith("+");
-  if (metric.goodDirection === "down") {
-    return isPos;
-  }
-  return isNeg;
-};
-
 const buildHighlightEvents = (input: {
   beats: MovieHighlightBeat[];
   ownerEmailOrHandle: string;
@@ -656,13 +646,14 @@ const buildHighlightEvents = (input: {
 
     const actionTag = (beat.badge || defaultActionTag).toUpperCase();
     const tone: "neutral" | "positive" | "alert" =
-      beat.kind === "metric"
+      beat.tone ??
+      (beat.kind === "metric"
         ? isMetricToneAlert(beat.metric)
           ? "alert"
           : "positive"
         : beat.kind === "shipped"
           ? "positive"
-          : "neutral";
+          : "neutral");
 
     const textLen = beat.headline.length + beat.tldr.length;
     const baseDur =

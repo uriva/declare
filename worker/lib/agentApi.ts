@@ -10,6 +10,7 @@ import {
   normalizeAgentMarkdown,
   normalizeEscapedNewlines,
 } from "../../src/lib/markdownNormalize";
+import { sanitizeHighlightInput } from "../../src/lib/highlightsFeed";
 import type { Env } from "../types";
 import { getVaultKey } from "../types";
 import {
@@ -62,6 +63,7 @@ import {
   buildMovieMaterialDigest,
   closeIssueByAgent,
   commitDocVersion,
+  createProjectHighlight,
   finishAgentRun,
   getDocVersionByNumber,
   getDocVersions,
@@ -755,6 +757,26 @@ export const handleAgentAction = async (
         issue: res.issue,
         urgentEmailTriggered: urgent,
       });
+    }
+
+    if (actionName === "post_highlight") {
+      const parsed = sanitizeHighlightInput(params);
+      if (!parsed.ok) {
+        return c.json({ ok: false, error: parsed.error }, 400);
+      }
+      const { highlight } = await createProjectHighlight(c.env.DB, {
+        projectId: project.id,
+        author: agentName,
+        ...parsed.value,
+      });
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Posted highlight: ${highlight.title.slice(0, 80)}`,
+        null,
+        agentName,
+      );
+      return c.json({ ok: true, highlight });
     }
 
     if (actionName === "read_movie_material") {

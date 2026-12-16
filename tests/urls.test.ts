@@ -7,8 +7,10 @@ import {
   buildIssueUrl,
   buildProjectPath,
   buildPublicMovieUrl,
+  HIGHLIGHTS_FEED_PATH,
   HOW_IT_WORKS_PATH,
   isAssignedIssuesPath,
+  isHighlightsFeedPath,
   isHowItWorksPath,
   parseCommentHash,
   parsePublicMovieToken,
@@ -27,6 +29,29 @@ describe("project, tab, and issue deep-link URLs", () => {
 
     expect(buildProjectPath("acme-app")).toBe("/projects/acme-app");
     expect(parseRoute("/projects/acme-app")).toEqual({
+      projectRef: "acme-app",
+      tab: "highlights",
+      issueNumber: null,
+    });
+
+    expect(buildProjectPath("acme-app", "highlights")).toBe(
+      "/projects/acme-app",
+    );
+    expect(parseRoute("/projects/acme-app/highlights")).toEqual({
+      projectRef: "acme-app",
+      tab: "highlights",
+      issueNumber: null,
+    });
+
+    expect(buildProjectPath("acme-app", "doc")).toBe(
+      "/projects/acme-app/state",
+    );
+    expect(parseRoute("/projects/acme-app/state")).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+    });
+    expect(parseRoute("/projects/acme-app/doc")).toEqual({
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
@@ -84,7 +109,7 @@ describe("project, tab, and issue deep-link URLs", () => {
     });
     expect(parseRoute("/", "?project=prj_123&issue=abc")).toEqual({
       projectRef: "prj_123",
-      tab: "doc",
+      tab: "highlights",
       issueNumber: null,
     });
     expect(parseRoute("/projects/acme-app/issues/0")).toEqual({
@@ -101,7 +126,13 @@ describe("project, tab, and issue deep-link URLs", () => {
     expect(isHowItWorksPath("/projects/acme-app")).toBe(false);
   });
 
-  it("recognizes the cross-project assigned issues page path", () => {
+  it("recognizes the cross-project highlights and assigned issues page paths", () => {
+    expect(HIGHLIGHTS_FEED_PATH).toBe("/highlights");
+    expect(isHighlightsFeedPath("/highlights")).toBe(true);
+    expect(isHighlightsFeedPath("/highlights/")).toBe(true);
+    expect(isHighlightsFeedPath("/")).toBe(false);
+    expect(isHighlightsFeedPath("/projects/acme-app")).toBe(false);
+
     expect(ASSIGNED_ISSUES_PATH).toBe("/issues");
     expect(isAssignedIssuesPath("/issues")).toBe(true);
     expect(isAssignedIssuesPath("/issues/")).toBe(true);

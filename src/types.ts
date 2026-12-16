@@ -244,6 +244,7 @@ export interface MovieHighlightBeat {
   badge?: string | null;
   headline: string;
   tldr: string;
+  tone?: "neutral" | "positive" | "alert" | null;
   metric?: MovieHighlightMetric | null;
   threads?: string[] | null;
   eventIds?: string[] | null;
@@ -391,6 +392,79 @@ export interface BillingStatus {
   stripeConfigured: boolean;
 }
 
+export type HighlightKind =
+  | "highlight"
+  | "lowlight"
+  | "fix"
+  | "campaign"
+  | "thesis"
+  | "change"
+  | "milestone";
+
+export interface ProjectHighlight {
+  id: string;
+  projectId: string;
+  kind: HighlightKind;
+  badge: string | null;
+  title: string;
+  body: string | null;
+  author: string;
+  issueNumber: number | null;
+  docVersion: number | null;
+  linkUrl: string | null;
+  linkLabel: string | null;
+  eventId?: string | null;
+  eventIds?: string[] | null;
+  metric?: MovieHighlightMetric | null;
+  createdAt: number;
+}
+
+export type HighlightFeedItemType =
+  | "highlight"
+  | "doc_edit"
+  | "issue_closed"
+  | "issue_alert"
+  | "event";
+
+export type HighlightFeedDiffLine =
+  | { type: "same" | "add" | "remove"; text: string }
+  | { type: "skip"; count: number };
+
+export interface HighlightFeedDiff {
+  fromVersion: number | null;
+  toVersion: number;
+  added: number;
+  removed: number;
+  items: HighlightFeedDiffLine[];
+  truncated?: boolean;
+}
+
+export interface HighlightFeedItem {
+  id: string;
+  type: HighlightFeedItemType;
+  kind: HighlightKind;
+  badge: string;
+  projectId: string;
+  projectSlug: string;
+  projectName: string;
+  timestamp: number;
+  author: string;
+  title: string;
+  body?: string | null;
+  issueNumber?: number | null;
+  issueNumbers?: number[] | null;
+  docVersion?: number | null;
+  eventIds?: string[] | null;
+  metric?: MovieHighlightMetric | null;
+  threads?: string[] | null;
+  linkUrl?: string | null;
+  linkLabel?: string | null;
+  diff?: HighlightFeedDiff | null;
+  source?: "explicit" | "movie" | "auto";
+  canDelete?: boolean;
+  highlightId?: string | null;
+}
+
 export interface ProjectDetail {
   project: Project;
   viewerRole: ProjectMemberRole;
@@ -404,6 +478,7 @@ export interface ProjectDetail {
   schedules?: ProjectSchedule[];
   connectedWatchers?: AgentWatcher[];
   events: LedgerEvent[];
+  highlights?: ProjectHighlight[];
   movieHighlights: ProjectMovieHighlights[];
   scheduledWakeups?: ScheduledWakeup[];
   latestWakeEventId?: number;

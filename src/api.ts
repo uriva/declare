@@ -5,9 +5,13 @@ import type {
   AssignedIssueSummary,
   BillingStatus,
   DocVersion,
+  HighlightFeedItem,
+  HighlightKind,
   Issue,
+  MovieHighlightMetric,
   Project,
   ProjectDetail,
+  ProjectHighlight,
   ProjectLock,
   ProjectMember,
   ProjectMemberRole,
@@ -142,6 +146,42 @@ export const api = {
       projects: ProjectSummary[];
       assignedIssues?: AssignedIssueSummary[];
     }>("/api/projects"),
+  listHighlightsFeed: (opts?: { limit?: number; project?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.limit != null) qs.set("limit", String(opts.limit));
+    if (opts?.project) qs.set("project", opts.project);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{ items: HighlightFeedItem[]; hasMore: boolean }>(
+      `/api/highlights${suffix}`,
+    );
+  },
+  createHighlight: (
+    projectId: string,
+    input: {
+      kind: HighlightKind;
+      badge?: string | null;
+      title: string;
+      body?: string | null;
+      issueNumber?: number | null;
+      docVersion?: number | null;
+      linkUrl?: string | null;
+      linkLabel?: string | null;
+      eventIds?: string[] | null;
+      metric?: MovieHighlightMetric | null;
+    },
+  ) =>
+    request<{ highlight: ProjectHighlight }>(
+      `/api/projects/${projectId}/highlights`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+  deleteHighlight: (projectId: string, highlightId: string) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${projectId}/highlights/${encodeURIComponent(highlightId)}`,
+      { method: "DELETE" },
+    ),
   createProject: (input: { name: string; initialContent?: string }) =>
     request<{ project: Project }>("/api/projects", {
       method: "POST",

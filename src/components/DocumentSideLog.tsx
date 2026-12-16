@@ -3,6 +3,7 @@ import { Clock, Sparkles } from "lucide-react";
 import type {
   AgentRun,
   LedgerEvent,
+  ProjectHighlight,
   ProjectMovieHighlights,
   ProjectStatus,
   ScheduledWakeup,
@@ -12,13 +13,14 @@ import {
   formatTimestamp,
   formatUserHandle,
 } from "../lib/format";
-import { mapEventsToMovieHighlights } from "../lib/logHighlights";
+import { mapEventsToHighlights } from "../lib/logHighlights";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
 import { formatNextWakeupRelative } from "../lib/wakeup";
 
 interface DocumentSideLogProps {
   runs: AgentRun[];
   events: LedgerEvent[];
+  highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
   projectStatus: ProjectStatus;
   nextWakeup: ScheduledWakeup | null;
@@ -36,6 +38,7 @@ const formatElapsed = (ms: number) => {
 export const DocumentSideLog = ({
   runs,
   events,
+  highlights = [],
   movieHighlights = [],
   projectStatus,
   nextWakeup,
@@ -46,8 +49,8 @@ export const DocumentSideLog = ({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const running = runs.filter((r) => isRunActive(r, now));
   const highlightsByEventId = useMemo(
-    () => mapEventsToMovieHighlights(events, movieHighlights),
-    [events, movieHighlights],
+    () => mapEventsToHighlights(events, { movieHighlights, highlights }),
+    [events, movieHighlights, highlights],
   );
 
   useEffect(() => {

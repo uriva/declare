@@ -1,6 +1,10 @@
 import { useMemo, useState } from "react";
 import { ArrowUpRight, Check, Link2, MessageSquare, Pause, Play } from "lucide-react";
-import type { AssignedIssueSummary, ProjectSummary } from "../types";
+import type {
+  AssignedIssueSummary,
+  HighlightFeedItem,
+  ProjectSummary,
+} from "../types";
 import { sortAssignedIssues } from "../lib/assignedIssues";
 import {
   formatFullTimestamp,
@@ -12,9 +16,29 @@ import {
   resolveIssueTag,
   type ResolvedIssueTag,
 } from "../lib/issueTag";
-import { buildIssuePath, buildIssueUrl } from "../lib/urls";
+import { buildIssuePath, buildIssueUrl, type WorkspaceTab } from "../lib/urls";
+import { HighlightsFeed } from "./HighlightsFeed";
+
+export type CrossProjectTab = "highlights" | "issues" | "projects";
 
 interface AssignedIssuesPageProps {
+  view: CrossProjectTab;
+  onViewChange: (next: CrossProjectTab) => void;
+  feedItems: HighlightFeedItem[];
+  feedLoading?: boolean;
+  feedError?: string | null;
+  feedHasMore?: boolean;
+  feedLoadingMore?: boolean;
+  onRetryFeed?: () => void;
+  onLoadMoreFeed?: () => void;
+  onOpenFeedProject?: (projectId: string, tab?: WorkspaceTab) => void;
+  onOpenFeedIssue?: (
+    projectId: string,
+    projectSlug: string,
+    issueNumber: number,
+  ) => void;
+  onPrefetchFeedItem?: (item: HighlightFeedItem) => void;
+  onDeleteHighlight?: (projectId: string, highlightId: string) => Promise<void>;
   issues: AssignedIssueSummary[];
   projects?: ProjectSummary[];
   projectsCount: number;
@@ -61,6 +85,19 @@ const IssueTagBadge = ({ tag }: { tag: ResolvedIssueTag }) => {
 };
 
 export const AssignedIssuesPage = ({
+  view,
+  onViewChange,
+  feedItems,
+  feedLoading = false,
+  feedError = null,
+  feedHasMore = false,
+  feedLoadingMore = false,
+  onRetryFeed,
+  onLoadMoreFeed,
+  onOpenFeedProject,
+  onOpenFeedIssue,
+  onPrefetchFeedItem,
+  onDeleteHighlight,
   issues,
   projects = [],
   projectsCount,
@@ -76,7 +113,6 @@ export const AssignedIssuesPage = ({
   onOpenBroadcast,
 }: AssignedIssuesPageProps) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [view, setView] = useState<"issues" | "projects">("issues");
   const [usageWindow, setUsageWindow] = useState<"24h" | "7d" | "all">("7d");
   const [togglingProjectId, setTogglingProjectId] = useState<string | null>(
     null,
@@ -171,11 +207,22 @@ export const AssignedIssuesPage = ({
       {/* Sub-header */}
       <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
             <button
               type="button"
-              onClick={() => setView("issues")}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              onClick={() => onViewChange("highlights")}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+                view === "highlights"
+                  ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+              }`}
+            >
+              <span>Highlights</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onViewChange("issues")}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                 view === "issues"
                   ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                   : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
@@ -195,8 +242,8 @@ export const AssignedIssuesPage = ({
             {projects.length > 0 && (
               <button
                 type="button"
-                onClick={() => setView("projects")}
-                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                onClick={() => onViewChange("projects")}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                   view === "projects"
                     ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                     : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
@@ -257,9 +304,29 @@ export const AssignedIssuesPage = ({
       </div>
 
       {/* Content */}
-      <main className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-6 space-y-3">
-          {view === "projects" ? (
+      {view === "highlights" ? (
+        <main className="flex-1 flex flex-col min-h-0">
+          <HighlightsFeed
+            mode="unified"
+            items={feedItems}
+            projects={projects}
+            loading={feedLoading}
+            error={feedError}
+            hasMore={feedHasMore}
+            loadingMore={feedLoadingMore}
+            onRetry={onRetryFeed}
+            onLoadMore={onLoadMoreFeed}
+            onOpenProject={onOpenFeedProject}
+            onOpenIssue={onOpenFeedIssue}
+            onPrefetchItem={onPrefetchFeedItem}
+            onDeleteHighlight={onDeleteHighlight}
+            onNewProject={onNewProject}
+          />
+        </main>
+      ) : (
+        <main className="flex-1 overflow-y-auto">
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-6 space-y-3">
+            {view === "projects" ? (
             <>
               <div className="flex items-center justify-between gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-500 pb-1">
                 <span>
@@ -539,8 +606,9 @@ export const AssignedIssuesPage = ({
               );
             })
           )}
-        </div>
-      </main>
+          </div>
+        </main>
+      )}
     </div>
   );
 };

@@ -20,9 +20,15 @@ import {
 import type {
   DocVersion,
   Issue,
+  LedgerEvent,
   Project,
+  ProjectHighlight,
   ProjectMovieHighlights,
 } from "../types";
+import {
+  buildMovieHighlightsFromFeed,
+  buildProjectHighlightsFeed,
+} from "../lib/highlightsFeed";
 import {
   buildHighlightMovieTimeline,
   findEventAtTime,
@@ -45,6 +51,8 @@ export interface ProjectMovieModalProps {
   project: Project;
   versions: DocVersion[];
   issues: Issue[];
+  highlights?: ProjectHighlight[];
+  events?: LedgerEvent[];
   movieHighlights: ProjectMovieHighlights[];
   isEditingHighlights?: boolean;
   onGenerateHighlights?: () => Promise<void>;
@@ -100,6 +108,8 @@ export const ProjectMovieModal = ({
   project,
   versions,
   issues,
+  highlights = [],
+  events = [],
   movieHighlights,
   isEditingHighlights = false,
   onGenerateHighlights,
@@ -110,11 +120,35 @@ export const ProjectMovieModal = ({
   onDownloaded,
   onNotice,
 }: ProjectMovieModalProps) => {
-  // Keep a stable snapshot of versions/issues for rendering pivot diffs while allowing new cuts & share state to stay live.
-  const snapshotRef = useRef({ project, versions, issues });
+  // Keep a stable snapshot of versions/issues/highlights for rendering while allowing new cuts & share state to stay live.
+  const snapshotRef = useRef({ project, versions, issues, highlights, events });
+
+  const liveFeedCut = useMemo(
+    () =>
+      buildMovieHighlightsFromFeed(
+        buildProjectHighlightsFeed({
+          project: snapshotRef.current.project,
+          highlights: snapshotRef.current.highlights,
+          versions: snapshotRef.current.versions,
+          issues: snapshotRef.current.issues,
+          events: snapshotRef.current.events,
+        }),
+        snapshotRef.current.project.id,
+      ),
+    [movieHighlights],
+  );
+
+  const availableCuts = useMemo(
+    () => (liveFeedCut ? [...movieHighlights, liveFeedCut] : movieHighlights),
+    [movieHighlights, liveFeedCut],
+  );
 
   const [selectedCutKey, setSelectedCutKey] = useState<string | null>(() =>
-    movieHighlights[0] ? cutKey(movieHighlights[0]) : null,
+    movieHighlights[0]
+      ? cutKey(movieHighlights[0])
+      : liveFeedCut
+        ? cutKey(liveFeedCut)
+        : null,
   );
   const [speed, setSpeed] = useState<MovieSpeed>("normal");
   const [movieTheme, setMovieTheme] = useState<MovieTheme>(defaultTheme);
@@ -127,14 +161,15 @@ export const ProjectMovieModal = ({
   const baselineGeneratedAtRef = useRef<number>(latestCut?.generatedAt ?? 0);
 
   const activeCut = useMemo(() => {
-    if (movieHighlights.length === 0) return null;
+    if (availableCuts.length === 0) return null;
     if (selectedCutKey) {
-      const found = movieHighlights.find((c) => cutKey(c) === selectedCutKey);
+      const found = availableCuts.find((c) => cutKey(c) === selectedCutKey);
       if (found) return found;
     }
-    return movieHighlights[0];
-  }, [movieHighlights, selectedCutKey]);
+    return availableCuts[0];
+  }, [availableCuts, selectedCutKey]);
 
+  const isLiveFeedCut = activeCut?.id === "live-feed";
   const hasCuts = activeCut != null && activeCut.beats.length > 0;
   const isBusyGenerating = generating || isEditingHighlights;
 
@@ -331,7 +366,7 @@ export const ProjectMovieModal = ({
     if (!newest) return;
     if (newest.generatedAt > baselineGeneratedAtRef.current) {
       baselineGeneratedAtRef.current = newest.generatedAt;
-      snapshotRef.current = { project, versions, issues };
+      snapshotRef.current = { project, versions, issues, highlights, events };
       setGenerating(false);
       setConfirmRegenerate(false);
       setSelectedCutKey(cutKey(newest));
@@ -339,7 +374,7 @@ export const ProjectMovieModal = ({
       setTimeSec(0);
       setPlaying(true);
     }
-  }, [movieHighlights, project, versions, issues]);
+  }, [movieHighlights, project, versions, issues, highlights, events]);
 
   // Reset playback to start when switching between past cuts
   const activeKey = activeCut ? cutKey(activeCut) : null;
@@ -397,7 +432,7 @@ export const ProjectMovieModal = ({
   };
 
   const handleShareClick = async () => {
-    if (!activeCut || sharingBusy || exporting) return;
+    if (!activeCut || isLiveFeedCut || sharingBusy || exporting) return;
     setError(null);
     const capturePoster = async (): Promise<string | undefined> => {
       if (!timeline) return undefined;
@@ -734,7 +769,7 @@ export const ProjectMovieModal = ({
 
           <div className="flex items-center gap-2 shrink-0">
             {/* Past cuts selector / creation date */}
-            {movieHighlights.length > 1 ? (
+            {availableCuts.length > 1 ? (
               <select
                 aria-label="Select movie cut"
                 disabled={exporting}
@@ -742,7 +777,18 @@ export const ProjectMovieModal = ({
                 onChange={(e) => setSelectedCutKey(e.target.value)}
                 className="text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-full px-2.5 py-1 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600 focus:outline-none cursor-pointer disabled:opacity-40"
               >
-                {movieHighlights.map((cut, idx) => {
+                {availableCuts.map((cut, idx) => {
+                  if (cut.id === "live-feed") {
+                    return (
+                      <option
+                        key={cutKey(cut)}
+                        value={cutKey(cut)}
+                        className="bg-white dark:bg-[#111111] text-neutral-950 dark:text-white"
+                      >
+                        Live highlights feed · {cut.beats.length}
+                      </option>
+                    );
+                  }
                   const baseDate = formatCutDate(cut.generatedAt, false);
                   const label = formatCutDate(
                     cut.generatedAt,
@@ -763,9 +809,15 @@ export const ProjectMovieModal = ({
             ) : activeCut ? (
               <span
                 className="text-xs font-mono text-neutral-400 dark:text-neutral-500 hidden sm:inline"
-                title={`Created ${formatCutDate(activeCut.generatedAt, true)}`}
+                title={
+                  isLiveFeedCut
+                    ? "Generated live from your Highlights feed"
+                    : `Created ${formatCutDate(activeCut.generatedAt, true)}`
+                }
               >
-                {formatCutDate(activeCut.generatedAt, false)}
+                {isLiveFeedCut
+                  ? "Live feed"
+                  : formatCutDate(activeCut.generatedAt, false)}
               </span>
             ) : null}
 
@@ -1277,9 +1329,18 @@ export const ProjectMovieModal = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={exporting || showEmptyOverlay || sharingBusy}
+                    disabled={
+                      exporting ||
+                      showEmptyOverlay ||
+                      sharingBusy ||
+                      isLiveFeedCut
+                    }
                     onClick={() => void handleShareClick()}
-                    title="Create and copy a public link to this movie"
+                    title={
+                      isLiveFeedCut
+                        ? "Save a curated cut first to create a public share link"
+                        : "Create and copy a public link to this movie"
+                    }
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600 disabled:opacity-40 transition-colors cursor-pointer"
                   >
                     <Link2 className="w-3.5 h-3.5" />

@@ -1,8 +1,10 @@
 import type {
   LedgerEvent,
   MovieHighlightBeat,
+  ProjectHighlight,
   ProjectMovieHighlights,
 } from "../types";
+import { projectHighlightToMovieBeat } from "./highlightsFeed";
 
 const ISSUE_EVENT_ACTIONS = new Set([
   "issue.opened",
@@ -97,10 +99,29 @@ export const formatHighlightBadge = (beat: MovieHighlightBeat): string => {
 export const mapEventsToMovieHighlights = (
   events: LedgerEvent[],
   movieHighlights?: ProjectMovieHighlights[] | null,
+): Map<string, MovieHighlightBeat[]> =>
+  mapEventsToBeats(events, movieHighlights?.[0]?.beats ?? []);
+
+export const mapEventsToHighlights = (
+  events: LedgerEvent[],
+  input: {
+    movieHighlights?: ProjectMovieHighlights[] | null;
+    highlights?: ProjectHighlight[] | null;
+  },
+): Map<string, MovieHighlightBeat[]> => {
+  const combinedBeats: MovieHighlightBeat[] = [
+    ...(input.highlights ?? []).map(projectHighlightToMovieBeat),
+    ...(input.movieHighlights?.[0]?.beats ?? []),
+  ];
+  return mapEventsToBeats(events, combinedBeats);
+};
+
+const mapEventsToBeats = (
+  events: LedgerEvent[],
+  beats: MovieHighlightBeat[],
 ): Map<string, MovieHighlightBeat[]> => {
   const result = new Map<string, MovieHighlightBeat[]>();
-  const latestCut = movieHighlights?.[0];
-  if (!latestCut || latestCut.beats.length === 0 || events.length === 0) {
+  if (beats.length === 0 || events.length === 0) {
     return result;
   }
 
@@ -133,7 +154,7 @@ export const mapEventsToMovieHighlights = (
     }
   };
 
-  for (const beat of latestCut.beats) {
+  for (const beat of beats) {
     let matchedDirect = false;
     if (Array.isArray(beat.eventIds) && beat.eventIds.length > 0) {
       for (const rawId of beat.eventIds) {

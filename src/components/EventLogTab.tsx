@@ -3,6 +3,7 @@ import { Sparkles } from "lucide-react";
 import type {
   AgentRun,
   LedgerEvent,
+  ProjectHighlight,
   ProjectMovieHighlights,
   ProjectUsageSummary,
 } from "../types";
@@ -13,7 +14,7 @@ import {
 } from "../lib/format";
 import {
   formatHighlightBadge,
-  mapEventsToMovieHighlights,
+  mapEventsToHighlights,
 } from "../lib/logHighlights";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
 import { TokenUsageGraph } from "./TokenUsageGraph";
@@ -22,6 +23,7 @@ import { ToolbarSearchInput } from "./ToolbarSearchInput";
 interface EventLogTabProps {
   events: LedgerEvent[];
   runs?: AgentRun[];
+  highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
   usage?: ProjectUsageSummary | null;
 }
@@ -36,6 +38,7 @@ const formatElapsed = (ms: number) => {
 export const EventLogTab = ({
   events,
   runs = [],
+  highlights = [],
   movieHighlights = [],
   usage = null,
 }: EventLogTabProps) => {
@@ -52,8 +55,8 @@ export const EventLogTab = ({
   }, [running.length]);
 
   const highlightsByEventId = useMemo(
-    () => mapEventsToMovieHighlights(events, movieHighlights),
-    [events, movieHighlights],
+    () => mapEventsToHighlights(events, { movieHighlights, highlights }),
+    [events, movieHighlights, highlights],
   );
   const highlightedCount = highlightsByEventId.size;
 
