@@ -29,16 +29,14 @@ import type {
 import { computeIssueUnread } from "../../src/lib/unread";
 import { formatUserHandle } from "../../src/lib/format";
 import {
-  buildAlertIssueFeedItem,
-  buildClosedIssueFeedItem,
-  buildDocEditFeedItem,
+  clampTweetText,
   dedupeAndSortHighlightFeedItems,
   HIGHLIGHT_KIND_LABELS,
   mapExplicitHighlightToFeedItem,
-  mapMajorEventToFeedItem,
   mapMovieBeatToFeedItem,
   sanitizeHighlightKind,
   sanitizeHighlightMetric,
+  stripMarkdownToPlainTweet,
 } from "../../src/lib/highlightsFeed";
 import { sanitizeTagColor, sanitizeTagLabel } from "../../src/lib/issueTag";
 import {
@@ -3773,23 +3771,29 @@ const parseMetricJson = (raw: unknown): MovieHighlightMetric | null => {
   }
 };
 
-const mapProjectHighlight = (r: Row): ProjectHighlight => ({
-  id: String(r.id),
-  projectId: String(r.project_id),
-  kind: sanitizeHighlightKind(r.kind) ?? "highlight",
-  badge: r.badge ? String(r.badge) : null,
-  title: String(r.title),
-  body: r.body ? String(r.body) : null,
-  author: String(r.author),
-  issueNumber: r.issue_number != null ? Number(r.issue_number) : null,
-  docVersion: r.doc_version != null ? Number(r.doc_version) : null,
-  linkUrl: r.link_url ? String(r.link_url) : null,
-  linkLabel: r.link_label ? String(r.link_label) : null,
-  eventId: r.event_id ? String(r.event_id) : null,
-  eventIds: parseStringArrayJson(r.event_ids_json),
-  metric: parseMetricJson(r.metric_json),
-  createdAt: Number(r.created_at),
-});
+const mapProjectHighlight = (r: Row): ProjectHighlight => {
+  const title = String(r.title);
+  const body = r.body ? String(r.body) : null;
+  const tldr = clampTweetText(stripMarkdownToPlainTweet(body || title), 280);
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    kind: sanitizeHighlightKind(r.kind) ?? "highlight",
+    badge: r.badge ? String(r.badge) : null,
+    title,
+    tldr,
+    body,
+    author: String(r.author),
+    issueNumber: r.issue_number != null ? Number(r.issue_number) : null,
+    docVersion: r.doc_version != null ? Number(r.doc_version) : null,
+    linkUrl: r.link_url ? String(r.link_url) : null,
+    linkLabel: r.link_label ? String(r.link_label) : null,
+    eventId: r.event_id ? String(r.event_id) : null,
+    eventIds: parseStringArrayJson(r.event_ids_json),
+    metric: parseMetricJson(r.metric_json),
+    createdAt: Number(r.created_at),
+  };
+};
 
 export const createProjectHighlight = async (
   db: D1Database,
@@ -3798,6 +3802,7 @@ export const createProjectHighlight = async (
     kind: HighlightKind;
     badge?: string | null;
     title: string;
+    tldr?: string | null;
     body?: string | null;
     author: string;
     issueNumber?: number | null;
@@ -3813,7 +3818,11 @@ export const createProjectHighlight = async (
   const createdAt = Date.now();
   const badge = input.badge?.trim() || null;
   const badgeLabel = badge || HIGHLIGHT_KIND_LABELS[input.kind];
-  const body = input.body?.trim() || null;
+  const tldr = clampTweetText(
+    stripMarkdownToPlainTweet(input.tldr || input.body || input.title),
+    280,
+  );
+  const body = tldr;
   const issueNumber = input.issueNumber ?? null;
   const docVersion = input.docVersion ?? null;
   const linkUrl = input.linkUrl?.trim() || null;
@@ -3854,7 +3863,7 @@ export const createProjectHighlight = async (
     projectId: input.projectId,
     actor: input.author,
     action: "highlight.posted",
-    summary: `[${badgeLabel}] ${input.title}`,
+    summary: `[${badgeLabel}] ${tldr}`,
     targetType: "highlight",
     targetId: id,
     metadata: {
@@ -3874,6 +3883,7 @@ export const createProjectHighlight = async (
       kind: input.kind,
       badge,
       title: input.title,
+      tldr,
       body,
       author: input.author,
       issueNumber,
@@ -3971,7 +3981,6 @@ export const listUnifiedHighlightsFeed = async (
     ? Math.max(1, Math.min(240, Math.floor(rawLimit)))
     : 60;
   const fetchLimit = limit + 1;
-  const docFetchLimit = Math.min(fetchLimit, 60);
   const projectId = opts?.projectId?.trim() || null;
   const isAgent = Boolean(opts?.isAgent);
 
@@ -3982,165 +3991,63 @@ export const listUnifiedHighlightsFeed = async (
     ...(projectId ? [projectId] : []),
   ];
 
-  const [highlightRes, movieCutRes, docRes, issueRes, eventRes] =
-    await Promise.all([
-      db
-        .prepare(
-          `SELECT h.*,
-                  p.slug AS project_slug,
-                  p.name AS project_name,
-                  CASE
-                    WHEN lower(p.owner_email) = ? OR EXISTS (
-                      SELECT 1 FROM project_members pm2
-                      WHERE pm2.project_id = p.id AND lower(pm2.email) = ? AND pm2.role = 'admin'
-                    ) THEN 1
-                    ELSE 0
-                  END AS is_admin
-           FROM project_highlights h
-           INNER JOIN projects p ON p.id = h.project_id
-           WHERE (
+  const [highlightRes, movieCutRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT h.*,
+                p.slug AS project_slug,
+                p.name AS project_name,
+                CASE
+                  WHEN lower(p.owner_email) = ? OR EXISTS (
+                    SELECT 1 FROM project_members pm2
+                    WHERE pm2.project_id = p.id AND lower(pm2.email) = ? AND pm2.role = 'admin'
+                  ) THEN 1
+                  ELSE 0
+                END AS is_admin
+         FROM project_highlights h
+         INNER JOIN projects p ON p.id = h.project_id
+         WHERE (
+           lower(p.owner_email) = ?
+           OR EXISTS (
+             SELECT 1 FROM project_members pm
+             WHERE pm.project_id = p.id AND lower(pm.email) = ?
+           )
+         )
+           AND p.status != 'killed'${projectClause}
+         ORDER BY h.created_at DESC
+         LIMIT ?`,
+      )
+      .bind(normalizedViewer, normalizedViewer, ...accessBind, fetchLimit)
+      .all()
+      .catch(() => ({ results: [] as Row[] })),
+
+    db
+      .prepare(
+        `SELECT c.project_id,
+                c.beats_json,
+                c.generated_at,
+                p.slug AS project_slug,
+                p.name AS project_name
+         FROM project_movie_cuts c
+         INNER JOIN projects p ON p.id = c.project_id
+         WHERE c.generated_at = (
+           SELECT MAX(c2.generated_at) FROM project_movie_cuts c2 WHERE c2.project_id = c.project_id
+         )
+           AND (
              lower(p.owner_email) = ?
              OR EXISTS (
                SELECT 1 FROM project_members pm
                WHERE pm.project_id = p.id AND lower(pm.email) = ?
              )
            )
-             AND p.status != 'killed'${projectClause}
-           ORDER BY h.created_at DESC
-           LIMIT ?`,
-        )
-        .bind(normalizedViewer, normalizedViewer, ...accessBind, fetchLimit)
-        .all()
-        .catch(() => ({ results: [] as Row[] })),
-
-      db
-        .prepare(
-          `SELECT c.project_id,
-                  c.beats_json,
-                  c.generated_at,
-                  p.slug AS project_slug,
-                  p.name AS project_name
-           FROM project_movie_cuts c
-           INNER JOIN projects p ON p.id = c.project_id
-           WHERE c.generated_at = (
-             SELECT MAX(c2.generated_at) FROM project_movie_cuts c2 WHERE c2.project_id = c.project_id
-           )
-             AND (
-               lower(p.owner_email) = ?
-               OR EXISTS (
-                 SELECT 1 FROM project_members pm
-                 WHERE pm.project_id = p.id AND lower(pm.email) = ?
-               )
-             )
-             AND p.status != 'killed'${projectClause}
-           ORDER BY c.generated_at DESC
-           LIMIT ?`,
-        )
-        .bind(...accessBind, fetchLimit)
-        .all()
-        .catch(() => ({ results: [] as Row[] })),
-
-      db
-        .prepare(
-          `SELECT v.id,
-                  v.project_id,
-                  v.version,
-                  v.content,
-                  v.commit_message,
-                  v.author,
-                  v.reason,
-                  v.issue_number,
-                  v.created_at,
-                  prev.version AS prev_version,
-                  prev.content AS prev_content,
-                  p.slug AS project_slug,
-                  p.name AS project_name
-           FROM doc_versions v
-           INNER JOIN projects p ON p.id = v.project_id
-           LEFT JOIN doc_versions prev
-             ON prev.project_id = v.project_id AND prev.version = v.version - 1
-           WHERE (
-             lower(p.owner_email) = ?
-             OR EXISTS (
-               SELECT 1 FROM project_members pm
-               WHERE pm.project_id = p.id AND lower(pm.email) = ?
-             )
-           )
-             AND p.status != 'killed'${projectClause}
-           ORDER BY v.created_at DESC
-           LIMIT ?`,
-        )
-        .bind(...accessBind, docFetchLimit)
-        .all()
-        .catch(() => ({ results: [] as Row[] })),
-
-      db
-        .prepare(
-          `SELECT i.id,
-                  i.project_id,
-                  i.number,
-                  i.title,
-                  i.body,
-                  i.kind,
-                  i.tag_label,
-                  i.status,
-                  i.created_at,
-                  i.updated_at,
-                  i.closed_at,
-                  p.slug AS project_slug,
-                  p.name AS project_name,
-                  (SELECT c.body FROM issue_comments c
-                   WHERE c.issue_id = i.id AND lower(ltrim(c.body)) LIKE 'closed:%'
-                   ORDER BY c.created_at DESC LIMIT 1) AS closed_comment_body,
-                  (SELECT c.author FROM issue_comments c
-                   WHERE c.issue_id = i.id AND lower(ltrim(c.body)) LIKE 'closed:%'
-                   ORDER BY c.created_at DESC LIMIT 1) AS closed_comment_author
-           FROM issues i
-           INNER JOIN projects p ON p.id = i.project_id
-           WHERE (
-             lower(p.owner_email) = ?
-             OR EXISTS (
-               SELECT 1 FROM project_members pm
-               WHERE pm.project_id = p.id AND lower(pm.email) = ?
-             )
-           )
-             AND p.status != 'killed'
-             AND (i.status = 'closed' OR i.kind IN ('rule_violation', 'kill_proposal'))${projectClause}
-           ORDER BY COALESCE(i.closed_at, i.created_at) DESC
-           LIMIT ?`,
-        )
-        .bind(...accessBind, fetchLimit)
-        .all()
-        .catch(() => ({ results: [] as Row[] })),
-
-      db
-        .prepare(
-          `SELECT e.id,
-                  e.project_id,
-                  e.timestamp,
-                  e.actor,
-                  e.action,
-                  e.summary,
-                  p.slug AS project_slug,
-                  p.name AS project_name
-           FROM events e
-           INNER JOIN projects p ON p.id = e.project_id
-           WHERE (
-             lower(p.owner_email) = ?
-             OR EXISTS (
-               SELECT 1 FROM project_members pm
-               WHERE pm.project_id = p.id AND lower(pm.email) = ?
-             )
-           )
-             AND p.status != 'killed'
-             AND e.action IN ('project.renamed', 'project.paused', 'project.resumed', 'wake.storm_detected')${projectClause}
-           ORDER BY e.timestamp DESC
-           LIMIT ?`,
-        )
-        .bind(...accessBind, fetchLimit)
-        .all()
-        .catch(() => ({ results: [] as Row[] })),
-    ]);
+           AND p.status != 'killed'${projectClause}
+         ORDER BY c.generated_at DESC
+         LIMIT ?`,
+      )
+      .bind(...accessBind, fetchLimit)
+      .all()
+      .catch(() => ({ results: [] as Row[] })),
+  ]);
 
   const rawItems: HighlightFeedItem[] = [];
 
@@ -4182,96 +4089,6 @@ export const listUnifiedHighlightsFeed = async (
     } catch {
       // skip malformed cut JSON
     }
-  }
-
-  for (const row of (docRes.results ?? []) as Row[]) {
-    const proj = {
-      id: String(row.project_id),
-      slug: String(row.project_slug),
-      name: String(row.project_name),
-    };
-    rawItems.push(
-      buildDocEditFeedItem({
-        versionId: String(row.id),
-        version: Number(row.version),
-        commitMessage: String(row.commit_message),
-        author: row.author ? String(row.author) : "owner",
-        reason: row.reason ? String(row.reason) : null,
-        issueNumber: row.issue_number != null ? Number(row.issue_number) : null,
-        createdAt: Number(row.created_at),
-        prevVersion: row.prev_version != null ? Number(row.prev_version) : null,
-        prevContent: row.prev_content != null ? String(row.prev_content) : null,
-        content: String(row.content ?? ""),
-        project: proj,
-        maxCompactItems: 40,
-      }),
-    );
-  }
-
-  for (const row of (issueRes.results ?? []) as Row[]) {
-    const proj = {
-      id: String(row.project_id),
-      slug: String(row.project_slug),
-      name: String(row.project_name),
-    };
-    const issueId = String(row.id);
-    const issueNumber = Number(row.number);
-    const issueTitle = String(row.title);
-    const issueKind = String(row.kind);
-    const status = String(row.status);
-
-    if (status === "closed") {
-      rawItems.push(
-        buildClosedIssueFeedItem({
-          issueId,
-          issueNumber,
-          issueTitle,
-          issueKind,
-          closedAt:
-            row.closed_at != null
-              ? Number(row.closed_at)
-              : Number(row.updated_at),
-          commentBody: row.closed_comment_body
-            ? String(row.closed_comment_body)
-            : null,
-          commentAuthor: row.closed_comment_author
-            ? String(row.closed_comment_author)
-            : null,
-          project: proj,
-        }),
-      );
-    }
-
-    const alertItem = buildAlertIssueFeedItem({
-      issueId,
-      issueNumber,
-      issueTitle,
-      issueBody: String(row.body ?? ""),
-      issueKind,
-      tagLabel: row.tag_label ? String(row.tag_label) : null,
-      createdAt: Number(row.created_at),
-      project: proj,
-    });
-    if (alertItem) rawItems.push(alertItem);
-  }
-
-  for (const row of (eventRes.results ?? []) as Row[]) {
-    const proj = {
-      id: String(row.project_id),
-      slug: String(row.project_slug),
-      name: String(row.project_name),
-    };
-    const mapped = mapMajorEventToFeedItem(
-      {
-        id: String(row.id),
-        timestamp: Number(row.timestamp),
-        actor: String(row.actor),
-        action: String(row.action),
-        summary: String(row.summary),
-      },
-      proj,
-    );
-    if (mapped) rawItems.push(mapped);
   }
 
   const sorted = dedupeAndSortHighlightFeedItems(rawItems);

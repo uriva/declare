@@ -5,6 +5,7 @@ import { sha256Hex } from "../worker/lib/crypto";
 import { buildMovieMaterialDigest } from "../worker/lib/store";
 import type {
   DocVersion,
+  HighlightFeedItem,
   Issue,
   LedgerEvent,
   Project,
@@ -14,10 +15,11 @@ import type {
 import {
   buildMovieHighlightsFromFeed,
   buildProjectHighlightsFeed,
-  filterHighlightFeedItems,
-  groupFeedItemsByDay,
+  formatHighlightTargetLabel,
   HIGHLIGHT_KINDS,
+  resolveHighlightClickTarget,
   sanitizeHighlightInput,
+  stripMarkdownToPlainTweet,
 } from "../src/lib/highlightsFeed";
 import { mapEventsToHighlights } from "../src/lib/logHighlights";
 import { buildHighlightMovieTimeline } from "../src/lib/movieTimeline";
@@ -100,13 +102,12 @@ const makeEvent = (overrides: Partial<LedgerEvent> & { id: string }): LedgerEven
 });
 
 describe("sanitizeHighlightInput", () => {
-  it("accepts all 7 highlight kinds, badges, eventIds, metrics, and http(s) links", () => {
+  it("accepts tweet-length tldr (or body), auto-derives headline, strips Markdown, and preserves metadata", () => {
     for (const kind of HIGHLIGHT_KINDS) {
       const res = sanitizeHighlightInput({
         kind,
         badge: `  ${kind}  badge \n`,
-        title: `  Valid   ${kind} title\nline  `,
-        body: "  Details with **markdown**  ",
+        tldr: `**${kind}**: [Verified report](https://example.com) showed conversion rose cleanly.\nNext step is live.`,
         issueNumber: "#12",
         docVersion: "v4",
         eventIds: ["evt_1", "evt_2", "evt_1"],
@@ -123,7 +124,11 @@ describe("sanitizeHighlightInput", () => {
       expect(res.ok).toBe(true);
       if (res.ok) {
         expect(res.value.kind).toBe(kind);
-        expect(res.value.title).toBe(`Valid ${kind} title line`);
+        expect(res.value.tldr).toBe(
+          `${kind}: Verified report showed conversion rose cleanly. Next step is live.`,
+        );
+        expect(res.value.body).toBe(res.value.tldr);
+        expect(res.value.title.length).toBeGreaterThan(3);
         expect(res.value.badge).toBe(`${kind} badge`);
         expect(res.value.issueNumber).toBe(12);
         expect(res.value.docVersion).toBe(4);
@@ -134,7 +139,7 @@ describe("sanitizeHighlightInput", () => {
     }
 
     const csvEvents = sanitizeHighlightInput({
-      title: "Campaign launched",
+      tldr: "Launched new paid campaign targeting Berlin search queries with strict spend cap.",
       kind: "campaign",
       eventIds: "evt_a, evt_b , ",
     });
@@ -142,39 +147,58 @@ describe("sanitizeHighlightInput", () => {
     if (csvEvents.ok) {
       expect(csvEvents.value.eventIds).toEqual(["evt_a", "evt_b"]);
     }
+
+    const promotedLongTitle = sanitizeHighlightInput({
+      title: "Shipped one-tap checkout fix so international card upgrades clear cleanly",
+      kind: "fix",
+    });
+    expect(promotedLongTitle.ok).toBe(true);
+    if (promotedLongTitle.ok) {
+      expect(promotedLongTitle.value.tldr).toBe(
+        "Shipped one-tap checkout fix so international card upgrades clear cleanly",
+      );
+    }
+
+    expect(
+      stripMarkdownToPlainTweet("- **Shipped** [PR #12](https://github.com/a/b) cleanly\n> Verified"),
+    ).toBe("Shipped PR #12 cleanly Verified");
   });
 
-  it("rejects short/long titles, invalid kinds, bad metrics, and non-http URLs", () => {
-    expect(sanitizeHighlightInput({ title: "ab" }).ok).toBe(false);
-    expect(sanitizeHighlightInput({ title: "a".repeat(201) }).ok).toBe(false);
+  it("rejects empty/short tl;drs, >280 char tl;drs, invalid kinds, bad metrics, and non-http URLs", () => {
+    expect(sanitizeHighlightInput({ tldr: "ab" }).ok).toBe(false);
+    expect(sanitizeHighlightInput({ title: "Short stub" }).ok).toBe(false);
+    expect(sanitizeHighlightInput({ tldr: "a".repeat(281) }).ok).toBe(false);
     expect(
-      sanitizeHighlightInput({ title: "Valid title", kind: "unknown" }).ok,
+      sanitizeHighlightInput({
+        tldr: "Valid tweet-length highlight describing an important change.",
+        kind: "unknown",
+      }).ok,
     ).toBe(false);
     expect(
       sanitizeHighlightInput({
-        title: "Valid title",
+        tldr: "Valid tweet-length highlight describing an important change.",
         linkUrl: "javascript:alert(1)",
       }).ok,
     ).toBe(false);
     expect(
       sanitizeHighlightInput({
-        title: "Valid title",
+        tldr: "Valid tweet-length highlight describing an important change.",
         metric: { label: "Signups" },
       }).ok,
     ).toBe(false);
     expect(
       sanitizeHighlightInput({
-        title: "Valid title",
+        tldr: "Valid tweet-length highlight describing an important change.",
         issueNumber: "-5",
       }).ok,
     ).toBe(false);
   });
 });
 
-describe("buildProjectHighlightsFeed & shared movie/log integration", () => {
+describe("curated buildProjectHighlightsFeed, click targets, and shared movie/log integration", () => {
   const project = makeProject();
 
-  it("builds State diffs, explicit highlights, alerts, closed issues without closureReceipt, and merges movie beats cleanly", () => {
+  it("stays curated-only, avoids over-deduping across days, syncs 1:1 with movie & log, and resolves deep-link targets", () => {
     const v1 = makeVersion(1, "# Alpha\n\nGrow signups.", {
       commitMessage: "Initial declaration",
       author: "owner@example.com",
@@ -187,13 +211,14 @@ describe("buildProjectHighlightsFeed & shared movie/log integration", () => {
       createdAt: 1_700_000_200_000,
     });
 
-    const explicitHighlight: ProjectHighlight = {
+    const explicitThesis: ProjectHighlight = {
       id: "hl_thesis",
       projectId: project.id,
       kind: "thesis",
       badge: "Thesis proved",
       title: "Referral shares drive 38% of paid upgrades",
-      body: "Verified across 400 signups.",
+      tldr: "Proved our referral thesis: 38% of paid upgrades this week came directly from shared member links.",
+      body: "Proved our referral thesis: 38% of paid upgrades this week came directly from shared member links.",
       author: "claire",
       issueNumber: 3,
       docVersion: null,
@@ -205,45 +230,30 @@ describe("buildProjectHighlightsFeed & shared movie/log integration", () => {
       createdAt: 1_700_000_450_000,
     };
 
-    const closedWithoutExplicit = makeIssue(2, {
-      title: "Fix broken Stripe webhook signature check",
-      kind: "rule_violation",
+    const explicitLaterOnSameIssue: ProjectHighlight = {
+      id: "hl_followup",
+      projectId: project.id,
+      kind: "milestone",
+      badge: "Milestone",
+      title: "Referral shares doubled weekly upgrades",
+      tldr: "Referral traffic doubled weekly paid upgrades across two full cohorts.",
+      body: "Referral traffic doubled weekly paid upgrades across two full cohorts.",
+      author: "claire",
+      issueNumber: 3,
+      docVersion: null,
+      linkUrl: null,
+      linkLabel: null,
+      eventId: "evt_hl_followup",
+      eventIds: null,
+      metric: null,
+      createdAt: 1_700_000_450_000 + 24 * 3600_000,
+    };
+
+    const closedIssue = makeIssue(2, {
+      title: "Routine background cleanup",
       status: "closed",
       closureReceipt: "SECRET_INTERNAL_SHA_999",
-      createdAt: 1_700_000_250_000,
       closedAt: 1_700_000_320_000,
-      comments: [
-        {
-          id: "c1",
-          issueId: "iss_2",
-          projectId: project.id,
-          author: "claire",
-          body: "Closed: Rotated webhook signing secret and confirmed 200 OK.",
-          receipt: "SECRET_INTERNAL_SHA_999",
-          proposedDocEdit: null,
-          createdAt: 1_700_000_320_000,
-        },
-      ],
-    });
-
-    const closedCoveredByHighlight = makeIssue(3, {
-      title: "Test referral share thesis",
-      status: "closed",
-      closureReceipt: "INTERNAL_RECEIPT_3",
-      createdAt: 1_700_000_350_000,
-      closedAt: 1_700_000_440_000,
-      comments: [
-        {
-          id: "c2",
-          issueId: "iss_3",
-          projectId: project.id,
-          author: "claire",
-          body: "Closed: Referral link live.",
-          receipt: "INTERNAL_RECEIPT_3",
-          proposedDocEdit: null,
-          createdAt: 1_700_000_440_000,
-        },
-      ],
     });
 
     const movieCuts: ProjectMovieHighlights[] = [
@@ -256,22 +266,21 @@ describe("buildProjectHighlightsFeed & shared movie/log integration", () => {
         sourceEventCount: 5,
         beats: [
           {
-            // Enriches doc_edit v2 in place instead of duplicating it
             id: "beat_pivot",
             kind: "pivot",
             timestamp: 1_700_000_200_000,
             headline: "Shifted strategy to paid conversion and $500 cap",
-            tldr: "Moved away from top-of-funnel vanity traffic.",
+            tldr: "Shifted strategy from free traffic to paid conversions with a $500 monthly spend cap.",
             docVersion: 2,
             eventIds: ["evt_doc2"],
           },
           {
-            // Matches explicitHighlight via issueNumbers [3] & enriches its metric without duplicating
+            // Matches explicitThesis via close timestamp & issueNumbers [3] -> enriches metric without duplicating
             id: "beat_thesis_metric",
             kind: "metric",
             timestamp: 1_700_000_450_000,
             headline: "Referral conversion surged",
-            tldr: "Shared links lifted upgrades.",
+            tldr: "Shared links lifted paid conversion.",
             issueNumbers: [3],
             metric: {
               label: "Paid conversion",
@@ -286,7 +295,8 @@ describe("buildProjectHighlightsFeed & shared movie/log integration", () => {
             kind: "swarm",
             timestamp: 1_700_000_480_000,
             headline: "Parallel launch across email and onboarding",
-            tldr: "Shipped both channels simultaneously.",
+            tldr: "Shipped email lifecycle nudges and onboarding prompts in parallel.",
+            eventIds: ["evt_swarm"],
             threads: ["Lifecycle email", "Referral prompt"],
           },
         ],
@@ -307,76 +317,102 @@ describe("buildProjectHighlightsFeed & shared movie/log integration", () => {
         metadata: { issueNumber: 3 },
       }),
       makeEvent({
-        id: "evt_storm",
-        action: "wake.storm_detected",
-        timestamp: 1_700_000_390_000,
-        summary: "GitHub webhook triggered 12 wakes in 10m and was throttled",
-      }),
-      makeEvent({
-        id: "evt_renamed",
-        action: "project.renamed",
-        timestamp: 1_700_000_150_000,
-        actor: "owner@example.com",
-        summary: 'Renamed project from "Old" to "Alpha App"',
+        id: "evt_swarm",
+        action: "issue.opened",
+        timestamp: 1_700_000_480_000,
+        summary: "Started parallel onboarding launch",
       }),
     ];
 
     const feed = buildProjectHighlightsFeed({
       project,
-      highlights: [explicitHighlight],
+      highlights: [explicitThesis, explicitLaterOnSameIssue],
       movieHighlights: movieCuts,
-      versions: [v2, v1],
-      issues: [closedWithoutExplicit, closedCoveredByHighlight],
-      events,
       viewerEmail: "owner@example.com",
       isProjectAdmin: true,
     });
 
-    // Reverse chronological
+    // Reverse chronological order
     for (let i = 1; i < feed.length; i++) {
       expect(feed[i - 1].timestamp).toBeGreaterThanOrEqual(feed[i].timestamp);
     }
 
-    // Issue #3 closed card is suppressed because explicit highlight covers #3
-    expect(feed.some((i) => i.id === "closed:iss_3")).toBe(false);
-
-    // Explicit highlight #hl_thesis was enriched with metric from movie beat
-    const thesisItem = feed.find((i) => i.highlightId === "hl_thesis");
-    expect(thesisItem?.metric?.after).toBe("4.8%");
-    expect(feed.some((i) => i.id.includes("beat_thesis_metric"))).toBe(false);
-
-    // doc_edit v2 was enriched by beat_pivot while keeping its compact diff!
-    const doc2 = feed.find((i) => i.id === "doc:doc_v2");
-    expect(doc2?.title).toBe("Shifted strategy to paid conversion and $500 cap");
-    expect(doc2?.diff?.added).toBe(2);
-    expect(doc2?.diff?.removed).toBe(1);
-    expect(feed.some((i) => i.id.includes("beat_pivot"))).toBe(false);
-
-    // v1 initial declaration has NO giant diff wall
-    const doc1 = feed.find((i) => i.id === "doc:doc_v1");
-    expect(doc1?.badge).toBe("Declared");
-    expect(doc1?.diff).toBeNull();
-
-    // Issue #2 shows rule_violation alert AND Fix shipped closed card, and NEVER exposes closureReceipt
-    const alert2 = feed.find((i) => i.id === "alert:iss_2");
-    expect(alert2?.kind).toBe("lowlight");
-    const closed2 = feed.find((i) => i.id === "closed:iss_2");
-    expect(closed2?.badge).toBe("Fix shipped");
-    expect(closed2?.body).toBe(
-      "Rotated webhook signing secret and confirmed 200 OK.",
+    // Curated-only: 2 explicit + beat_pivot + beat_campaign (beat_thesis_metric merged into hl_thesis)
+    expect(feed).toHaveLength(4);
+    expect(feed.some((i) => i.id.startsWith("doc:") || i.id.startsWith("closed:"))).toBe(
+      false,
     );
     expect(JSON.stringify(feed)).not.toContain("SECRET_INTERNAL_SHA_999");
 
-    // Major events included
-    expect(feed.find((i) => i.id === "evt:evt_storm")?.badge).toBe("Wake storm");
-    expect(feed.find((i) => i.id === "evt:evt_renamed")?.badge).toBe("Renamed");
+    // hl_thesis enriched with metric from movie beat; explicitLaterOnSameIssue kept separate (>12h apart)
+    const thesisItem = feed.find((i) => i.highlightId === "hl_thesis");
+    expect(thesisItem?.metric?.after).toBe("4.8%");
+    expect(feed.some((i) => i.highlightId === "hl_followup")).toBe(true);
 
-    // Movie timeline built directly from the same feed items works chronologically
+    // Click target resolution
+    const docBeat = feed.find((i) => i.docVersion === 2)!;
+    const docTarget = resolveHighlightClickTarget(docBeat);
+    expect(docTarget).toEqual({
+      kind: "doc_version",
+      projectId: project.id,
+      projectSlug: project.slug,
+      docVersion: 2,
+    });
+    expect(formatHighlightTargetLabel(docTarget)).toBe("v2");
+
+    const thesisTarget = resolveHighlightClickTarget(thesisItem!);
+    expect(thesisTarget).toEqual({
+      kind: "issue",
+      projectId: project.id,
+      projectSlug: project.slug,
+      issueNumber: 3,
+    });
+    expect(formatHighlightTargetLabel(thesisTarget)).toBe("#3");
+
+    const eventBeat = feed.find((i) => i.id.includes("beat_campaign"))!;
+    const eventTarget = resolveHighlightClickTarget(eventBeat);
+    expect(eventTarget).toEqual({
+      kind: "event",
+      projectId: project.id,
+      projectSlug: project.slug,
+      eventId: "evt_swarm",
+    });
+    expect(formatHighlightTargetLabel(eventTarget)).toBe("Log");
+
+    const fallbackItem: HighlightFeedItem = {
+      ...thesisItem!,
+      issueNumber: null,
+      issueNumbers: null,
+      docVersion: null,
+      eventIds: null,
+    };
+    const projectTarget = resolveHighlightClickTarget(fallbackItem);
+    expect(projectTarget).toEqual({
+      kind: "project",
+      projectId: project.id,
+      projectSlug: project.slug,
+      tab: "doc",
+    });
+    expect(formatHighlightTargetLabel(projectTarget)).toBe("State");
+
+    // Change highlight with both docVersion and issueNumber prefers docVersion
+    const changeItem: HighlightFeedItem = {
+      ...thesisItem!,
+      kind: "change",
+      docVersion: 14,
+      issueNumber: 5,
+      issueNumbers: [5],
+    };
+    expect(resolveHighlightClickTarget(changeItem)).toEqual({
+      kind: "doc_version",
+      projectId: project.id,
+      projectSlug: project.slug,
+      docVersion: 14,
+    });
+
+    // Movie timeline mirrors feed 1:1 chronologically
     const liveMovie = buildMovieHighlightsFromFeed(feed, project.id);
-    expect(liveMovie).not.toBeNull();
-    expect(liveMovie!.beats.length).toBeGreaterThan(0);
-    // Skips no-diff v1 because richer beats exist
-    expect(liveMovie!.beats.some((b) => b.id === "doc:doc_v1")).toBe(false);
+    expect(liveMovie?.beats.length).toBe(feed.length);
     for (let i = 1; i < liveMovie!.beats.length; i++) {
       expect(liveMovie!.beats[i - 1].timestamp).toBeLessThanOrEqual(
         liveMovie!.beats[i].timestamp,
@@ -385,69 +421,18 @@ describe("buildProjectHighlightsFeed & shared movie/log integration", () => {
     const timeline = buildHighlightMovieTimeline({
       project,
       versions: [v2, v1],
-      issues: [closedWithoutExplicit, closedCoveredByHighlight],
+      issues: [closedIssue],
       highlights: liveMovie!,
     });
     expect(timeline.events.length).toBe(liveMovie!.beats.length);
-    const stormTimelineEvt = timeline.events.find(
-      (e) => e.id === "evt:evt_storm",
-    );
-    expect(stormTimelineEvt?.tone).toBe("alert");
 
     // Log highlighting matches both explicit project_highlights and movie cuts on the same events
     const logMap = mapEventsToHighlights(events, {
       movieHighlights: movieCuts,
-      highlights: [explicitHighlight],
+      highlights: [explicitThesis],
     });
     expect(logMap.has("evt_doc2")).toBe(true);
     expect(logMap.has("evt_issue3_close")).toBe(true);
-  });
-
-  it("filters by kind, doc_edit, projectId, and search query including diff lines, and groups by day", () => {
-    const v1 = makeVersion(1, "# App\n- Goal 1", {
-      createdAt: new Date(2026, 11, 15, 10, 0).getTime(),
-    });
-    const v2 = makeVersion(2, "# App\n- Goal 1\n- Launch Berlin promo", {
-      commitMessage: "Add Berlin promo",
-      createdAt: new Date(2026, 11, 16, 9, 0).getTime(),
-    });
-    const campaign: ProjectHighlight = {
-      id: "hl_camp",
-      projectId: project.id,
-      kind: "campaign",
-      badge: "Campaign started",
-      title: "Started holiday search ads",
-      body: null,
-      author: "claire",
-      issueNumber: null,
-      docVersion: null,
-      linkUrl: null,
-      linkLabel: null,
-      createdAt: new Date(2026, 11, 16, 11, 0).getTime(),
-    };
-
-    const feed = buildProjectHighlightsFeed({
-      project,
-      highlights: [campaign],
-      versions: [v2, v1],
-      issues: [],
-      events: [],
-    });
-
-    expect(
-      filterHighlightFeedItems(feed, { filter: "doc_edit" }).map((i) => i.id),
-    ).toEqual(["doc:doc_v2", "doc:doc_v1"]);
-    expect(
-      filterHighlightFeedItems(feed, { filter: "campaign" }).map((i) => i.id),
-    ).toEqual(["hl:hl_camp"]);
-    // Matches text inside diff line!
-    expect(
-      filterHighlightFeedItems(feed, { query: "berlin promo" }).map((i) => i.id),
-    ).toEqual(["doc:doc_v2"]);
-
-    const now = new Date(2026, 11, 16, 14, 0).getTime();
-    const groups = groupFeedItemsByDay(feed, now);
-    expect(groups.map((g) => g.label)).toEqual(["Today", "Yesterday"]);
   });
 });
 
@@ -1007,7 +992,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
         body: JSON.stringify({
           kind: "campaign",
           badge: "Campaign started",
-          title: "Launched search campaign",
+          tldr: "Launched Berlin search ad campaign targeting event discovery at $0.42 CPC.",
           metric: { label: "CPC", after: "$0.42" },
         }),
       }),
@@ -1017,6 +1002,9 @@ describe("Highlights HTTP API & Unified Feed", () => {
     const ownerJson = (await ownerRes.json()) as { highlight: ProjectHighlight };
     expect(ownerJson.highlight.author).toBe("owner@example.com");
     expect(ownerJson.highlight.kind).toBe("campaign");
+    expect(ownerJson.highlight.tldr).toBe(
+      "Launched Berlin search ad campaign targeting event discovery at $0.42 CPC.",
+    );
     expect(ownerJson.highlight.eventId).toBeTruthy();
 
     // Verify linked event was created
@@ -1038,7 +1026,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
         },
         body: JSON.stringify({
           kind: "lowlight",
-          title: "Ad spend spiked without conversions",
+          tldr: "Ad spend spiked without conversions over the weekend.",
         }),
       }),
       env,
@@ -1060,7 +1048,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
         body: JSON.stringify({
           kind: "thesis",
           badge: "Thesis proved",
-          title: "Onboarding checklist lifted activation",
+          tldr: "Onboarding checklist lifted new member activation across the week.",
         }),
       }),
       env,
@@ -1081,7 +1069,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
         },
         body: JSON.stringify({
           kind: "fix",
-          title: "Fixed mobile checkout redirect",
+          tldr: "Fixed the broken mobile checkout redirect after card verification.",
         }),
       }),
       env,
@@ -1104,12 +1092,42 @@ describe("Highlights HTTP API & Unified Feed", () => {
         },
         body: JSON.stringify({
           kind: "bad_kind",
-          title: "Valid title",
+          tldr: "Valid tweet-length highlight summary.",
         }),
       }),
       env,
     );
     expect(badRes.status).toBe(400);
+
+    const shortTitleRes = await worker.fetch(
+      new Request("https://declare.test/api/projects/prj_alpha/highlights", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `declare_session=${ownerSession}`,
+        },
+        body: JSON.stringify({
+          title: "Too short",
+        }),
+      }),
+      env,
+    );
+    expect(shortTitleRes.status).toBe(400);
+
+    const tooLongRes = await worker.fetch(
+      new Request("https://declare.test/api/projects/prj_alpha/highlights", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `declare_session=${ownerSession}`,
+        },
+        body: JSON.stringify({
+          tldr: "a".repeat(281),
+        }),
+      }),
+      env,
+    );
+    expect(tooLongRes.status).toBe(400);
 
     const killedRes = await worker.fetch(
       new Request("https://declare.test/api/projects/prj_killed/highlights", {
@@ -1118,7 +1136,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
           "Content-Type": "application/json",
           Cookie: `declare_session=${ownerSession}`,
         },
-        body: JSON.stringify({ title: "Should fail on killed project" }),
+        body: JSON.stringify({ tldr: "Should fail on killed project because it is archived." }),
       }),
       env,
     );
@@ -1191,7 +1209,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
     expect(digest.highlights.length).toBe(3);
   });
 
-  it("serves unified cross-project feed via GET /api/highlights with movie beats, compact diffs, access filtering, and pre-migration safety", async () => {
+  it("serves curated-only unified feed via GET /api/highlights with movie beats, access filtering, and pre-migration safety", async () => {
     const {
       env,
       ownerSession,
@@ -1209,7 +1227,8 @@ describe("Highlights HTTP API & Unified Feed", () => {
         },
         body: JSON.stringify({
           kind: "milestone",
-          title: "Reached 100 paying users",
+          tldr: "Reached 100 paying users across self-serve upgrades.",
+          issueNumber: 1,
         }),
       }),
       env,
@@ -1224,14 +1243,16 @@ describe("Highlights HTTP API & Unified Feed", () => {
     expect(unifiedRes.status).toBe(200);
     const rawBody = await unifiedRes.text();
     const unified = JSON.parse(rawBody) as {
-      items: Array<{ id: string; projectId: string; diff?: unknown }>;
+      items: Array<{ id: string; projectId: string; tldr: string }>;
       hasMore: boolean;
     };
 
-    // Includes Alpha milestone, Alpha doc_edit v2, Beta movie beat, Beta closed issue
+    // Includes curated Alpha milestone + Beta movie beat, NOT raw doc edits or closed issues
     expect(
       unified.items.some(
-        (i) => i.projectId === "prj_alpha" && i.id === "doc:dv_2",
+        (i) =>
+          i.projectId === "prj_alpha" &&
+          i.tldr.includes("Reached 100 paying users"),
       ),
     ).toBe(true);
     expect(
@@ -1241,9 +1262,9 @@ describe("Highlights HTTP API & Unified Feed", () => {
     ).toBe(true);
     expect(
       unified.items.some(
-        (i) => i.projectId === "prj_beta" && i.id === "closed:iss_b1",
+        (i) => i.id.startsWith("doc:") || i.id.startsWith("closed:"),
       ),
-    ).toBe(true);
+    ).toBe(false);
 
     // Excludes killed and stranger projects
     expect(
@@ -1252,7 +1273,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
       ),
     ).toBe(false);
 
-    // Never leaks unchanged full-document text or closureReceipt
+    // Never leaks full-document text or closureReceipt
     expect(rawBody).not.toContain("SECRET_FULL_DOC_LINE");
     expect(rawBody).not.toContain("SECRET_INTERNAL_RECEIPT_XYZ");
 

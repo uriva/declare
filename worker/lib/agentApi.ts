@@ -772,7 +772,7 @@ export const handleAgentAction = async (
       await updateClaireRunStep(
         c.env.DB,
         project.id,
-        `Posted highlight: ${highlight.title.slice(0, 80)}`,
+        `Posted highlight: ${highlight.tldr.slice(0, 80)}`,
         null,
         agentName,
       );

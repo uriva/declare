@@ -1863,7 +1863,7 @@ Usage:
   dcl schedule delete <scheduleId>
   dcl highlight list [--limit <N>] [--feed]
   dcl highlight delete <highlightId>
-  dcl highlight [<title>] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--body "..." | --body-file <md>] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."]
+  dcl highlight [<tweet-length tldr>] [--tldr "..." | --body "..." | --body-file <md>] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."]
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish --summary "..." [--active-issues 1,2]
@@ -2712,13 +2712,18 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       );
       return;
     }
-    const title = strFlag(flags, "title") || positional.slice(1).join(" ").trim();
-    if (!title) {
+    const tldrFlag = strFlag(flags, "tldr");
+    const bodyText = readTextOption(flags, "body", "body-file");
+    const posText = positional.slice(1).join(" ").trim();
+    const resolvedTldr = (tldrFlag ?? bodyText ?? posText).trim();
+    const explicitTitle =
+      strFlag(flags, "title") ??
+      (tldrFlag || bodyText !== undefined ? posText || undefined : undefined);
+    if (!resolvedTldr) {
       throw new Error(
-        'Usage: dcl highlight "<title>" [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--body "..." | --body-file <md>] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric \'<json>\'] [--link <url>] [--link-label "..."]',
+        'Usage: dcl highlight "<tweet-length tldr>" [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--title "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric \'<json>\'] [--link <url>] [--link-label "..."]',
       );
     }
-    const bodyText = readTextOption(flags, "body", "body-file");
     const rawEventIds = strFlag(flags, "event-ids");
     const eventIds = rawEventIds
       ? rawEventIds
@@ -2747,10 +2752,10 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     printJson(
       await apiCall(conn, `/api/projects/${p}/highlights`, {
         body: {
-          title,
+          tldr: resolvedTldr,
+          ...(explicitTitle ? { title: explicitTitle } : {}),
           ...(strFlag(flags, "kind") ? { kind: strFlag(flags, "kind") } : {}),
           ...(strFlag(flags, "badge") ? { badge: strFlag(flags, "badge") } : {}),
-          ...(bodyText !== undefined ? { body: bodyText } : {}),
           ...(strFlag(flags, "issue") ? { issueNumber: strFlag(flags, "issue") } : {}),
           ...(strFlag(flags, "doc-version")
             ? { docVersion: strFlag(flags, "doc-version") }

@@ -25,6 +25,8 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "issues",
       issueNumber: 12,
+      docVersion: null,
+      eventId: null,
     });
 
     expect(buildProjectPath("acme-app")).toBe("/projects/acme-app");
@@ -32,6 +34,8 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "highlights",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
 
     expect(buildProjectPath("acme-app", "highlights")).toBe(
@@ -41,6 +45,8 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "highlights",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
 
     expect(buildProjectPath("acme-app", "doc")).toBe(
@@ -50,11 +56,32 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
+    });
+    expect(
+      buildProjectPath("acme-app", "doc", { docVersion: 14 }),
+    ).toBe("/projects/acme-app/state?version=14");
+    expect(parseRoute("/projects/acme-app/state", "?version=14")).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+      docVersion: 14,
+      eventId: null,
+    });
+    expect(parseRoute("/projects/acme-app/state", "?version=0")).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
     expect(parseRoute("/projects/acme-app/doc")).toEqual({
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
 
     expect(buildProjectPath("acme-app", "issues")).toBe(
@@ -64,6 +91,8 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "issues",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
 
     expect(buildProjectPath("acme-app", "events")).toBe(
@@ -73,12 +102,26 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "events",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
+    });
+    expect(
+      buildProjectPath("acme-app", "events", { eventId: "evt_abc" }),
+    ).toBe("/projects/acme-app/log?event=evt_abc");
+    expect(parseRoute("/projects/acme-app/log", "?event=evt_abc")).toEqual({
+      projectRef: "acme-app",
+      tab: "events",
+      issueNumber: null,
+      docVersion: null,
+      eventId: "evt_abc",
     });
 
     expect(parseRoute("/projects/acme-app/checks")).toEqual({
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
   });
 
@@ -106,16 +149,22 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "prj_123",
       tab: "issues",
       issueNumber: 7,
+      docVersion: null,
+      eventId: null,
     });
     expect(parseRoute("/", "?project=prj_123&issue=abc")).toEqual({
       projectRef: "prj_123",
       tab: "highlights",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
     expect(parseRoute("/projects/acme-app/issues/0")).toEqual({
       projectRef: "acme-app",
       tab: "issues",
       issueNumber: null,
+      docVersion: null,
+      eventId: null,
     });
   });
 

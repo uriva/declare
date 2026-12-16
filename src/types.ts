@@ -407,6 +407,7 @@ export interface ProjectHighlight {
   kind: HighlightKind;
   badge: string | null;
   title: string;
+  tldr: string;
   body: string | null;
   author: string;
   issueNumber: number | null;
@@ -419,25 +420,7 @@ export interface ProjectHighlight {
   createdAt: number;
 }
 
-export type HighlightFeedItemType =
-  | "highlight"
-  | "doc_edit"
-  | "issue_closed"
-  | "issue_alert"
-  | "event";
-
-export type HighlightFeedDiffLine =
-  | { type: "same" | "add" | "remove"; text: string }
-  | { type: "skip"; count: number };
-
-export interface HighlightFeedDiff {
-  fromVersion: number | null;
-  toVersion: number;
-  added: number;
-  removed: number;
-  items: HighlightFeedDiffLine[];
-  truncated?: boolean;
-}
+export type HighlightFeedItemType = "highlight";
 
 export interface HighlightFeedItem {
   id: string;
@@ -450,6 +433,7 @@ export interface HighlightFeedItem {
   timestamp: number;
   author: string;
   title: string;
+  tldr: string;
   body?: string | null;
   issueNumber?: number | null;
   issueNumbers?: number[] | null;
@@ -459,8 +443,7 @@ export interface HighlightFeedItem {
   threads?: string[] | null;
   linkUrl?: string | null;
   linkLabel?: string | null;
-  diff?: HighlightFeedDiff | null;
-  source?: "explicit" | "movie" | "auto";
+  source: "explicit" | "movie";
   canDelete?: boolean;
   highlightId?: string | null;
 }

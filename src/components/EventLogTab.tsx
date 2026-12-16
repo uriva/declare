@@ -26,6 +26,7 @@ interface EventLogTabProps {
   highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
   usage?: ProjectUsageSummary | null;
+  focusEventId?: string | null;
 }
 
 const formatElapsed = (ms: number) => {
@@ -41,6 +42,7 @@ export const EventLogTab = ({
   highlights = [],
   movieHighlights = [],
   usage = null,
+  focusEventId = null,
 }: EventLogTabProps) => {
   const [query, setQuery] = useState("");
   const [onlyHighlights, setOnlyHighlights] = useState(false);
@@ -65,6 +67,21 @@ export const EventLogTab = ({
       setOnlyHighlights(false);
     }
   }, [highlightedCount, onlyHighlights]);
+
+  useEffect(() => {
+    if (!focusEventId) return;
+    if (!events.some((e) => e.id === focusEventId)) return;
+    setQuery("");
+    setOnlyHighlights(false);
+    setExpandedId(focusEventId);
+    const frame = window.requestAnimationFrame(() => {
+      const target = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-event-id]"),
+      ).find((el) => el.dataset.eventId === focusEventId);
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusEventId, events]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = useMemo(() => {
@@ -190,11 +207,16 @@ export const EventLogTab = ({
               <button
                 key={evt.id}
                 type="button"
+                data-event-id={evt.id}
                 onClick={() => setExpandedId(isOpen ? null : evt.id)}
                 className={`block w-full min-w-0 max-w-full text-left py-3.5 transition-colors cursor-pointer ${
                   primaryBeat
                     ? "pl-3 sm:pl-[22px] pr-3.5 sm:pr-6 border-l-2 border-amber-400 dark:border-amber-400/80 bg-amber-50/50 hover:bg-amber-50/85 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/[0.1]"
                     : "px-3.5 sm:px-6 hover:bg-neutral-50 dark:hover:bg-[#141414]"
+                } ${
+                  focusEventId === evt.id && isOpen
+                    ? "ring-1 ring-inset ring-neutral-400/70 dark:ring-neutral-500/70"
+                    : ""
                 }`}
               >
               <div className="flex items-center justify-between gap-2 text-xs font-mono mb-1 min-w-0">

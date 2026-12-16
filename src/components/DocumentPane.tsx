@@ -46,6 +46,8 @@ interface DocumentPaneProps {
   onCommit: (content: string) => Promise<"saved" | "conflict">;
   onOpenIssueNumber: (issueNumber: number) => void;
   onWakeClaire: () => void;
+  focusDocVersion?: number | null;
+  onCloseFocusDocVersion?: () => void;
 }
 
 export const DocumentPane = ({
@@ -68,6 +70,8 @@ export const DocumentPane = ({
   onCommit,
   onOpenIssueNumber,
   onWakeClaire,
+  focusDocVersion = null,
+  onCloseFocusDocVersion,
 }: DocumentPaneProps) => {
   const latest = versions[0];
   const latestContent = latest?.content ?? "";
@@ -111,6 +115,34 @@ export const DocumentPane = ({
     setMode(isStarterOnly && !isKilled ? "edit" : "view");
     setSearchQuery("");
   }, [projectId]);
+
+  const closeHistory = () => {
+    setShowHistory(false);
+    onCloseFocusDocVersion?.();
+  };
+
+  useEffect(() => {
+    if (focusDocVersion == null) return;
+    const idx = versions.findIndex((v) => v.version === focusDocVersion);
+    if (idx >= 0) {
+      setMode("view");
+      setSelectedVerIdx(idx);
+      setShowHistory(true);
+    }
+  }, [focusDocVersion, versions]);
+
+  useEffect(() => {
+    if (!showHistory) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShowHistory(false);
+        onCloseFocusDocVersion?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showHistory, onCloseFocusDocVersion]);
 
   const isDirty = latest ? draft !== latest.content : draft.trim().length > 0;
   const hasNewerVersion =
@@ -564,14 +596,20 @@ export const DocumentPane = ({
 
       {/* Version History Modal */}
       {showHistory && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-5">
-          <div className="bg-white dark:bg-[#111111] border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-4xl h-[75vh] flex flex-col overflow-hidden">
+        <div
+          onClick={closeHistory}
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#111111] border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-4xl h-[75vh] flex flex-col overflow-hidden"
+          >
             <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between">
               <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
                 Version history
               </span>
               <button
-                onClick={() => setShowHistory(false)}
+                onClick={closeHistory}
                 className="p-1 text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />

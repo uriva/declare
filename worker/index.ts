@@ -1700,7 +1700,7 @@ app.post("/api/projects/:id/movie-highlights/generate", async (c) => {
     reason: "Curate project movie highlights",
     actorEmail,
     eventMetadata: { requestedBy: actorEmail, kind: "movie_highlights" },
-    taskDescription: `Curate a 6–14 beat highlight reel for "${project.name}": read movie material, pick the key moments (directive, swarm, shipped, time_jump, metric, pivot) in plain English with eventIds and issueNumbers, and save them via save_movie_highlights.`,
+    taskDescription: `Curate a 6–14 beat highlight reel for "${project.name}": read movie material, pick the key moments (directive, swarm, shipped, time_jump, metric, pivot) in plain English with a tweet-length tldr (<= 280 chars), eventIds, issueNumbers, and docVersion (highlights power both the Movie and the Highlights feed), and save them via save_movie_highlights.`,
   });
   return c.json(result);
 });

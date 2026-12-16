@@ -32,11 +32,7 @@ interface AssignedIssuesPageProps {
   onRetryFeed?: () => void;
   onLoadMoreFeed?: () => void;
   onOpenFeedProject?: (projectId: string, tab?: WorkspaceTab) => void;
-  onOpenFeedIssue?: (
-    projectId: string,
-    projectSlug: string,
-    issueNumber: number,
-  ) => void;
+  onOpenFeedItem?: (item: HighlightFeedItem) => void;
   onPrefetchFeedItem?: (item: HighlightFeedItem) => void;
   onDeleteHighlight?: (projectId: string, highlightId: string) => Promise<void>;
   issues: AssignedIssueSummary[];
@@ -95,7 +91,7 @@ export const AssignedIssuesPage = ({
   onRetryFeed,
   onLoadMoreFeed,
   onOpenFeedProject,
-  onOpenFeedIssue,
+  onOpenFeedItem,
   onPrefetchFeedItem,
   onDeleteHighlight,
   issues,
@@ -309,15 +305,14 @@ export const AssignedIssuesPage = ({
           <HighlightsFeed
             mode="unified"
             items={feedItems}
-            projects={projects}
             loading={feedLoading}
             error={feedError}
             hasMore={feedHasMore}
             loadingMore={feedLoadingMore}
             onRetry={onRetryFeed}
             onLoadMore={onLoadMoreFeed}
+            onOpenItem={onOpenFeedItem}
             onOpenProject={onOpenFeedProject}
-            onOpenIssue={onOpenFeedIssue}
             onPrefetchItem={onPrefetchFeedItem}
             onDeleteHighlight={onDeleteHighlight}
             onNewProject={onNewProject}

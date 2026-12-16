@@ -1,12 +1,6 @@
-import { compactDiffLines } from "../../worker/lib/diff";
 import type {
-  DocVersion,
-  HighlightFeedDiff,
   HighlightFeedItem,
-  HighlightFeedItemType,
   HighlightKind,
-  Issue,
-  LedgerEvent,
   MovieHighlightBeat,
   MovieHighlightMetric,
   Project,
@@ -34,33 +28,6 @@ export const HIGHLIGHT_KIND_LABELS: Record<HighlightKind, string> = {
   milestone: "Milestone",
 };
 
-export type HighlightFeedFilter = "all" | "doc_edit" | HighlightKind;
-
-export const HIGHLIGHT_FILTER_LABELS: Record<
-  Exclude<HighlightFeedFilter, "all">,
-  string
-> = {
-  doc_edit: "State edits",
-  highlight: "Highlights",
-  lowlight: "Lowlights",
-  fix: "Fixes",
-  campaign: "Campaigns",
-  thesis: "Theses",
-  milestone: "Milestones",
-  change: "Changes",
-};
-
-export const HIGHLIGHT_FILTER_ORDER: Array<Exclude<HighlightFeedFilter, "all">> = [
-  "doc_edit",
-  "highlight",
-  "lowlight",
-  "fix",
-  "campaign",
-  "thesis",
-  "milestone",
-  "change",
-];
-
 export const HIGHLIGHT_BADGE_PRESETS: Partial<Record<HighlightKind, string[]>> = {
   campaign: ["Campaign started", "Campaign stopped", "Campaign paused"],
   thesis: ["Thesis made", "Thesis proved", "Thesis dropped"],
@@ -68,27 +35,15 @@ export const HIGHLIGHT_BADGE_PRESETS: Partial<Record<HighlightKind, string[]>> =
   change: ["Major change", "Pivot"],
 };
 
-export const MAJOR_FEED_EVENT_ACTIONS = new Set([
-  "project.renamed",
-  "project.paused",
-  "project.resumed",
-  "wake.storm_detected",
-]);
-
 const HIGHLIGHT_KIND_SET = new Set<string>(HIGHLIGHT_KINDS);
-
-const FEED_TYPE_PRIORITY: Record<HighlightFeedItemType, number> = {
-  highlight: 0,
-  doc_edit: 1,
-  issue_closed: 2,
-  issue_alert: 3,
-  event: 4,
-};
+const MAX_TWEET_CHARS = 280;
+const ISSUE_DEDUPE_WINDOW_MS = 12 * 3600_000;
 
 export interface SanitizedHighlightInput {
   kind: HighlightKind;
   badge: string | null;
   title: string;
+  tldr: string;
   body: string | null;
   issueNumber: number | null;
   docVersion: number | null;
@@ -101,12 +56,52 @@ export interface SanitizedHighlightInput {
 const collapseSingleLine = (raw: string): string =>
   raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
 
-const clampText = (raw: string, maxChars: number): string => {
-  const trimmed = raw.trim();
+/** Strips common Markdown syntax into a clean single-line tweet string. */
+export const stripMarkdownToPlainTweet = (raw: string): string => {
+  let s = raw.replace(/\r\n?/g, "\n");
+  // Drop fenced code block markers while keeping short inline content on lines
+  s = s.replace(/```[^\n]*\n?/g, " ").replace(/```/g, " ");
+  // Convert Markdown links [label](url) to label
+  s = s.replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)\s]+\)/g, "$1");
+  // Strip heading prefixes, blockquotes, and unordered/ordered list prefixes
+  s = s
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s{0,3}>\s*/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*\d+\.\s+/gm, "");
+  // Strip inline emphasis and code ticks
+  s = s
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/__([^_\n]+)__/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2")
+    .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?:;]|$)/g, "$1$2");
+  return collapseSingleLine(s);
+};
+
+/** Clamps text cleanly at a word boundary to fit maxChars (including ellipsis). */
+export const clampTweetText = (
+  raw: string,
+  maxChars: number = MAX_TWEET_CHARS,
+): string => {
+  const trimmed = collapseSingleLine(raw);
   if (trimmed.length <= maxChars) return trimmed;
-  const slice = trimmed.slice(0, maxChars).trimEnd();
+  if (maxChars <= 1) return trimmed.slice(0, maxChars);
+  const budget = maxChars - 1;
+  const slice = trimmed.slice(0, budget).trimEnd();
   const lastSpace = slice.lastIndexOf(" ");
-  return `${(lastSpace > maxChars * 0.6 ? slice.slice(0, lastSpace) : slice).trimEnd()}…`;
+  return `${(lastSpace > budget * 0.6 ? slice.slice(0, lastSpace) : slice).trimEnd()}…`;
+};
+
+/** Derives a compact slide headline from a tweet-length TL;DR. */
+export const deriveHeadlineFromTldr = (tldr: string): string => {
+  const clean = collapseSingleLine(tldr);
+  if (clean.length <= 110) return clean;
+  const sentenceEnd = clean.search(/[.!?]\s/);
+  if (sentenceEnd >= 12 && sentenceEnd <= 110) {
+    return clean.slice(0, sentenceEnd + 1).trim();
+  }
+  return clampTweetText(clean, 110);
 };
 
 const mergeUniqueStrings = (
@@ -252,16 +247,72 @@ export const sanitizeHighlightLinkUrl = (raw: unknown): string | null => {
 export const sanitizeHighlightInput = (
   raw: Record<string, unknown>,
 ): { ok: true; value: SanitizedHighlightInput } | { ok: false; error: string } => {
-  const rawTitle = typeof raw.title === "string" ? collapseSingleLine(raw.title) : "";
-  if (rawTitle.length < 3) {
-    return { ok: false, error: "Title must be at least 3 characters." };
+  const rawTldrField =
+    typeof raw.tldr === "string"
+      ? raw.tldr
+      : typeof raw.body === "string"
+        ? raw.body
+        : "";
+  const rawTitleField =
+    typeof raw.title === "string"
+      ? raw.title
+      : typeof raw.headline === "string"
+        ? raw.headline
+        : "";
+
+  const cleanTldr = stripMarkdownToPlainTweet(rawTldrField);
+  const cleanTitle = stripMarkdownToPlainTweet(rawTitleField);
+
+  if (cleanTldr.length > MAX_TWEET_CHARS) {
+    return {
+      ok: false,
+      error: "Highlight tldr must be at most 280 characters (tweet-length).",
+    };
   }
-  if (rawTitle.length > 200) {
-    return { ok: false, error: "Title must be at most 200 characters." };
+
+  let tldr: string;
+  let title: string;
+
+  if (cleanTldr.length >= 3) {
+    tldr = cleanTldr;
+    if (cleanTitle.length >= 3) {
+      if (cleanTitle.length > 200) {
+        return { ok: false, error: "Title must be at most 200 characters." };
+      }
+      title = cleanTitle;
+    } else {
+      title = deriveHeadlineFromTldr(tldr);
+    }
+  } else if (cleanTldr.length > 0) {
+    return {
+      ok: false,
+      error:
+        "Provide a tweet-length tldr (plain English, 1–2 short sentences, max 280 chars).",
+    };
+  } else {
+    if (cleanTitle.length < 20) {
+      return {
+        ok: false,
+        error:
+          "Provide a tweet-length tldr (plain English, 1–2 short sentences, max 280 chars).",
+      };
+    }
+    if (cleanTitle.length > MAX_TWEET_CHARS) {
+      return {
+        ok: false,
+        error: "Highlight tldr must be at most 280 characters (tweet-length).",
+      };
+    }
+    tldr = cleanTitle;
+    title = clampTweetText(cleanTitle, 140);
   }
 
   let kind: HighlightKind = "highlight";
-  if (raw.kind !== undefined && raw.kind !== null && String(raw.kind).trim() !== "") {
+  if (
+    raw.kind !== undefined &&
+    raw.kind !== null &&
+    String(raw.kind).trim() !== ""
+  ) {
     const parsedKind = sanitizeHighlightKind(raw.kind);
     if (!parsedKind) {
       return {
@@ -280,15 +331,6 @@ export const sanitizeHighlightInput = (
     }
     const cleanBadge = collapseSingleLine(raw.badge).slice(0, 36).trim();
     badge = cleanBadge || null;
-  }
-
-  let body: string | null = null;
-  if (raw.body !== undefined && raw.body !== null) {
-    if (typeof raw.body !== "string") {
-      return { ok: false, error: "body must be a string." };
-    }
-    const cleanBody = raw.body.trim().slice(0, 4000).trim();
-    body = cleanBody || null;
   }
 
   const issueParsed = parseOptionalPositiveInt(raw.issueNumber, /^#/);
@@ -377,8 +419,9 @@ export const sanitizeHighlightInput = (
     value: {
       kind,
       badge,
-      title: rawTitle,
-      body,
+      title,
+      tldr,
+      body: tldr,
       issueNumber: issueParsed.value,
       docVersion: docParsed.value,
       linkUrl,
@@ -389,45 +432,96 @@ export const sanitizeHighlightInput = (
   };
 };
 
-export const buildHighlightFeedDiff = (
-  prevContent: string | null,
-  nextContent: string,
-  fromVersion: number | null,
-  toVersion: number,
-  opts?: { maxCompactItems?: number },
-): HighlightFeedDiff | null => {
-  if (prevContent == null) return null;
-  const allCompact = compactDiffLines(prevContent, nextContent, 2);
-  let added = 0;
-  let removed = 0;
-  for (const line of allCompact) {
-    if (line.type === "add") added += 1;
-    else if (line.type === "remove") removed += 1;
+export type HighlightClickTarget =
+  | {
+      kind: "doc_version";
+      projectId: string;
+      projectSlug: string;
+      docVersion: number;
+    }
+  | {
+      kind: "issue";
+      projectId: string;
+      projectSlug: string;
+      issueNumber: number;
+    }
+  | {
+      kind: "event";
+      projectId: string;
+      projectSlug: string;
+      eventId: string;
+    }
+  | {
+      kind: "project";
+      projectId: string;
+      projectSlug: string;
+      tab: "doc";
+    };
+
+/** Picks the best deep link inside the project for a highlight item. */
+export const resolveHighlightClickTarget = (
+  item: HighlightFeedItem,
+): HighlightClickTarget => {
+  const issueNumbers = collectItemIssueNumbers(item);
+  const primaryIssue = issueNumbers[0] ?? null;
+
+  if (
+    item.docVersion != null &&
+    (item.kind === "change" || primaryIssue == null)
+  ) {
+    return {
+      kind: "doc_version",
+      projectId: item.projectId,
+      projectSlug: item.projectSlug,
+      docVersion: item.docVersion,
+    };
   }
-  if (added === 0 && removed === 0) return null;
-
-  const maxItems = opts?.maxCompactItems;
-  const truncated =
-    maxItems != null && maxItems > 0 && allCompact.length > maxItems;
-  const items = truncated ? allCompact.slice(0, maxItems) : allCompact;
-
+  if (primaryIssue != null) {
+    return {
+      kind: "issue",
+      projectId: item.projectId,
+      projectSlug: item.projectSlug,
+      issueNumber: primaryIssue,
+    };
+  }
+  if (item.docVersion != null) {
+    return {
+      kind: "doc_version",
+      projectId: item.projectId,
+      projectSlug: item.projectSlug,
+      docVersion: item.docVersion,
+    };
+  }
+  const primaryEventId = item.eventIds?.[0]?.trim() || null;
+  if (primaryEventId) {
+    return {
+      kind: "event",
+      projectId: item.projectId,
+      projectSlug: item.projectSlug,
+      eventId: primaryEventId,
+    };
+  }
   return {
-    fromVersion,
-    toVersion,
-    added,
-    removed,
-    items,
-    ...(truncated ? { truncated: true } : {}),
+    kind: "project",
+    projectId: item.projectId,
+    projectSlug: item.projectSlug,
+    tab: "doc",
   };
 };
 
-export const extractClosureSummaryFromComment = (
-  body: string | null | undefined,
-): string | null => {
-  if (!body) return null;
-  const stripped = body.replace(/^Closed:\s*/i, "").trim();
-  if (!stripped) return null;
-  return clampText(stripped, 320);
+export const formatHighlightTargetLabel = (
+  target: HighlightClickTarget,
+): string => {
+  switch (target.kind) {
+    case "issue":
+      return `#${target.issueNumber}`;
+    case "doc_version":
+      return `v${target.docVersion}`;
+    case "event":
+      return "Log";
+    case "project":
+      return "State";
+  }
 };
 
 export const projectHighlightToMovieBeat = (
@@ -451,6 +545,9 @@ export const projectHighlightToMovieBeat = (
       : h.kind === "highlight" || h.kind === "fix" || h.kind === "milestone"
         ? "positive"
         : "neutral";
+  const tldr = clampTweetText(
+    stripMarkdownToPlainTweet(h.tldr || h.body || h.title),
+  );
 
   return {
     id: h.id,
@@ -459,7 +556,7 @@ export const projectHighlightToMovieBeat = (
     actor: h.author,
     badge: h.badge?.trim() || HIGHLIGHT_KIND_LABELS[h.kind],
     headline: h.title,
-    tldr: h.body ?? "",
+    tldr,
     tone,
     metric: h.metric ?? null,
     eventIds,
@@ -509,6 +606,10 @@ export const mapMovieBeatToFeedItem = (
     }
   }
 
+  const tldr = clampTweetText(
+    stripMarkdownToPlainTweet(beat.tldr?.trim() || beat.headline),
+  );
+
   return {
     id: `beat:${project.id}:${beat.id}`,
     type: "highlight",
@@ -522,58 +623,16 @@ export const mapMovieBeatToFeedItem = (
     author:
       beat.actor?.trim() || (beat.kind === "directive" ? "owner" : "claire"),
     title: beat.headline,
-    body: beat.tldr?.trim() || null,
+    tldr,
+    body: tldr,
     eventIds: beat.eventIds ?? null,
     issueNumber: beat.issueNumbers?.[0] ?? null,
     issueNumbers: beat.issueNumbers ?? null,
     docVersion: beat.docVersion ?? null,
     metric: beat.metric ?? null,
     threads: beat.threads ?? null,
-    diff: null,
     canDelete: false,
     highlightId: null,
-  };
-};
-
-export const mapMajorEventToFeedItem = (
-  evt: Pick<LedgerEvent, "id" | "timestamp" | "actor" | "action" | "summary">,
-  project: Pick<Project, "id" | "slug" | "name">,
-): HighlightFeedItem | null => {
-  if (!MAJOR_FEED_EVENT_ACTIONS.has(evt.action)) return null;
-  let kind: HighlightKind = "change";
-  let badge = "Update";
-  switch (evt.action) {
-    case "wake.storm_detected":
-      kind = "lowlight";
-      badge = "Wake storm";
-      break;
-    case "project.renamed":
-      kind = "change";
-      badge = "Renamed";
-      break;
-    case "project.paused":
-      kind = "change";
-      badge = "Paused";
-      break;
-    case "project.resumed":
-      kind = "change";
-      badge = "Resumed";
-      break;
-  }
-  return {
-    id: `evt:${evt.id}`,
-    type: "event",
-    source: "auto",
-    kind,
-    badge,
-    projectId: project.id,
-    projectSlug: project.slug,
-    projectName: project.name,
-    timestamp: evt.timestamp,
-    author: evt.actor,
-    title: evt.summary,
-    body: null,
-    eventIds: [evt.id],
   };
 };
 
@@ -585,6 +644,9 @@ export const mapExplicitHighlightToFeedItem = (
   const eventIds = mergeUniqueStrings(
     h.eventId ? [h.eventId] : null,
     h.eventIds,
+  );
+  const tldr = clampTweetText(
+    stripMarkdownToPlainTweet(h.tldr || h.body || h.title),
   );
   return {
     id: `hl:${h.id}`,
@@ -598,7 +660,8 @@ export const mapExplicitHighlightToFeedItem = (
     timestamp: h.createdAt,
     author: h.author,
     title: h.title,
-    body: h.body ?? null,
+    tldr,
+    body: tldr,
     issueNumber: h.issueNumber ?? null,
     issueNumbers: h.issueNumber != null ? [h.issueNumber] : null,
     docVersion: h.docVersion ?? null,
@@ -606,121 +669,13 @@ export const mapExplicitHighlightToFeedItem = (
     metric: h.metric ?? null,
     linkUrl: h.linkUrl ?? null,
     linkLabel: h.linkLabel ?? null,
-    diff: null,
     canDelete,
     highlightId: h.id,
   };
 };
 
-export const buildDocEditFeedItem = (input: {
-  versionId: string;
-  version: number;
-  commitMessage: string;
-  author: string;
-  reason: string | null;
-  issueNumber: number | null;
-  createdAt: number;
-  prevVersion: number | null;
-  prevContent: string | null;
-  content: string;
-  project: Pick<Project, "id" | "slug" | "name">;
-  eventIds?: string[] | null;
-  maxCompactItems?: number;
-}): HighlightFeedItem => ({
-  id: `doc:${input.versionId}`,
-  type: "doc_edit",
-  source: "auto",
-  kind: "change",
-  badge: input.version === 1 ? "Declared" : "State edit",
-  projectId: input.project.id,
-  projectSlug: input.project.slug,
-  projectName: input.project.name,
-  timestamp: input.createdAt,
-  author: input.author,
-  title: input.commitMessage,
-  body:
-    input.reason && input.reason !== input.commitMessage ? input.reason : null,
-  docVersion: input.version,
-  issueNumber: input.issueNumber,
-  eventIds: input.eventIds ?? null,
-  diff: buildHighlightFeedDiff(
-    input.prevContent,
-    input.content,
-    input.prevVersion,
-    input.version,
-    input.maxCompactItems != null
-      ? { maxCompactItems: input.maxCompactItems }
-      : undefined,
-  ),
-});
-
-export const buildClosedIssueFeedItem = (input: {
-  issueId: string;
-  issueNumber: number;
-  issueTitle: string;
-  issueKind: string;
-  closedAt: number;
-  commentBody: string | null | undefined;
-  commentAuthor: string | null | undefined;
-  project: Pick<Project, "id" | "slug" | "name">;
-  eventIds?: string[] | null;
-}): HighlightFeedItem => {
-  const isRuleFix = input.issueKind === "rule_violation";
-  return {
-    id: `closed:${input.issueId}`,
-    type: "issue_closed",
-    source: "auto",
-    kind: isRuleFix ? "fix" : "milestone",
-    badge: isRuleFix ? "Fix shipped" : "Shipped",
-    projectId: input.project.id,
-    projectSlug: input.project.slug,
-    projectName: input.project.name,
-    timestamp: input.closedAt,
-    author: input.commentAuthor?.trim() || "claire",
-    title: input.issueTitle,
-    body: extractClosureSummaryFromComment(input.commentBody),
-    issueNumber: input.issueNumber,
-    issueNumbers: [input.issueNumber],
-    eventIds: input.eventIds ?? null,
-  };
-};
-
-export const buildAlertIssueFeedItem = (input: {
-  issueId: string;
-  issueNumber: number;
-  issueTitle: string;
-  issueBody: string;
-  issueKind: string;
-  tagLabel: string | null | undefined;
-  createdAt: number;
-  project: Pick<Project, "id" | "slug" | "name">;
-  eventIds?: string[] | null;
-}): HighlightFeedItem | null => {
-  if (input.issueKind !== "rule_violation" && input.issueKind !== "kill_proposal") {
-    return null;
-  }
-  const bodyText = input.issueBody.trim();
-  return {
-    id: `alert:${input.issueId}`,
-    type: "issue_alert",
-    source: "auto",
-    kind: "lowlight",
-    badge:
-      input.issueKind === "kill_proposal"
-        ? "Kill proposal"
-        : input.tagLabel?.trim() || "Rule broken",
-    projectId: input.project.id,
-    projectSlug: input.project.slug,
-    projectName: input.project.name,
-    timestamp: input.createdAt,
-    author: "claire",
-    title: input.issueTitle,
-    body: bodyText ? clampText(bodyText, 240) : null,
-    issueNumber: input.issueNumber,
-    issueNumbers: [input.issueNumber],
-    eventIds: input.eventIds ?? null,
-  };
-};
+const normalizeMatchText = (raw: string): string =>
+  collapseSingleLine(raw).toLowerCase();
 
 export const dedupeAndSortHighlightFeedItems = (
   items: HighlightFeedItem[],
@@ -729,28 +684,37 @@ export const dedupeAndSortHighlightFeedItems = (
 
   const explicitByEventKey = new Map<string, number>();
   const explicitByDocKey = new Map<string, number>();
-  const explicitByIssueKey = new Map<string, number>();
-  const docEditByKey = new Map<string, number>();
-  const enrichedDocEditIndices = new Set<number>();
+  const explicitByTitleKey = new Map<string, number>();
+  const explicitByTldrKey = new Map<string, number>();
+  const explicitIndicesByIssueKey = new Map<string, number[]>();
 
   for (let idx = 0; idx < workItems.length; idx++) {
     const item = workItems[idx];
-    if (item.type === "highlight" && item.source !== "movie") {
-      for (const eid of item.eventIds ?? []) {
-        const key = `${item.projectId}:${eid}`;
-        if (!explicitByEventKey.has(key)) explicitByEventKey.set(key, idx);
-      }
-      if (item.docVersion != null) {
-        const key = `${item.projectId}:${item.docVersion}`;
-        if (!explicitByDocKey.has(key)) explicitByDocKey.set(key, idx);
-      }
-      for (const num of collectItemIssueNumbers(item)) {
-        const key = `${item.projectId}:${num}`;
-        if (!explicitByIssueKey.has(key)) explicitByIssueKey.set(key, idx);
-      }
-    } else if (item.type === "doc_edit" && item.docVersion != null) {
+    if (item.source !== "explicit") continue;
+
+    for (const eid of item.eventIds ?? []) {
+      const key = `${item.projectId}:${eid}`;
+      if (!explicitByEventKey.has(key)) explicitByEventKey.set(key, idx);
+    }
+    if (item.docVersion != null) {
       const key = `${item.projectId}:${item.docVersion}`;
-      if (!docEditByKey.has(key)) docEditByKey.set(key, idx);
+      if (!explicitByDocKey.has(key)) explicitByDocKey.set(key, idx);
+    }
+    const normTitle = normalizeMatchText(item.title);
+    if (normTitle) {
+      const key = `${item.projectId}:${normTitle}`;
+      if (!explicitByTitleKey.has(key)) explicitByTitleKey.set(key, idx);
+    }
+    const normTldr = normalizeMatchText(item.tldr);
+    if (normTldr) {
+      const key = `${item.projectId}:${normTldr}`;
+      if (!explicitByTldrKey.has(key)) explicitByTldrKey.set(key, idx);
+    }
+    for (const num of collectItemIssueNumbers(item)) {
+      const key = `${item.projectId}:${num}`;
+      const list = explicitIndicesByIssueKey.get(key) ?? [];
+      list.push(idx);
+      explicitIndicesByIssueKey.set(key, list);
     }
   }
 
@@ -758,7 +722,7 @@ export const dedupeAndSortHighlightFeedItems = (
 
   for (let idx = 0; idx < workItems.length; idx++) {
     const item = workItems[idx];
-    if (item.type !== "highlight" || item.source !== "movie") continue;
+    if (item.source !== "movie") continue;
 
     let matchedExplicitIdx: number | undefined;
     for (const eid of item.eventIds ?? []) {
@@ -774,10 +738,32 @@ export const dedupeAndSortHighlightFeedItems = (
       );
     }
     if (matchedExplicitIdx === undefined) {
+      const normTitle = normalizeMatchText(item.title);
+      if (normTitle) {
+        matchedExplicitIdx = explicitByTitleKey.get(
+          `${item.projectId}:${normTitle}`,
+        );
+      }
+    }
+    if (matchedExplicitIdx === undefined) {
+      const normTldr = normalizeMatchText(item.tldr);
+      if (normTldr) {
+        matchedExplicitIdx = explicitByTldrKey.get(
+          `${item.projectId}:${normTldr}`,
+        );
+      }
+    }
+    if (matchedExplicitIdx === undefined) {
       for (const num of collectItemIssueNumbers(item)) {
-        const hit = explicitByIssueKey.get(`${item.projectId}:${num}`);
-        if (hit !== undefined) {
-          matchedExplicitIdx = hit;
+        const candidates =
+          explicitIndicesByIssueKey.get(`${item.projectId}:${num}`) ?? [];
+        const closeMatch = candidates.find(
+          (candidateIdx) =>
+            Math.abs(workItems[candidateIdx].timestamp - item.timestamp) <=
+            ISSUE_DEDUPE_WINDOW_MS,
+        );
+        if (closeMatch !== undefined) {
+          matchedExplicitIdx = closeMatch;
           break;
         }
       }
@@ -785,146 +771,47 @@ export const dedupeAndSortHighlightFeedItems = (
 
     if (matchedExplicitIdx !== undefined) {
       const target = workItems[matchedExplicitIdx];
+      const mergedIssues = mergeUniqueNumbers(
+        collectItemIssueNumbers(target),
+        collectItemIssueNumbers(item),
+      );
       workItems[matchedExplicitIdx] = {
         ...target,
         metric: target.metric ?? item.metric ?? null,
         eventIds: mergeUniqueStrings(target.eventIds, item.eventIds),
+        issueNumber: mergedIssues?.[0] ?? target.issueNumber ?? null,
+        issueNumbers: mergedIssues ?? target.issueNumbers ?? null,
+        docVersion: target.docVersion ?? item.docVersion ?? null,
         threads: target.threads ?? item.threads ?? null,
       };
       droppedIndices.add(idx);
-      continue;
-    }
-
-    if (item.docVersion != null) {
-      const docIdx = docEditByKey.get(`${item.projectId}:${item.docVersion}`);
-      if (docIdx !== undefined) {
-        const docItem = workItems[docIdx];
-        const mergedIssues = mergeUniqueNumbers(
-          docItem.issueNumber != null ? [docItem.issueNumber] : null,
-          mergeUniqueNumbers(docItem.issueNumbers, item.issueNumbers),
-        );
-        workItems[docIdx] = {
-          ...docItem,
-          title: item.title,
-          body: item.body || docItem.body || null,
-          metric: item.metric ?? docItem.metric ?? null,
-          eventIds: mergeUniqueStrings(docItem.eventIds, item.eventIds),
-          issueNumbers: mergedIssues,
-          threads: item.threads ?? docItem.threads ?? null,
-        };
-        enrichedDocEditIndices.add(docIdx);
-        droppedIndices.add(idx);
-      }
     }
   }
 
-  const coveredIssueKeys = new Set<string>();
-  const coveredLowlightIssueKeys = new Set<string>();
-  const coveredEventKeys = new Set<string>();
-
-  for (let idx = 0; idx < workItems.length; idx++) {
-    if (droppedIndices.has(idx)) continue;
-    const item = workItems[idx];
-    const isHighlightAnchor =
-      item.type === "highlight" || enrichedDocEditIndices.has(idx);
-    if (!isHighlightAnchor) continue;
-
-    for (const num of collectItemIssueNumbers(item)) {
-      const key = `${item.projectId}:${num}`;
-      coveredIssueKeys.add(key);
-      if (item.kind === "lowlight") {
-        coveredLowlightIssueKeys.add(key);
-      }
-    }
-    for (const eid of item.eventIds ?? []) {
-      coveredEventKeys.add(`${item.projectId}:${eid}`);
-    }
-  }
-
-  const deduped = workItems.filter((item, idx) => {
-    if (droppedIndices.has(idx)) return false;
-    if (item.type === "issue_closed") {
-      for (const num of collectItemIssueNumbers(item)) {
-        if (coveredIssueKeys.has(`${item.projectId}:${num}`)) return false;
-      }
-    }
-    if (item.type === "issue_alert") {
-      for (const num of collectItemIssueNumbers(item)) {
-        if (coveredLowlightIssueKeys.has(`${item.projectId}:${num}`)) return false;
-      }
-    }
-    if (item.type === "event") {
-      const evtId = item.id.startsWith("evt:") ? item.id.slice(4) : null;
-      if (evtId && coveredEventKeys.has(`${item.projectId}:${evtId}`)) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  return deduped.sort((a, b) => {
-    if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
-    const prioDiff = FEED_TYPE_PRIORITY[a.type] - FEED_TYPE_PRIORITY[b.type];
-    if (prioDiff !== 0) return prioDiff;
-    return a.id.localeCompare(b.id);
-  });
+  return workItems
+    .filter((_, idx) => !droppedIndices.has(idx))
+    .sort((a, b) => {
+      if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
+      if (a.source !== b.source) return a.source === "explicit" ? -1 : 1;
+      return a.id.localeCompare(b.id);
+    });
 };
 
 export const buildProjectHighlightsFeed = ({
   project,
   highlights = [],
   movieHighlights = [],
-  versions,
-  issues,
-  events,
   viewerEmail,
   isProjectAdmin = false,
 }: {
   project: Pick<Project, "id" | "slug" | "name">;
   highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
-  versions: DocVersion[];
-  issues: Issue[];
-  events: LedgerEvent[];
   viewerEmail?: string | null;
   isProjectAdmin?: boolean;
 }): HighlightFeedItem[] => {
   const items: HighlightFeedItem[] = [];
   const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? "";
-
-  const docEventIdByVersion = new Map<number, string>();
-  const closedEventIdByIssueNumber = new Map<number, string>();
-  const openedEventIdByIssueNumber = new Map<number, string>();
-
-  for (const evt of events) {
-    if (evt.action === "doc.committed") {
-      const ver = Number(evt.metadata?.version);
-      if (Number.isInteger(ver) && ver > 0 && !docEventIdByVersion.has(ver)) {
-        docEventIdByVersion.set(ver, evt.id);
-      }
-    } else if (evt.action === "issue.closed") {
-      const num = Number(evt.metadata?.issueNumber ?? evt.metadata?.number);
-      if (
-        Number.isInteger(num) &&
-        num > 0 &&
-        !closedEventIdByIssueNumber.has(num)
-      ) {
-        closedEventIdByIssueNumber.set(num, evt.id);
-      }
-    } else if (
-      evt.action === "issue.opened" ||
-      evt.action === "issue.expanded"
-    ) {
-      const num = Number(evt.metadata?.issueNumber ?? evt.metadata?.number);
-      if (
-        Number.isInteger(num) &&
-        num > 0 &&
-        !openedEventIdByIssueNumber.has(num)
-      ) {
-        openedEventIdByIssueNumber.set(num, evt.id);
-      }
-    }
-  }
 
   for (const h of highlights) {
     const canDelete = Boolean(
@@ -939,95 +826,7 @@ export const buildProjectHighlightsFeed = ({
     if (mapped) items.push(mapped);
   }
 
-  const sortedVersions = [...versions].sort((a, b) => b.version - a.version);
-  const versionByNumber = new Map<number, DocVersion>(
-    sortedVersions.map((v) => [v.version, v]),
-  );
-
-  for (let idx = 0; idx < sortedVersions.length; idx++) {
-    const ver = sortedVersions[idx];
-    const prev =
-      versionByNumber.get(ver.version - 1) ?? sortedVersions[idx + 1] ?? null;
-    const docEvtId = docEventIdByVersion.get(ver.version);
-    items.push(
-      buildDocEditFeedItem({
-        versionId: ver.id,
-        version: ver.version,
-        commitMessage: ver.commitMessage,
-        author: ver.author,
-        reason: ver.reason,
-        issueNumber: ver.issueNumber,
-        createdAt: ver.createdAt,
-        prevVersion: prev ? prev.version : null,
-        prevContent: prev ? prev.content : null,
-        content: ver.content,
-        project,
-        eventIds: docEvtId ? [docEvtId] : null,
-      }),
-    );
-  }
-
-  for (const issue of issues) {
-    if (issue.status === "closed") {
-      const comments = issue.comments ?? [];
-      let closedComment: { body: string; author: string } | null = null;
-      for (let i = comments.length - 1; i >= 0; i--) {
-        if (/^Closed:/i.test(comments[i].body.trim())) {
-          closedComment = comments[i];
-          break;
-        }
-      }
-      const closedEvtId = closedEventIdByIssueNumber.get(issue.number);
-      items.push(
-        buildClosedIssueFeedItem({
-          issueId: issue.id,
-          issueNumber: issue.number,
-          issueTitle: issue.title,
-          issueKind: issue.kind,
-          closedAt: issue.closedAt ?? issue.updatedAt,
-          commentBody: closedComment?.body,
-          commentAuthor: closedComment?.author,
-          project,
-          eventIds: closedEvtId ? [closedEvtId] : null,
-        }),
-      );
-    }
-
-    const openedEvtId = openedEventIdByIssueNumber.get(issue.number);
-    const alertItem = buildAlertIssueFeedItem({
-      issueId: issue.id,
-      issueNumber: issue.number,
-      issueTitle: issue.title,
-      issueBody: issue.body,
-      issueKind: issue.kind,
-      tagLabel: issue.tagLabel,
-      createdAt: issue.createdAt,
-      project,
-      eventIds: openedEvtId ? [openedEvtId] : null,
-    });
-    if (alertItem) items.push(alertItem);
-  }
-
-  for (const evt of events) {
-    const mapped = mapMajorEventToFeedItem(evt, project);
-    if (mapped) items.push(mapped);
-  }
-
   return dedupeAndSortHighlightFeedItems(items);
-};
-
-const scoreFeedItemForMovie = (item: HighlightFeedItem): number => {
-  if (item.type === "highlight") return 0;
-  if (item.type === "issue_closed" || item.type === "issue_alert") return 1;
-  if (
-    item.type === "doc_edit" &&
-    item.diff &&
-    (item.diff.added > 0 || item.diff.removed > 0)
-  ) {
-    return 2;
-  }
-  if (item.type === "event") return 3;
-  return 4;
 };
 
 export const buildMovieHighlightsFromFeed = (
@@ -1038,33 +837,18 @@ export const buildMovieHighlightsFromFeed = (
   const projectItems = feedItems.filter((item) => item.projectId === projectId);
   if (projectItems.length === 0) return null;
 
-  const maxBeats = Math.max(1, opts?.maxBeats ?? 16);
-  const hasRichItems = projectItems.some(
-    (item) => scoreFeedItemForMovie(item) < 4,
-  );
-  const candidates = hasRichItems
-    ? projectItems.filter((item) => scoreFeedItemForMovie(item) < 4)
-    : projectItems;
-
-  if (candidates.length === 0) return null;
-
-  const picked = [...candidates]
-    .sort((a, b) => {
-      const scoreDiff = scoreFeedItemForMovie(a) - scoreFeedItemForMovie(b);
-      if (scoreDiff !== 0) return scoreDiff;
-      if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
-      return a.id.localeCompare(b.id);
-    })
+  const maxBeats = Math.max(1, opts?.maxBeats ?? 20);
+  const chronological = [...projectItems]
     .slice(0, maxBeats)
     .sort((a, b) => {
       if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
       return a.id.localeCompare(b.id);
     });
 
-  const beats: MovieHighlightBeat[] = picked.map((item) => {
+  const beats: MovieHighlightBeat[] = chronological.map((item) => {
     const kind: MovieHighlightBeat["kind"] = item.metric
       ? "metric"
-      : item.type === "doc_edit" ||
+      : item.docVersion != null ||
           item.kind === "change" ||
           item.kind === "thesis" ||
           item.kind === "campaign"
@@ -1087,7 +871,7 @@ export const buildMovieHighlightsFromFeed = (
       actor: item.author,
       badge: item.badge,
       headline: item.title,
-      tldr: item.body ?? "",
+      tldr: item.tldr,
       tone,
       metric: item.metric ?? null,
       threads: item.threads ?? null,
@@ -1115,131 +899,4 @@ export const buildMovieHighlightsFromFeed = (
     sourceVersion: maxDocVersion,
     sourceEventCount: projectItems.length,
   };
-};
-
-export const getHighlightFilterBucket = (
-  item: Pick<HighlightFeedItem, "type" | "kind">,
-): Exclude<HighlightFeedFilter, "all"> => {
-  if (item.type === "doc_edit") return "doc_edit";
-  return item.kind;
-};
-
-export const getAvailableHighlightFilters = (
-  items: HighlightFeedItem[],
-): Array<Exclude<HighlightFeedFilter, "all">> => {
-  const present = new Set<Exclude<HighlightFeedFilter, "all">>();
-  for (const item of items) {
-    present.add(getHighlightFilterBucket(item));
-  }
-  return HIGHLIGHT_FILTER_ORDER.filter((f) => present.has(f));
-};
-
-export const filterHighlightFeedItems = (
-  items: HighlightFeedItem[],
-  {
-    query = "",
-    filter = "all",
-    projectId = null,
-  }: {
-    query?: string;
-    filter?: HighlightFeedFilter;
-    projectId?: string | null;
-  } = {},
-): HighlightFeedItem[] => {
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-
-  return items.filter((item) => {
-    if (projectId && item.projectId !== projectId) {
-      return false;
-    }
-    if (filter !== "all" && getHighlightFilterBucket(item) !== filter) {
-      return false;
-    }
-    if (tokens.length === 0) return true;
-
-    const diffText =
-      item.diff?.items
-        .map((line) => ("text" in line ? line.text : ""))
-        .join(" ") ?? "";
-    const issueText = collectItemIssueNumbers(item)
-      .map((n) => `#${n}`)
-      .join(" ");
-    const haystack = [
-      item.title,
-      item.body ?? "",
-      item.badge,
-      item.author,
-      item.projectName,
-      issueText,
-      item.docVersion != null ? `v${item.docVersion}` : "",
-      item.metric
-        ? `${item.metric.label} ${item.metric.before ?? ""} ${item.metric.after} ${item.metric.delta ?? ""}`
-        : "",
-      ...(item.threads ?? []),
-      diffText,
-    ]
-      .join(" ")
-      .toLowerCase();
-
-    return tokens.every((tok) => haystack.includes(tok));
-  });
-};
-
-export interface HighlightDayGroup {
-  dateKey: string;
-  label: string;
-  items: HighlightFeedItem[];
-}
-
-const pad2 = (n: number): string => String(n).padStart(2, "0");
-
-const toLocalDateKey = (date: Date): string =>
-  `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-
-export const groupFeedItemsByDay = (
-  items: HighlightFeedItem[],
-  now = Date.now(),
-): HighlightDayGroup[] => {
-  if (items.length === 0) return [];
-  const nowDate = new Date(now);
-  const todayKey = toLocalDateKey(nowDate);
-  const yesterdayDate = new Date(
-    nowDate.getFullYear(),
-    nowDate.getMonth(),
-    nowDate.getDate() - 1,
-  );
-  const yesterdayKey = toLocalDateKey(yesterdayDate);
-
-  const groups: HighlightDayGroup[] = [];
-  const byKey = new Map<string, HighlightDayGroup>();
-
-  for (const item of items) {
-    const date = new Date(item.timestamp);
-    const key = toLocalDateKey(date);
-    let group = byKey.get(key);
-    if (!group) {
-      const label =
-        key === todayKey
-          ? "Today"
-          : key === yesterdayKey
-            ? "Yesterday"
-            : date.toLocaleDateString(undefined, {
-                month: "short",
-                day: "numeric",
-                ...(date.getFullYear() !== nowDate.getFullYear()
-                  ? { year: "numeric" }
-                  : {}),
-              });
-      group = { dateKey: key, label, items: [] };
-      byKey.set(key, group);
-      groups.push(group);
-    }
-    group.items.push(item);
-  }
-
-  return groups;
 };

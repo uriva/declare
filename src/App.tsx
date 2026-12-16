@@ -35,7 +35,10 @@ import type {
   ProjectSummary,
 } from "./types";
 import { formatTokenCount, formatUserHandle } from "./lib/format";
-import { buildProjectHighlightsFeed } from "./lib/highlightsFeed";
+import {
+  buildProjectHighlightsFeed,
+  resolveHighlightClickTarget,
+} from "./lib/highlightsFeed";
 import { isAssignedToOwner } from "./lib/issues";
 import { isRunActive } from "./lib/runs";
 import {
@@ -154,7 +157,13 @@ export const App = () => {
   const initialRoute =
     typeof window !== "undefined"
       ? parseRoute(window.location.pathname, window.location.search)
-      : { projectRef: null, tab: "highlights" as WorkspaceTab, issueNumber: null };
+      : {
+          projectRef: null,
+          tab: "highlights" as WorkspaceTab,
+          issueNumber: null,
+          docVersion: null,
+          eventId: null,
+        };
 
   const [publicMovieToken, setPublicMovieToken] = useState<string | null>(() =>
     typeof window !== "undefined"
@@ -208,6 +217,12 @@ export const App = () => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialRoute.tab);
   const [selectedIssueNumber, setSelectedIssueNumber] = useState<number | null>(
     initialRoute.issueNumber,
+  );
+  const [selectedDocVersion, setSelectedDocVersion] = useState<number | null>(
+    initialRoute.docVersion ?? null,
+  );
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(
+    initialRoute.eventId ?? null,
   );
   const pendingProjectRef = useRef<string | null>(initialRoute.projectRef);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
@@ -375,12 +390,13 @@ export const App = () => {
       tab: WorkspaceTab,
       issueNumber: number | null,
       mode: "push" | "replace" = "push",
+      extra?: { docVersion?: number | null; eventId?: string | null },
     ) => {
       if (typeof window === "undefined" || !projectSlug) return;
       const target =
         tab === "issues" && issueNumber != null
           ? buildIssuePath(projectSlug, issueNumber)
-          : buildProjectPath(projectSlug, tab);
+          : buildProjectPath(projectSlug, tab, extra);
       const current = `${window.location.pathname}${window.location.search}`;
       if (current === target) return;
       const preserveHash =
@@ -490,6 +506,8 @@ export const App = () => {
       }
       setActiveTab(route.tab);
       setSelectedIssueNumber(route.issueNumber);
+      setSelectedDocVersion(route.docVersion ?? null);
+      setSelectedEventId(route.eventId ?? null);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -507,7 +525,10 @@ export const App = () => {
     ) {
       return;
     }
-    syncUrl(detail.project.slug, activeTab, selectedIssueNumber, "replace");
+    syncUrl(detail.project.slug, activeTab, selectedIssueNumber, "replace", {
+      docVersion: activeTab === "doc" ? selectedDocVersion : null,
+      eventId: activeTab === "events" ? selectedEventId : null,
+    });
   }, [
     publicMovieToken,
     isHowItWorks,
@@ -517,6 +538,8 @@ export const App = () => {
     selectedId,
     activeTab,
     selectedIssueNumber,
+    selectedDocVersion,
+    selectedEventId,
     syncUrl,
   ]);
 
@@ -1268,9 +1291,6 @@ export const App = () => {
             project: activeDetail.project,
             highlights: activeDetail.highlights,
             movieHighlights: activeDetail.movieHighlights,
-            versions: activeDetail.versions,
-            issues: activeDetail.issues,
-            events: activeDetail.events,
             viewerEmail: userEmail,
             isProjectAdmin,
           })
@@ -1390,6 +1410,8 @@ export const App = () => {
   const navigateTab = (tab: WorkspaceTab) => {
     setActiveTab(tab);
     setSelectedIssueNumber(null);
+    setSelectedDocVersion(null);
+    setSelectedEventId(null);
     if (project) {
       syncUrl(project.slug, tab, null, "push");
       refreshActiveProject(project.id);
@@ -1537,6 +1559,8 @@ export const App = () => {
   const openCrossProjectView = (tab: CrossProjectTab = "highlights") => {
     setShowMobileMenu(false);
     setShowCommandPalette(false);
+    setSelectedDocVersion(null);
+    setSelectedEventId(null);
     setIsCrossProjectView(true);
     setCrossProjectTab(tab);
     if (typeof window !== "undefined") {
@@ -1586,6 +1610,8 @@ export const App = () => {
     setSelectedId(nextId);
     setActiveTab(targetTab);
     setSelectedIssueNumber(null);
+    setSelectedDocVersion(null);
+    setSelectedEventId(null);
     setScrollIssueToBottomTarget(null);
     const nextProj = projects.find((p) => p.id === nextId);
     if (nextProj) {
@@ -1603,6 +1629,8 @@ export const App = () => {
     setIsCrossProjectView(false);
     setDetailError(null);
     setScrollIssueToBottomTarget(null);
+    setSelectedDocVersion(null);
+    setSelectedEventId(null);
     const isSameProject = projectId === selectedId;
     if (!isSameProject || !detail || detail.project.id !== projectId) {
       selectedIdRef.current = projectId;
@@ -1617,12 +1645,60 @@ export const App = () => {
     }
   };
 
+  const handleOpenHighlightItem = (item: HighlightFeedItem) => {
+    const target = resolveHighlightClickTarget(item);
+    if (target.kind === "issue") {
+      handleOpenProjectIssue(
+        target.projectId,
+        target.projectSlug,
+        target.issueNumber,
+      );
+      return;
+    }
+
+    const resolvedSlug =
+      projects.find((p) => p.id === target.projectId)?.slug ??
+      target.projectSlug;
+    setIsCrossProjectView(false);
+    setDetailError(null);
+    setScrollIssueToBottomTarget(null);
+    setSelectedIssueNumber(null);
+    const isSameProject = target.projectId === selectedId;
+    if (!isSameProject || !detail || detail.project.id !== target.projectId) {
+      selectedIdRef.current = target.projectId;
+      hydrateProjectFromCache(target.projectId);
+      setSelectedId(target.projectId);
+    }
+
+    if (target.kind === "doc_version") {
+      setSelectedDocVersion(target.docVersion);
+      setSelectedEventId(null);
+      setActiveTab("doc");
+      syncUrl(resolvedSlug, "doc", null, "push", {
+        docVersion: target.docVersion,
+      });
+    } else if (target.kind === "event") {
+      setSelectedDocVersion(null);
+      setSelectedEventId(target.eventId);
+      setActiveTab("events");
+      syncUrl(resolvedSlug, "events", null, "push", {
+        eventId: target.eventId,
+      });
+    } else {
+      setSelectedDocVersion(null);
+      setSelectedEventId(null);
+      setActiveTab("doc");
+      syncUrl(resolvedSlug, "doc", null, "push");
+    }
+
+    if (isSameProject) {
+      refreshActiveProject(target.projectId);
+    }
+  };
+
   const handleCreateHighlight = async (input: {
     kind: HighlightKind;
-    badge?: string | null;
-    title: string;
-    body?: string | null;
-    linkUrl?: string | null;
+    tldr: string;
   }) => {
     if (!project) return;
     const { highlight } = await api.createHighlight(project.id, input);
@@ -1682,6 +1758,8 @@ export const App = () => {
       target.projectSlug;
     setIsCrossProjectView(false);
     setDetailError(null);
+    setSelectedDocVersion(null);
+    setSelectedEventId(null);
     setScrollIssueToBottomTarget({
       projectSlug: resolvedSlug,
       issueNumber: target.number,
@@ -2584,9 +2662,12 @@ export const App = () => {
           onOpenFeedProject={(targetProjectId, tab) =>
             handleSelectProject(targetProjectId, tab ?? "highlights")
           }
-          onOpenFeedIssue={handleOpenProjectIssue}
+          onOpenFeedItem={handleOpenHighlightItem}
           onPrefetchFeedItem={(item) =>
-            prefetchProjectDetail(item.projectId, item.issueNumber ?? null)
+            prefetchProjectDetail(
+              item.projectId,
+              item.issueNumber ?? item.issueNumbers?.[0] ?? null,
+            )
           }
           onDeleteHighlight={handleDeleteHighlight}
           issues={mergedAssignedIssues}
@@ -2835,30 +2916,14 @@ export const App = () => {
               <HighlightsFeed
                 mode="project"
                 items={projectFeedItems}
-                versions={activeDetail.versions}
-                issues={activeDetail.issues}
                 projectId={project.id}
-                projectSlug={project.slug}
                 isKilled={project.status === "killed"}
+                onOpenItem={handleOpenHighlightItem}
                 onOpenProject={(targetProjectId, tab) => {
                   if (targetProjectId === project.id && tab) {
                     navigateTab(tab);
                   } else {
                     handleSelectProject(targetProjectId, tab ?? "highlights");
-                  }
-                }}
-                onOpenIssue={(targetProjectId, targetSlug, issueNumber) => {
-                  if (targetProjectId === project.id) {
-                    setActiveTab("issues");
-                    setSelectedIssueNumber(issueNumber);
-                    syncUrl(project.slug, "issues", issueNumber, "push");
-                    refreshActiveProject(project.id);
-                  } else {
-                    handleOpenProjectIssue(
-                      targetProjectId,
-                      targetSlug,
-                      issueNumber,
-                    );
                   }
                 }}
                 onCreateHighlight={handleCreateHighlight}
@@ -2894,6 +2959,13 @@ export const App = () => {
                       refreshActiveProject(project.id);
                     }}
                     onWakeClaire={() => setShowCommandPalette(true)}
+                    focusDocVersion={selectedDocVersion}
+                    onCloseFocusDocVersion={() => {
+                      setSelectedDocVersion(null);
+                      syncUrl(project.slug, "doc", null, "replace", {
+                        docVersion: null,
+                      });
+                    }}
                   />
                 </div>
                 <DocumentSideLog
@@ -2985,6 +3057,7 @@ export const App = () => {
                 highlights={activeDetail.highlights}
                 movieHighlights={activeDetail.movieHighlights}
                 usage={activeDetail.usage}
+                focusEventId={selectedEventId}
               />
             )}
           </main>
@@ -2999,6 +3072,8 @@ export const App = () => {
             setIsCrossProjectView(false);
             setActiveTab("doc");
             setSelectedIssueNumber(null);
+            setSelectedDocVersion(null);
+            setSelectedEventId(null);
             selectedIdRef.current = id;
             setSelectedId(id);
             setDetailError(null);

@@ -129,9 +129,7 @@ export const ProjectMovieModal = ({
         buildProjectHighlightsFeed({
           project: snapshotRef.current.project,
           highlights: snapshotRef.current.highlights,
-          versions: snapshotRef.current.versions,
-          issues: snapshotRef.current.issues,
-          events: snapshotRef.current.events,
+          movieHighlights,
         }),
         snapshotRef.current.project.id,
       ),

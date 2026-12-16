@@ -159,8 +159,9 @@ export const api = {
     projectId: string,
     input: {
       kind: HighlightKind;
+      tldr: string;
+      title?: string | null;
       badge?: string | null;
-      title: string;
       body?: string | null;
       issueNumber?: number | null;
       docVersion?: number | null;
