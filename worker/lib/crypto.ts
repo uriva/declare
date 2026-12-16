@@ -107,6 +107,34 @@ export const verifyMagicToken = async (
   return { valid: false, email: null };
 };
 
+export const generateLoginCode = (digits = 6): string => {
+  const modulus = 10 ** digits;
+  const maxUnbiased = Math.floor(0x1_0000_0000 / modulus) * modulus;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < maxUnbiased) {
+      return String(buf[0] % modulus).padStart(digits, "0");
+    }
+  }
+};
+
+export const normalizeLoginCode = (raw: string): string =>
+  raw.replace(/[\s-]+/g, "").trim();
+
+export const isValidLoginCode = (raw: string, digits = 6): boolean =>
+  new RegExp(`^\\d{${digits}}$`).test(normalizeLoginCode(raw));
+
+export const hashLoginCode = async (
+  authSecret: string,
+  email: string,
+  code: string,
+): Promise<string> =>
+  hmacSha256Hex(
+    authSecret,
+    `login-code:${email.trim().toLowerCase()}:${normalizeLoginCode(code)}`,
+  );
+
 // Scoped HMAC tokens for signed webhook/tool callbacks.
 export const createGlobalClaireToolToken = (
   toolSecret: string,

@@ -62,6 +62,7 @@ describe("auth, invite, and signup emails", () => {
       {
         to: "alice@example.com",
         magicUrl: "https://declare.example.com/auth/magic?token=abc",
+        code: "482913",
       },
       async () => {
         called = true;
@@ -77,6 +78,7 @@ describe("auth, invite, and signup emails", () => {
       {
         to: "alice@example.com",
         magicUrl: "https://declare.example.com/auth/magic?token=abc",
+        code: "482913",
       },
       async () => new Response("rate limited", { status: 429 }),
     );
@@ -85,19 +87,23 @@ describe("auth, invite, and signup emails", () => {
     expect(failed.error).toContain("429");
   });
 
-  it("builds and sends a clean magic-link email", async () => {
+  it("builds and sends a clean sign-in email with both magic link and 6-digit code", async () => {
     const built = buildMagicLinkEmail({
       to: "NewUser@Example.com",
       magicUrl:
         "https://declare.example.com/auth/magic?token=tok_123&next=%2Fprojects%2Fp",
+      code: "482913",
       ttlMinutes: 30,
     });
 
     expect(built.to).toBe("newuser@example.com");
-    expect(built.subject).toBe("Sign in to declare");
-    expect(built.text).toContain("expires in 30 minutes");
+    expect(built.subject).toBe("Sign in to declare: 482913");
+    expect(built.text).toContain("both expire in 30 minutes");
+    expect(built.text).toContain("Code: 482913");
     expect(built.text).toContain("token=tok_123");
     expect(built.html).toContain("newuser@example.com");
+    expect(built.html).toContain("Both expire in 30 minutes");
+    expect(built.html).toContain("482913");
     expect(built.html).toContain("&amp;next=");
 
     const requests: Array<{ url: string; init: RequestInit }> = [];
@@ -109,6 +115,7 @@ describe("auth, invite, and signup emails", () => {
       {
         to: "alice@example.com",
         magicUrl: "https://declare.example.com/auth/magic?token=abc",
+        code: "190284",
       },
       async (url, init) => {
         requests.push({ url: String(url), init: init ?? {} });
@@ -124,6 +131,9 @@ describe("auth, invite, and signup emails", () => {
     const parsedBody = JSON.parse(String(requests[0].init.body));
     expect(parsedBody.from).toBe("Claire <claire@example.com>");
     expect(parsedBody.to).toBe("alice@example.com");
+    expect(parsedBody.subject).toContain("190284");
+    expect(parsedBody.text).toContain("190284");
+    expect(parsedBody.text).toContain("https://declare.example.com/auth/magic?token=abc");
   });
 
   it("builds and sends a new-signup alert email to admin", async () => {

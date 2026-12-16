@@ -63,6 +63,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email, next }),
     }),
+  verifyLoginCode: (email: string, code: string, next?: string) =>
+    request<{ ok: boolean; email: string; next: string }>(
+      "/api/auth/verify-code",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, code, next }),
+      },
+    ),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   getBillingStatus: () => request<BillingStatus>("/api/billing/status"),
   createCheckoutSession: (plan: "pro") =>

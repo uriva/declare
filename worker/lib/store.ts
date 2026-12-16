@@ -35,6 +35,7 @@ import {
   maskSecretValue,
   newId,
   randomToken,
+  timingSafeEqual,
 } from "./crypto";
 import { compactDiffLines, summarizeDiff } from "./diff";
 
@@ -388,6 +389,114 @@ export const consumeMagicLinkQuota = async (
     .bind(newId("mlr"), normalized, now)
     .run();
   return true;
+};
+
+export const MAX_LOGIN_CODE_ATTEMPTS = 5;
+
+export const createAuthLoginCode = async (
+  db: D1Database,
+  input: { email: string; codeHash: string; ttlMs: number; now?: number },
+): Promise<string> => {
+  const normalized = input.email.trim().toLowerCase();
+  const now = input.now ?? Date.now();
+  const id = newId("alc");
+  await db
+    .prepare("DELETE FROM auth_login_codes WHERE expires_at < ?")
+    .bind(now - 24 * 60 * 60 * 1000)
+    .run();
+  await db
+    .prepare(
+      "INSERT INTO auth_login_codes (id, email, code_hash, attempts, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id, normalized, input.codeHash, 0, now + input.ttlMs, null, now)
+    .run();
+  return id;
+};
+
+export const deleteAuthLoginCode = async (
+  db: D1Database,
+  id: string,
+): Promise<void> => {
+  await db
+    .prepare("DELETE FROM auth_login_codes WHERE id = ?")
+    .bind(id)
+    .run();
+};
+
+export const verifyAndConsumeAuthLoginCode = async (
+  db: D1Database,
+  input: {
+    email: string;
+    codeHash: string;
+    maxAttempts?: number;
+    now?: number;
+  },
+): Promise<
+  { ok: true } | { ok: false; reason: "invalid" | "too_many_attempts" }
+> => {
+  const normalized = input.email.trim().toLowerCase();
+  const now = input.now ?? Date.now();
+  const maxAttempts = input.maxAttempts ?? MAX_LOGIN_CODE_ATTEMPTS;
+
+  const { results } = await db
+    .prepare(
+      `SELECT id, code_hash, attempts, expires_at
+       FROM auth_login_codes
+       WHERE email = ? AND used_at IS NULL AND expires_at > ?
+       ORDER BY created_at DESC
+       LIMIT 10`,
+    )
+    .bind(normalized, now)
+    .all();
+
+  const rows = results as Row[];
+  if (rows.length === 0) {
+    return { ok: false, reason: "invalid" };
+  }
+
+  const eligible = rows.filter((r) => Number(r.attempts) < maxAttempts);
+  if (eligible.length === 0) {
+    return { ok: false, reason: "too_many_attempts" };
+  }
+
+  const matched = eligible.find((r) =>
+    timingSafeEqual(String(r.code_hash), input.codeHash),
+  );
+
+  if (matched) {
+    const consumed = await db
+      .prepare(
+        `UPDATE auth_login_codes
+         SET used_at = ?
+         WHERE id = ? AND used_at IS NULL AND expires_at > ? AND attempts < ?`,
+      )
+      .bind(now, String(matched.id), now, maxAttempts)
+      .run();
+    if ((consumed.meta?.changes ?? 0) !== 1) {
+      return { ok: false, reason: "invalid" };
+    }
+    await db
+      .prepare(
+        "UPDATE auth_login_codes SET used_at = ? WHERE email = ? AND used_at IS NULL",
+      )
+      .bind(now, normalized)
+      .run();
+    return { ok: true };
+  }
+
+  await db
+    .prepare(
+      `UPDATE auth_login_codes
+       SET attempts = attempts + 1
+       WHERE email = ? AND used_at IS NULL AND expires_at > ? AND attempts < ?`,
+    )
+    .bind(normalized, now, maxAttempts)
+    .run();
+
+  if (eligible.every((r) => Number(r.attempts) + 1 >= maxAttempts)) {
+    return { ok: false, reason: "too_many_attempts" };
+  }
+  return { ok: false, reason: "invalid" };
 };
 
 const mapMember = (r: Row): ProjectMember => ({

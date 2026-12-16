@@ -1583,7 +1583,7 @@ export const buildHumanLlmsTxt = (origin: string): string => {
     "- Every mutation using a `human`-scoped token is attributed to **your email** (`author: <your-email>`). You cannot call `/agent/*`, manage locks/webhooks/schedules/Vault secrets, or act as Claire.",
     "",
     "## 1. Authentication (`human`-scoped token)",
-    "1. Open any project in Declare, click the terminal/API icon, pick **Human API**, and create a token (`dcl_...`).",
+    "1. Open any project in Declare, click the terminal/API icon, pick **Connect via API as you**, and create a token (`dcl_...`).",
     "2. Pass it as `Authorization: Bearer dcl_...`.",
     "3. Confirm your identity and token scope anytime:",
     "```bash",

@@ -6,6 +6,7 @@ import { HOW_IT_WORKS_PATH } from "../lib/urls";
 
 interface LoginViewProps {
   onOpenHowItWorks: () => void;
+  onAuthenticated: (email: string) => void;
 }
 
 const getNextPath = (): string | undefined => {
@@ -18,9 +19,14 @@ const getNextPath = (): string | undefined => {
   return path;
 };
 
-export const LoginView = ({ onOpenHowItWorks }: LoginViewProps) => {
+export const LoginView = ({
+  onOpenHowItWorks,
+  onAuthenticated,
+}: LoginViewProps) => {
   const [email, setEmail] = useState("");
   const [sentTo, setSentTo] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [verifying, setVerifying] = useState(false);
   const [resent, setResent] = useState(false);
   const [error, setError] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -58,7 +64,7 @@ export const LoginView = ({ onOpenHowItWorks }: LoginViewProps) => {
         window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send sign-in link");
+      setError(err instanceof Error ? err.message : "Could not send sign-in email");
     } finally {
       setLoading(false);
     }
@@ -67,6 +73,28 @@ export const LoginView = ({ onOpenHowItWorks }: LoginViewProps) => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     await sendLink(email, false);
+  };
+
+  const handleVerifyCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sentTo || verifying) return;
+    const cleanCode = code.replace(/\D/g, "").slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setError("Enter the 6-digit code from your email.");
+      return;
+    }
+    setVerifying(true);
+    setError(null);
+    try {
+      const res = await api.verifyLoginCode(sentTo, cleanCode, getNextPath());
+      onAuthenticated(res.email);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "That code is invalid or expired.",
+      );
+    } finally {
+      setVerifying(false);
+    }
   };
 
   return (
@@ -128,36 +156,66 @@ export const LoginView = ({ onOpenHowItWorks }: LoginViewProps) => {
                     Check your inbox
                   </p>
                   <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                    We sent a sign-in link to{" "}
+                    We sent a sign-in link and 6-digit code to{" "}
                     <span className="text-neutral-900 dark:text-neutral-100 font-medium">
                       {sentTo}
                     </span>
-                    . It expires in 30 minutes.
+                    . Both expire in 30 minutes.
                   </p>
                 </div>
               </div>
 
-              {error && (
-                <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
-              )}
+              <form onSubmit={handleVerifyCode} className="space-y-3">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value.replace(/\D/g, "").slice(0, 6));
+                    if (error) setError(null);
+                  }}
+                  placeholder="Enter 6-digit code"
+                  aria-label="6-digit sign-in code"
+                  className={`w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#111111] border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white transition-colors ${
+                    code ? "font-mono tracking-[0.25em] text-center" : ""
+                  }`}
+                />
+
+                {error && (
+                  <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={verifying || code.length !== 6}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+                >
+                  {verifying ? "Signing in..." : "Sign in"}
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </form>
 
               <div className="flex items-center gap-4 text-xs text-neutral-500 dark:text-neutral-400 pt-1">
                 <button
                   type="button"
-                  disabled={loading}
+                  disabled={loading || verifying}
                   onClick={() => void sendLink(sentTo, true)}
                   className="hover:text-black dark:hover:text-white underline underline-offset-2 disabled:opacity-40 cursor-pointer"
                 >
-                  {loading ? "Sending..." : resent ? "Sent again" : "Resend link"}
+                  {loading ? "Sending..." : resent ? "Sent again" : "Resend email"}
                 </button>
                 <button
                   type="button"
+                  disabled={verifying}
                   onClick={() => {
                     setSentTo(null);
+                    setCode("");
                     setError(null);
                     setResent(false);
                   }}
-                  className="hover:text-black dark:hover:text-white underline underline-offset-2 cursor-pointer"
+                  className="hover:text-black dark:hover:text-white underline underline-offset-2 disabled:opacity-40 cursor-pointer"
                 >
                   Use a different email
                 </button>
@@ -185,7 +243,7 @@ export const LoginView = ({ onOpenHowItWorks }: LoginViewProps) => {
                 disabled={loading || !email.trim()}
                 className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
               >
-                {loading ? "Sending link..." : "Start free"}
+                {loading ? "Sending..." : "Start free"}
                 <ArrowUpRight className="w-4 h-4" />
               </button>
             </form>

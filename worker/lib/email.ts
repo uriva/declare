@@ -65,6 +65,7 @@ const sendForwardEmail = async (
 export interface MagicLinkEmailInput {
   to: string;
   magicUrl: string;
+  code: string;
   ttlMinutes?: number;
   from?: string;
 }
@@ -74,10 +75,13 @@ export const buildMagicLinkEmail = (
 ): BuiltEmail => {
   const ttlMinutes = input.ttlMinutes ?? 30;
   const to = input.to.trim().toLowerCase();
+  const code = input.code.trim();
   const text = [
-    `Sign in to declare using the link below (expires in ${ttlMinutes} minutes):`,
+    `Sign in to declare using the link or code below (both expire in ${ttlMinutes} minutes):`,
     "",
-    input.magicUrl,
+    `Code: ${code}`,
+    "",
+    `Sign-in link: ${input.magicUrl}`,
     "",
     "If you didn't request this email, you can ignore it.",
   ].join("\n");
@@ -88,10 +92,14 @@ export const buildMagicLinkEmail = (
     <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e5e5e5;border-radius:12px;padding:24px;">
       <p style="margin:0 0 12px;font-size:13px;font-weight:600;color:#0a0a0a;letter-spacing:-0.01em;">declare</p>
       <h1 style="margin:0 0 10px;font-size:18px;line-height:1.35;color:#0a0a0a;">Sign in to declare</h1>
-      <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#525252;">Click the button below to sign in as <strong>${escapeHtml(to)}</strong>. This link expires in ${ttlMinutes} minutes.</p>
+      <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#525252;">Click the button below or enter this code to sign in as <strong>${escapeHtml(to)}</strong>. Both expire in ${ttlMinutes} minutes.</p>
       <p style="margin:0 0 20px;">
         <a href="${escapeHtml(input.magicUrl)}" style="display:inline-block;padding:10px 18px;background:#0a0a0a;color:#ffffff;text-decoration:none;border-radius:9999px;font-size:13px;font-weight:500;">Sign in</a>
       </p>
+      <div style="margin:0 0 20px;padding:14px 16px;background:#fafafa;border:1px solid #e5e5e5;border-radius:10px;">
+        <p style="margin:0 0 6px;font-size:12px;color:#737373;">Or enter this code</p>
+        <p style="margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:24px;font-weight:600;letter-spacing:0.22em;color:#0a0a0a;">${escapeHtml(code)}</p>
+      </div>
       <p style="margin:0;font-size:12px;line-height:1.5;color:#737373;">If you didn't request this email, you can safely ignore it.</p>
     </div>
   </body>
@@ -100,7 +108,7 @@ export const buildMagicLinkEmail = (
   return {
     from: input.from?.trim() || DEFAULT_EMAIL_FROM,
     to,
-    subject: "Sign in to declare",
+    subject: `Sign in to declare: ${code}`,
     text,
     html,
   };

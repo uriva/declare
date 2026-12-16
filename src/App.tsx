@@ -1210,7 +1210,15 @@ export const App = () => {
   }
 
   if (appView === "login") {
-    return <LoginView onOpenHowItWorks={openHowItWorks} />;
+    return (
+      <LoginView
+        onOpenHowItWorks={openHowItWorks}
+        onAuthenticated={(email) => {
+          setUserEmail(email);
+          setAuthState("authed");
+        }}
+      />
+    );
   }
 
   const activeDetail =
@@ -2133,7 +2141,7 @@ export const App = () => {
                   className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
                 >
                   <Terminal className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <span>Connect agent</span>
+                  <span>Connect agent &amp; API</span>
                 </button>
               )}
 

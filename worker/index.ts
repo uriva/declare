@@ -33,6 +33,10 @@ import {
 } from "./lib/stripe";
 import {
   createMagicToken,
+  generateLoginCode,
+  hashLoginCode,
+  isValidLoginCode,
+  normalizeLoginCode,
   randomToken,
   sha256Hex,
   verifyMagicToken,
@@ -90,7 +94,9 @@ import {
   commitDocVersion,
   consumeMagicLinkQuota,
   countActiveOwnedProjects,
+  createAuthLoginCode,
   createProject,
+  deleteAuthLoginCode,
   deletePushSubscription,
   deleteVaultSecret,
   disableProjectMovieShare,
@@ -131,6 +137,7 @@ import {
   updateVaultSecretHosts,
   upsertPushSubscription,
   upsertVaultSecret,
+  verifyAndConsumeAuthLoginCode,
 } from "./lib/store";
 
 const SESSION_COOKIE = "declare_session";
@@ -221,15 +228,12 @@ const getOwnedProject = async (c: AppContext, projectId: string) => {
 
 // --- Auth routes ---
 
-app.get("/auth/magic", async (c) => {
-  const token = c.req.query("token") ?? "";
-  const verified = c.env.AUTH_SECRET
-    ? await verifyMagicToken(c.env.AUTH_SECRET, token)
-    : { valid: false, email: null };
-  if (!verified.valid || !verified.email) {
-    return c.redirect("/?auth_error=invalid_magic_link");
-  }
-  const email = normalizeEmail(verified.email);
+const completeSignIn = async (
+  c: AppContext,
+  rawEmail: string,
+  sessionLabel: string,
+): Promise<string> => {
+  const email = normalizeEmail(rawEmail);
   const { isNewUser } = await recordUserLogin(c.env.DB, email);
   const adminEmail = normalizeEmail(c.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL);
   if (isNewUser && adminEmail && email !== adminEmail) {
@@ -243,8 +247,20 @@ app.get("/auth/magic", async (c) => {
       }),
     );
   }
-  const session = await createSession(c.env.DB, "magic-link", email);
+  const session = await createSession(c.env.DB, sessionLabel, email);
   setSessionCookie(c, session);
+  return email;
+};
+
+app.get("/auth/magic", async (c) => {
+  const token = c.req.query("token") ?? "";
+  const verified = c.env.AUTH_SECRET
+    ? await verifyMagicToken(c.env.AUTH_SECRET, token)
+    : { valid: false, email: null };
+  if (!verified.valid || !verified.email) {
+    return c.redirect("/?auth_error=invalid_magic_link");
+  }
+  await completeSignIn(c, verified.email, "magic-link");
   return c.redirect(sanitizeNextPath(c.req.query("next")));
 });
 
@@ -295,6 +311,13 @@ app.post("/api/auth/request-link", async (c) => {
     MAGIC_LINK_TTL_MS,
     email,
   );
+  const code = generateLoginCode();
+  const codeHash = await hashLoginCode(c.env.AUTH_SECRET, email, code);
+  const codeId = await createAuthLoginCode(c.env.DB, {
+    email,
+    codeHash,
+    ttlMs: MAGIC_LINK_TTL_MS,
+  });
   const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
   const nextPath = sanitizeNextPath(body.next);
   const params = new URLSearchParams({ token });
@@ -306,9 +329,11 @@ app.post("/api/auth/request-link", async (c) => {
   const sent = await sendMagicLinkEmail(c.env, {
     to: email,
     magicUrl,
+    code,
     ttlMinutes: Math.round(MAGIC_LINK_TTL_MS / 60000),
   });
   if (!sent.sent) {
+    await deleteAuthLoginCode(c.env.DB, codeId).catch(() => {});
     console.error("[auth] failed sending magic link", sent);
     return c.json(
       { error: "Could not send sign-in email. Please try again." },
@@ -317,6 +342,43 @@ app.post("/api/auth/request-link", async (c) => {
   }
 
   return c.json({ ok: true, email });
+});
+
+app.post("/api/auth/verify-code", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    email?: string;
+    code?: string;
+    next?: string;
+  };
+  const email = normalizeEmail(body.email ?? "");
+  if (!isValidEmail(email)) {
+    return c.json({ error: "Enter a valid email address" }, 400);
+  }
+  const code = normalizeLoginCode(body.code ?? "");
+  if (!isValidLoginCode(code)) {
+    return c.json({ error: "Enter the 6-digit code from your email." }, 400);
+  }
+  if (!c.env.AUTH_SECRET) {
+    return c.json({ error: "Email sign-in is temporarily unavailable" }, 503);
+  }
+
+  const codeHash = await hashLoginCode(c.env.AUTH_SECRET, email, code);
+  const result = await verifyAndConsumeAuthLoginCode(c.env.DB, {
+    email,
+    codeHash,
+  });
+  if (!result.ok) {
+    if (result.reason === "too_many_attempts") {
+      return c.json(
+        { error: "Too many incorrect codes. Request a new sign-in email." },
+        429,
+      );
+    }
+    return c.json({ error: "That code is invalid or expired." }, 401);
+  }
+
+  await completeSignIn(c, email, "login-code");
+  return c.json({ ok: true, email, next: sanitizeNextPath(body.next) });
 });
 
 app.post("/api/auth/logout", async (c) => {
