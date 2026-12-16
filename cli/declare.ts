@@ -307,6 +307,7 @@ export const buildWakePrompt = (
         ]
       : []),
     `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, and schedules, and handle these updates following the \`declare\` skill.`,
+    "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents, and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
   ];
 
   if (!options?.isNewThread) {
@@ -835,7 +836,7 @@ export const collectAgyTranscriptUsageDelta = (
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
   let outputTokens = 0;
-  let model: string | null = null;
+  const tokensByModel = new Map<string, number>();
   let activeSubagents = 0;
   let rootContextTokens = 0;
 
@@ -913,7 +914,11 @@ export const collectAgyTranscriptUsageDelta = (
         outputTokens += stepOut;
         convAddedTokens += stepSum;
         if (typeof parsed.model === "string" && parsed.model.trim()) {
-          model = parsed.model.trim();
+          const stepModel = parsed.model.trim();
+          tokensByModel.set(
+            stepModel,
+            (tokensByModel.get(stepModel) ?? 0) + stepSum,
+          );
         }
       }
     }
@@ -931,6 +936,15 @@ export const collectAgyTranscriptUsageDelta = (
     return { usage: null, nextCursors, rootContextTokens };
   }
 
+  let model: string | null = null;
+  let topModelTokens = -1;
+  for (const [m, t] of tokensByModel) {
+    if (t > topModelTokens) {
+      topModelTokens = t;
+      model = m;
+    }
+  }
+
   return {
     usage: {
       harness: "agy",
@@ -945,6 +959,24 @@ export const collectAgyTranscriptUsageDelta = (
     nextCursors,
     rootContextTokens,
   };
+};
+
+export const resolveWatchTurnUsage = (opts: {
+  harness: string;
+  stdoutUsage: ExtractedTurnUsage | null;
+  transcriptUsage: ExtractedTurnUsage | null;
+  fallbackModel?: string;
+}): ExtractedTurnUsage | null => {
+  const selected =
+    opts.harness === "agy"
+      ? (opts.transcriptUsage ?? opts.stdoutUsage)
+      : (opts.stdoutUsage ?? opts.transcriptUsage);
+  if (!selected) return null;
+  const fallback = opts.fallbackModel?.trim();
+  if (!selected.model && fallback) {
+    return { ...selected, model: fallback };
+  }
+  return selected;
 };
 
 export class WatchWakeQueue {
@@ -1296,7 +1328,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             `${prefix} bound -> ${harness} thread ${res.threadId}\n`,
           );
         }
-        turnUsage = extractHarnessUsageFromStdout(harness, res.stdout);
+        const stdoutUsage = extractHarnessUsageFromStdout(harness, res.stdout);
+        let transcriptUsage: ExtractedTurnUsage | null = null;
         if (harness === "agy" && projectState.threadId) {
           const agyRes = collectAgyTranscriptUsageDelta(
             projectState.threadId,
@@ -1304,10 +1337,14 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           );
           projectState.agyStepCursors = agyRes.nextCursors;
           rootContextTokens = agyRes.rootContextTokens;
-          if (!turnUsage) {
-            turnUsage = agyRes.usage;
-          }
+          transcriptUsage = agyRes.usage;
         }
+        turnUsage = resolveWatchTurnUsage({
+          harness,
+          stdoutUsage,
+          transcriptUsage,
+          fallbackModel: model,
+        });
       }
       consecutiveFailures = 0;
       const durationMs = Date.now() - startedAt;

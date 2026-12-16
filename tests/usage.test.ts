@@ -9,6 +9,7 @@ import {
   extractHarnessUsageFromStdout,
   getAgyThreadContextTokens,
   mergeWatchProjectState,
+  resolveWatchTurnUsage,
   saveWatchProjectState,
   shouldRotateWatchThread,
   WatchWakeQueue,
@@ -366,6 +367,159 @@ describe("collectAgyTranscriptUsageDelta", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("selects the dominant model by total tokens across root and subagents", () => {
+    const dir = mkdtempSync(join(tmpdir(), "declare-agy-dominant-model-"));
+    try {
+      const rootA = "33333333-3333-4333-8333-333333333331";
+      const childA = "44444444-4444-4444-8444-444444444441";
+      const rootB = "33333333-3333-4333-8333-333333333332";
+      const childB = "44444444-4444-4444-8444-444444444442";
+
+      const writeLog = (id: string, lines: unknown[]) => {
+        const logDir = join(dir, id, ".system_generated", "logs");
+        mkdirSync(logDir, { recursive: true });
+        writeFileSync(
+          join(logDir, "transcript.jsonl"),
+          lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+          "utf8",
+        );
+      };
+
+      // Case A: root uses neon-medium (50K total) and subagent uses hydrogen-high (5K total) -> neon-medium wins
+      writeLog(rootA, [
+        {
+          step_index: 1,
+          model: "gemini-4-neon-medium",
+          input_tokens: 10_000,
+          cache_read_tokens: 39_000,
+          output_tokens: 1_000,
+        },
+        {
+          step_index: 2,
+          content: `Created the following subagent:\n{"conversationId": "${childA}"}`,
+        },
+      ]);
+      writeLog(childA, [
+        {
+          step_index: 1,
+          model: "gemini-4-hydrogen-high",
+          input_tokens: 1_000,
+          cache_read_tokens: 3_800,
+          output_tokens: 200,
+        },
+      ]);
+      const resA = collectAgyTranscriptUsageDelta(rootA, {}, dir);
+      expect(resA.usage?.model).toBe("gemini-4-neon-medium");
+      expect(resA.usage?.subagentCount).toBe(1);
+
+      // Case B: subagent dominates with 100K hydrogen-high tokens vs 10K root neon-medium -> hydrogen-high wins
+      writeLog(rootB, [
+        {
+          step_index: 1,
+          model: "gemini-4-neon-medium",
+          input_tokens: 2_000,
+          cache_read_tokens: 7_500,
+          output_tokens: 500,
+        },
+        {
+          step_index: 2,
+          content: `Created the following subagent:\n{"conversationId": "${childB}"}`,
+        },
+      ]);
+      writeLog(childB, [
+        {
+          step_index: 1,
+          model: "gemini-4-hydrogen-high",
+          input_tokens: 20_000,
+          cache_read_tokens: 78_000,
+          output_tokens: 2_000,
+        },
+      ]);
+      const resB = collectAgyTranscriptUsageDelta(rootB, {}, dir);
+      expect(resB.usage?.model).toBe("gemini-4-hydrogen-high");
+      expect(resB.usage?.subagentCount).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("resolveWatchTurnUsage", () => {
+  it("prefers transcriptUsage over stdoutUsage for agy so subagents and real model are preserved", () => {
+    const stdoutUsage = {
+      harness: "agy" as const,
+      model: null,
+      inputTokens: 500_000,
+      cacheReadTokens: 3_300_000,
+      cacheWriteTokens: 0,
+      outputTokens: 50_000,
+      costUsd: null,
+      subagentCount: 0,
+    };
+    const transcriptUsage = {
+      harness: "agy" as const,
+      model: "gemini-4-hydrogen-high",
+      inputTokens: 1_300_000,
+      cacheReadTokens: 27_800_000,
+      cacheWriteTokens: 0,
+      outputTokens: 290_000,
+      costUsd: null,
+      subagentCount: 2,
+    };
+
+    expect(
+      resolveWatchTurnUsage({
+        harness: "agy",
+        stdoutUsage,
+        transcriptUsage,
+        fallbackModel: "gemini-4-neon-medium",
+      }),
+    ).toEqual(transcriptUsage);
+  });
+
+  it("falls back to stdoutUsage with fallbackModel when agy transcript is unavailable, and keeps stdoutUsage for other harnesses", () => {
+    const stdoutUsageNoModel = {
+      harness: "agy" as const,
+      model: null,
+      inputTokens: 1000,
+      cacheReadTokens: 5000,
+      cacheWriteTokens: 0,
+      outputTokens: 200,
+      costUsd: null,
+      subagentCount: 0,
+    };
+    expect(
+      resolveWatchTurnUsage({
+        harness: "agy",
+        stdoutUsage: stdoutUsageNoModel,
+        transcriptUsage: null,
+        fallbackModel: "gemini-4-neon-medium",
+      }),
+    ).toEqual({
+      ...stdoutUsageNoModel,
+      model: "gemini-4-neon-medium",
+    });
+
+    const claudeStdout = {
+      harness: "claude" as const,
+      model: "claude-sonnet-4",
+      inputTokens: 1200,
+      cacheReadTokens: 40000,
+      cacheWriteTokens: 3000,
+      outputTokens: 800,
+      costUsd: 0.12,
+      subagentCount: 0,
+    };
+    expect(
+      resolveWatchTurnUsage({
+        harness: "claude",
+        stdoutUsage: claudeStdout,
+        transcriptUsage: null,
+        fallbackModel: "ignored",
+      }),
+    ).toEqual(claudeStdout);
   });
 });
 
