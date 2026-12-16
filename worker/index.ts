@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import pkg from "../package.json";
 import { getVaultKey, type Env } from "./types";
 import type {
   AssigneeType,
@@ -2351,10 +2352,29 @@ app.get("/m/:token", async (c) => {
   return new Response(updatedHtml, { status: 200, headers });
 });
 
+const fetchCliVersionLabel = async (c: AppContext): Promise<string> => {
+  try {
+    const versionUrl = new URL("/cli/version.json", c.req.url);
+    const assetRes = await c.env.ASSETS.fetch(new Request(versionUrl.toString()));
+    if (assetRes.ok) {
+      const meta = (await assetRes.json()) as {
+        label?: string;
+        version?: string;
+      };
+      const label = meta.label?.trim() || meta.version?.trim();
+      if (label) return label;
+    }
+  } catch {
+    // Fall back to package.json version if asset metadata is unavailable
+  }
+  return pkg.version;
+};
+
 // CLI installer scripts (macOS/Linux: curl -fsSL <origin>/install.sh | sh, Windows: irm <origin>/install.ps1 | iex)
-app.get("/install.sh", (c) => {
+app.get("/install.sh", async (c) => {
   const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
-  return new Response(buildCliInstallScript(origin), {
+  const version = await fetchCliVersionLabel(c);
+  return new Response(buildCliInstallScript(origin, version), {
     status: 200,
     headers: {
       "Content-Type": "text/x-shellscript; charset=utf-8",
@@ -2363,9 +2383,10 @@ app.get("/install.sh", (c) => {
   });
 });
 
-app.get("/install.ps1", (c) => {
+app.get("/install.ps1", async (c) => {
   const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
-  return new Response(buildCliInstallPowerShellScript(origin), {
+  const version = await fetchCliVersionLabel(c);
+  return new Response(buildCliInstallPowerShellScript(origin, version), {
     status: 200,
     headers: {
       "Content-Type": "text/plain; charset=utf-8",

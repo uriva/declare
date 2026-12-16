@@ -7,6 +7,7 @@ import {
   buildWakePrompt,
   detectHarness,
   extractThreadId,
+  formatCliVersion,
   parseArgs,
 } from "../cli/declare";
 import { isAgentAuthor } from "../src/lib/format";
@@ -357,6 +358,17 @@ describe("declare CLI helpers", () => {
     expect(ps1).toContain("$BaseUrl/cli/SKILL.md");
     expect(ps1).toContain("dcl.cmd");
     expect(ps1).toContain("irm bun.sh/install.ps1 | iex");
+
+    const shVersioned = buildCliInstallScript("https://declare.example.com/", "0.3.1 (abc1234)");
+    expect(shVersioned).toContain("Installing declare CLI (dcl) v0.3.1 (abc1234) and skill from $BASE_URL ...");
+    expect(shVersioned).toContain('echo "  Version: v0.3.1 (abc1234)"');
+
+    const ps1Versioned = buildCliInstallPowerShellScript("https://declare.example.com/", "0.3.1 (abc1234)");
+    expect(ps1Versioned).toContain("Installing declare CLI (dcl) v0.3.1 (abc1234) and skill from $BaseUrl ...");
+    expect(ps1Versioned).toContain('Write-Host "  Version: v0.3.1 (abc1234)"');
+
+    expect(formatCliVersion("0.3.1", "dev")).toBe("0.3.1");
+    expect(formatCliVersion("0.3.1", "abc1234")).toBe("0.3.1 (abc1234)");
   });
 
   it("auto-detects installed agent harnesses and builds create/resume invocations cleanly", () => {

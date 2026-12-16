@@ -1474,8 +1474,19 @@ export const listConnectedAgentWatchers = async (
   ];
 };
 
-export const buildCliInstallScript = (origin: string): string => {
+const sanitizeInstallerVersion = (version?: string | null): string =>
+  (version ?? "").replace(/["`$\\\r\n]+/g, "").trim();
+
+export const buildCliInstallScript = (
+  origin: string,
+  version?: string | null,
+): string => {
   const cleanOrigin = origin.replace(/\/+$/, "");
+  const cleanVersion = sanitizeInstallerVersion(version);
+  const versionSuffix = cleanVersion ? ` v${cleanVersion}` : "";
+  const installedVersionLine = cleanVersion
+    ? `echo "  Version: v${cleanVersion}"\n`
+    : "";
   return `#!/usr/bin/env sh
 set -eu
 
@@ -1486,7 +1497,7 @@ SKILL_DIR="\${DECLARE_SKILL_DIR:-\$HOME/.agents/skills/declare}"
 
 mkdir -p "\$BIN_DIR" "\$SHARE_DIR" "\$SKILL_DIR"
 
-echo "Installing declare CLI (dcl) and skill from \$BASE_URL ..."
+echo "Installing declare CLI (dcl)${versionSuffix} and skill from \$BASE_URL ..."
 curl -fsSL "\$BASE_URL/cli/dcl.ts" -o "\$SHARE_DIR/dcl.ts"
 curl -fsSL "\$BASE_URL/cli/SKILL.md" -o "\$SKILL_DIR/SKILL.md"
 
@@ -1512,7 +1523,7 @@ chmod +x "\$BIN_DIR/dcl"
 
 echo ""
 echo "Installed:"
-echo "  CLI:   \$BIN_DIR/dcl"
+${installedVersionLine}echo "  CLI:   \$BIN_DIR/dcl"
 echo "  Skill: \$SKILL_DIR/SKILL.md"
 
 if ! command -v bun >/dev/null 2>&1 && [ ! -x "\$HOME/.bun/bin/bun" ]; then
@@ -1538,8 +1549,16 @@ echo "  dcl watch"
 `;
 };
 
-export const buildCliInstallPowerShellScript = (origin: string): string => {
+export const buildCliInstallPowerShellScript = (
+  origin: string,
+  version?: string | null,
+): string => {
   const cleanOrigin = origin.replace(/\/+$/, "");
+  const cleanVersion = sanitizeInstallerVersion(version);
+  const versionSuffix = cleanVersion ? ` v${cleanVersion}` : "";
+  const installedVersionLine = cleanVersion
+    ? `Write-Host "  Version: v${cleanVersion}"\n`
+    : "";
   return `$ErrorActionPreference = "Stop"
 
 $BaseUrl = if ($env:DECLARE_INSTALL_BASE_URL) { $env:DECLARE_INSTALL_BASE_URL.TrimEnd("/") } else { "${cleanOrigin}" }
@@ -1549,7 +1568,7 @@ $SkillDir = if ($env:DECLARE_SKILL_DIR) { $env:DECLARE_SKILL_DIR } else { Join-P
 
 New-Item -ItemType Directory -Force -Path $ShareDir, $BinDir, $SkillDir | Out-Null
 
-Write-Host "Installing declare CLI (dcl) and skill from $BaseUrl ..."
+Write-Host "Installing declare CLI (dcl)${versionSuffix} and skill from $BaseUrl ..."
 Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/cli/dcl.ts" -OutFile (Join-Path $ShareDir "dcl.ts")
 Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/cli/SKILL.md" -OutFile (Join-Path $SkillDir "SKILL.md")
 
@@ -1587,7 +1606,7 @@ if (-not (($env:Path.Split(";")) -contains $BinDir)) {
 
 Write-Host ""
 Write-Host "Installed:"
-Write-Host "  CLI:   $ShimPath"
+${installedVersionLine}Write-Host "  CLI:   $ShimPath"
 Write-Host "  Skill: $(Join-Path $SkillDir 'SKILL.md')"
 
 if (-not (Get-Command bun -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $env:USERPROFILE ".bun\\bin\\bun.exe"))) {

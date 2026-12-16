@@ -13,6 +13,14 @@ import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+export const CLI_VERSION = "0.3.1";
+export const CLI_COMMIT = "dev";
+
+export const formatCliVersion = (
+  version = CLI_VERSION,
+  commit = CLI_COMMIT,
+): string => (commit && commit !== "dev" ? `${version} (${commit})` : version);
+
 interface CliConfig {
   url: string;
   token: string;
@@ -1870,6 +1878,7 @@ Usage:
   dcl finish --summary "..." [--active-issues 1,2]
   dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl skill install [--dir <path>]
+  dcl --version
 `;
 
 export interface ParsedVaultProxyArgs {
@@ -2265,6 +2274,16 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
   const { positional, flags } = parseArgs(argv);
   const cmd = positional[0];
   const sub = positional[1];
+
+  if (
+    (!cmd && boolFlag(flags, "version")) ||
+    cmd === "version" ||
+    cmd === "-v" ||
+    cmd === "-V"
+  ) {
+    process.stdout.write(`dcl v${formatCliVersion()}\n`);
+    return;
+  }
 
   if (!cmd || cmd === "help" || cmd === "-h" || boolFlag(flags, "help")) {
     process.stdout.write(HELP);
