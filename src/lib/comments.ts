@@ -1,4 +1,4 @@
-import type { Issue, IssueAction } from "../types";
+import type { Issue, IssueAction, IssueComment, ProjectDetail } from "../types";
 import { isAgentAuthor } from "./format";
 
 export interface IssueThreadEntry {
@@ -271,3 +271,214 @@ export const findLatestProposedEditTarget = (issue: {
   }
   return issue.proposedDocEdit?.trim() ? "issue" : null;
 };
+
+export const OPTIMISTIC_COMMENT_ID_PREFIX = "optimistic_";
+
+export const isOptimisticCommentId = (id: string): boolean =>
+  id.startsWith(OPTIMISTIC_COMMENT_ID_PREFIX);
+
+export interface OptimisticReplyRollback {
+  assigneeType: Issue["assigneeType"];
+  assigneeLabel: Issue["assigneeLabel"];
+  nextWakeAt: Issue["nextWakeAt"];
+  updatedAt: Issue["updatedAt"];
+  isUnread: Issue["isUnread"];
+  lastReadAt: Issue["lastReadAt"];
+}
+
+export interface PendingIssueReply {
+  projectId: string;
+  issueId: string;
+  comment: IssueComment;
+  reassignToClaire: boolean;
+  baseCommentCount: number;
+  rollback: OptimisticReplyRollback | null;
+}
+
+const mapIssueInDetail = (
+  detail: ProjectDetail,
+  projectId: string,
+  issueId: string,
+  transform: (issue: Issue) => Issue,
+): ProjectDetail => {
+  if (detail.project.id !== projectId) return detail;
+  const idx = detail.issues.findIndex((i) => i.id === issueId);
+  if (idx === -1) return detail;
+  const prevIssue = detail.issues[idx];
+  const nextIssue = transform(prevIssue);
+  if (nextIssue === prevIssue) return detail;
+  const nextIssues = detail.issues.slice();
+  nextIssues[idx] = nextIssue;
+  return { ...detail, issues: nextIssues };
+};
+
+export const applyOptimisticReplyToIssue = (
+  issue: Issue,
+  pending: PendingIssueReply,
+): Issue => {
+  const existingComments = issue.comments ?? [];
+  if (existingComments.some((c) => c.id === pending.comment.id)) {
+    return issue;
+  }
+
+  const nextAssigneeType: Issue["assigneeType"] = pending.reassignToClaire
+    ? "bot"
+    : issue.assigneeType;
+  const nextAssigneeLabel = pending.reassignToClaire
+    ? issue.assigneeType === "bot" && issue.assigneeLabel
+      ? issue.assigneeLabel
+      : "claire"
+    : issue.assigneeLabel;
+  const nextWakeAt = pending.reassignToClaire ? null : issue.nextWakeAt;
+
+  return {
+    ...issue,
+    assigneeType: nextAssigneeType,
+    assigneeLabel: nextAssigneeLabel,
+    nextWakeAt,
+    updatedAt: Math.max(issue.updatedAt, pending.comment.createdAt),
+    isUnread: false,
+    lastReadAt: Math.max(
+      issue.lastReadAt ?? 0,
+      issue.updatedAt,
+      pending.comment.createdAt,
+    ),
+    comments: [...existingComments, pending.comment],
+  };
+};
+
+export const applyOptimisticReplyToDetail = (
+  detail: ProjectDetail,
+  pending: PendingIssueReply,
+): ProjectDetail =>
+  mapIssueInDetail(detail, pending.projectId, pending.issueId, (issue) =>
+    applyOptimisticReplyToIssue(issue, pending),
+  );
+
+export const reconcileDetailWithPendingReplies = (
+  detail: ProjectDetail,
+  pendingReplies: Iterable<PendingIssueReply>,
+): ProjectDetail => {
+  const byIssue = new Map<string, PendingIssueReply[]>();
+  for (const pending of pendingReplies) {
+    if (pending.projectId !== detail.project.id) continue;
+    const list = byIssue.get(pending.issueId);
+    if (list) {
+      list.push(pending);
+    } else {
+      byIssue.set(pending.issueId, [pending]);
+    }
+  }
+  if (byIssue.size === 0) return detail;
+
+  let changed = false;
+  const nextIssues = detail.issues.map((issue) => {
+    const pendingList = byIssue.get(issue.id);
+    if (!pendingList || pendingList.length === 0) return issue;
+
+    const rawComments = issue.comments ?? [];
+    const serverComments = rawComments.filter(
+      (c) => !isOptimisticCommentId(c.id),
+    );
+    let nextIssue: Issue =
+      serverComments.length !== rawComments.length
+        ? { ...issue, comments: serverComments }
+        : issue;
+
+    const matchedServerIds = new Set<string>();
+    for (const pending of pendingList) {
+      const targetAuthor = pending.comment.author.trim().toLowerCase();
+      const targetBody = pending.comment.body.trim();
+      const searchStart = Math.min(
+        pending.baseCommentCount,
+        serverComments.length,
+      );
+      const match = serverComments
+        .slice(searchStart)
+        .find(
+          (c) =>
+            !matchedServerIds.has(c.id) &&
+            c.author.trim().toLowerCase() === targetAuthor &&
+            c.body.trim() === targetBody,
+        );
+      if (match) {
+        matchedServerIds.add(match.id);
+      } else {
+        nextIssue = applyOptimisticReplyToIssue(nextIssue, pending);
+      }
+    }
+
+    if (nextIssue !== issue) {
+      changed = true;
+    }
+    return nextIssue;
+  });
+
+  return changed ? { ...detail, issues: nextIssues } : detail;
+};
+
+export const applyServerReplyToDetail = (
+  detail: ProjectDetail,
+  input: {
+    projectId: string;
+    issueId: string;
+    serverIssue: Issue;
+    commentCreatedAt: number;
+    remainingPending?: Iterable<PendingIssueReply>;
+  },
+): ProjectDetail => {
+  const updated = mapIssueInDetail(
+    detail,
+    input.projectId,
+    input.issueId,
+    (prevIssue) => ({
+      ...input.serverIssue,
+      isUnread: false,
+      lastReadAt: Math.max(
+        prevIssue.lastReadAt ?? 0,
+        input.commentCreatedAt,
+        input.serverIssue.updatedAt,
+      ),
+    }),
+  );
+  if (updated === detail || !input.remainingPending) {
+    return updated;
+  }
+  return reconcileDetailWithPendingReplies(updated, input.remainingPending);
+};
+
+export const rollbackOptimisticReplyInDetail = (
+  detail: ProjectDetail,
+  pending: PendingIssueReply,
+): ProjectDetail =>
+  mapIssueInDetail(detail, pending.projectId, pending.issueId, (prevIssue) => {
+    const existingComments = prevIssue.comments ?? [];
+    if (!existingComments.some((c) => c.id === pending.comment.id)) {
+      return prevIssue;
+    }
+    const nextComments = existingComments.filter(
+      (c) => c.id !== pending.comment.id,
+    );
+    const shouldRestoreMeta =
+      pending.rollback !== null &&
+      prevIssue.updatedAt ===
+        Math.max(pending.rollback.updatedAt, pending.comment.createdAt);
+
+    if (shouldRestoreMeta && pending.rollback) {
+      return {
+        ...prevIssue,
+        assigneeType: pending.rollback.assigneeType,
+        assigneeLabel: pending.rollback.assigneeLabel,
+        nextWakeAt: pending.rollback.nextWakeAt,
+        updatedAt: pending.rollback.updatedAt,
+        isUnread: pending.rollback.isUnread,
+        lastReadAt: pending.rollback.lastReadAt,
+        comments: nextComments,
+      };
+    }
+
+    return {
+      ...prevIssue,
+      comments: nextComments,
+    };
+  });

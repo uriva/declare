@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  OPTIMISTIC_COMMENT_ID_PREFIX,
+  applyOptimisticReplyToDetail,
+  applyServerReplyToDetail,
   buildIssueThreadEntries,
   computeMobileChromeHidden,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
+  isOptimisticCommentId,
   matchesScrollToBottomTarget,
   partitionComments,
+  reconcileDetailWithPendingReplies,
   resolveVisibleNewDivider,
+  rollbackOptimisticReplyInDetail,
   shouldScrollIssueToBottom,
+  type PendingIssueReply,
 } from "../src/lib/comments";
+import type { Issue, IssueComment, ProjectDetail } from "../src/types";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 const SKILL_MD = readFileSync(
@@ -469,5 +477,340 @@ describe("computeMobileChromeHidden", () => {
       currentlyHidden: true,
     });
     expect(nearTop.hidden).toBe(false);
+  });
+});
+
+describe("optimistic issue replies", () => {
+  const makeServerComment = (
+    id: string,
+    author: string,
+    body: string,
+    createdAt: number,
+  ): IssueComment => ({
+    id,
+    issueId: "iss_1",
+    projectId: "prj_1",
+    author,
+    body,
+    receipt: null,
+    proposedDocEdit: null,
+    actions: null,
+    createdAt,
+  });
+
+  const makeIssue = (overrides: Partial<Issue> = {}): Issue => ({
+    id: "iss_1",
+    projectId: "prj_1",
+    number: 1,
+    title: "Test issue",
+    body: "Please confirm",
+    kind: "goal_blocker",
+    tagLabel: null,
+    tagColor: null,
+    status: "open",
+    assigneeType: "human",
+    assigneeLabel: "owner@example.com",
+    workerBotId: null,
+    workerConversationsLink: null,
+    parentIssueId: null,
+    docExcerpt: null,
+    proposedDocEdit: null,
+    actions: [{ label: "Approve", reply: "Approve", style: "primary" }],
+    closureReceipt: null,
+    lastCheckedAt: null,
+    nextWakeAt: null,
+    createdAt: 1000,
+    updatedAt: 1000,
+    closedAt: null,
+    isUnread: true,
+    lastReadAt: null,
+    comments: [],
+    ...overrides,
+  });
+
+  const makeDetail = (issue: Issue, projectId = "prj_1"): ProjectDetail => ({
+    project: {
+      id: projectId,
+      name: "Project",
+      slug: "project",
+      ownerEmail: "owner@example.com",
+      status: "active",
+      repoSlug: null,
+      githubWebhookSecret: "",
+      claireBotId: "bot_1",
+      claireChatLink: null,
+      claireConversationsLink: null,
+      claireViewChatGroupId: null,
+      maxOpenIssues: 8,
+      maxHumanIssues: 5,
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+    viewerRole: "admin",
+    members: [],
+    versions: [],
+    issues: [issue],
+    secrets: [],
+    runs: [],
+    events: [],
+    movieHighlights: [],
+  });
+
+  const makePending = (
+    overrides: Partial<PendingIssueReply> = {},
+  ): PendingIssueReply => {
+    const comment: IssueComment = overrides.comment ?? {
+      id: `${OPTIMISTIC_COMMENT_ID_PREFIX}1_2000`,
+      issueId: "iss_1",
+      projectId: "prj_1",
+      author: "owner@example.com",
+      body: "Ship it",
+      receipt: null,
+      proposedDocEdit: null,
+      actions: null,
+      createdAt: 2000,
+    };
+    return {
+      projectId: "prj_1",
+      issueId: "iss_1",
+      comment,
+      reassignToClaire: true,
+      baseCommentCount: 0,
+      rollback: {
+        assigneeType: "human",
+        assigneeLabel: "owner@example.com",
+        nextWakeAt: null,
+        updatedAt: 1000,
+        isUnread: true,
+        lastReadAt: null,
+      },
+      ...overrides,
+    };
+  };
+
+  it("identifies optimistic comment IDs", () => {
+    expect(isOptimisticCommentId(`${OPTIMISTIC_COMMENT_ID_PREFIX}1_2000`)).toBe(
+      true,
+    );
+    expect(isOptimisticCommentId("cmt_abc")).toBe(false);
+    expect(isOptimisticCommentId("iss_1")).toBe(false);
+  });
+
+  it("applyOptimisticReplyToDetail appends comment, updates assignee when reassigning, marks read, and is idempotent", () => {
+    const initial = makeDetail(makeIssue());
+    const pending = makePending({ reassignToClaire: true });
+
+    const next = applyOptimisticReplyToDetail(initial, pending);
+    expect(next.issues[0].comments).toHaveLength(1);
+    expect(next.issues[0].comments?.[0]).toEqual(pending.comment);
+    expect(next.issues[0].assigneeType).toBe("bot");
+    expect(next.issues[0].assigneeLabel).toBe("claire");
+    expect(next.issues[0].nextWakeAt).toBeNull();
+    expect(next.issues[0].updatedAt).toBe(2000);
+    expect(next.issues[0].isUnread).toBe(false);
+    expect(next.issues[0].lastReadAt).toBe(2000);
+
+    // Idempotent if applied again
+    expect(applyOptimisticReplyToDetail(next, pending)).toBe(next);
+
+    // Preserves existing human assignee when reassignToClaire is false
+    const keepAssignee = applyOptimisticReplyToDetail(
+      initial,
+      makePending({ reassignToClaire: false }),
+    );
+    expect(keepAssignee.issues[0].assigneeType).toBe("human");
+    expect(keepAssignee.issues[0].assigneeLabel).toBe("owner@example.com");
+    expect(keepAssignee.issues[0].comments).toHaveLength(1);
+  });
+
+  it("reconcileDetailWithPendingReplies preserves optimistic reply on stale poll and deduplicates on fresh poll", () => {
+    const pending = makePending({
+      baseCommentCount: 1,
+      comment: makeServerComment(
+        `${OPTIMISTIC_COMMENT_ID_PREFIX}1_3000`,
+        "owner@example.com",
+        "Go ahead",
+        3000,
+      ),
+    });
+
+    const stalePoll = makeDetail(
+      makeIssue({
+        comments: [makeServerComment("cmt_1", "claire", "Ready?", 1500)],
+        updatedAt: 1500,
+      }),
+    );
+    const withOptimistic = reconcileDetailWithPendingReplies(stalePoll, [
+      pending,
+    ]);
+    expect(withOptimistic.issues[0].comments?.map((c) => c.id)).toEqual([
+      "cmt_1",
+      pending.comment.id,
+    ]);
+
+    const freshPoll = makeDetail(
+      makeIssue({
+        assigneeType: "bot",
+        assigneeLabel: "claire",
+        isUnread: false,
+        comments: [
+          makeServerComment("cmt_1", "claire", "Ready?", 1500),
+          makeServerComment("cmt_2", "owner@example.com", "Go ahead", 3010),
+        ],
+        updatedAt: 3010,
+      }),
+    );
+    const deduped = reconcileDetailWithPendingReplies(freshPoll, [pending]);
+    expect(deduped).toBe(freshPoll);
+    expect(deduped.issues[0].comments?.map((c) => c.id)).toEqual([
+      "cmt_1",
+      "cmt_2",
+    ]);
+  });
+
+  it("reconcileDetailWithPendingReplies handles sending the same reply text twice via baseCommentCount", () => {
+    const firstCommitted = makeServerComment(
+      "cmt_1",
+      "owner@example.com",
+      "Approved",
+      2000,
+    );
+    const secondPending = makePending({
+      baseCommentCount: 1,
+      comment: makeServerComment(
+        `${OPTIMISTIC_COMMENT_ID_PREFIX}2_4000`,
+        "owner@example.com",
+        "Approved",
+        4000,
+      ),
+    });
+
+    // Stale poll only has the first "Approved"; second pending must still be overlaid
+    const stalePoll = makeDetail(
+      makeIssue({ comments: [firstCommitted], updatedAt: 2000 }),
+    );
+    const reconciledStale = reconcileDetailWithPendingReplies(stalePoll, [
+      secondPending,
+    ]);
+    expect(reconciledStale.issues[0].comments?.map((c) => c.id)).toEqual([
+      "cmt_1",
+      secondPending.comment.id,
+    ]);
+
+    // Fresh poll has both server comments; neither duplicates
+    const freshPoll = makeDetail(
+      makeIssue({
+        comments: [
+          firstCommitted,
+          makeServerComment("cmt_2", "owner@example.com", "Approved", 4005),
+        ],
+        updatedAt: 4005,
+      }),
+    );
+    const reconciledFresh = reconcileDetailWithPendingReplies(freshPoll, [
+      secondPending,
+    ]);
+    expect(reconciledFresh.issues[0].comments?.map((c) => c.id)).toEqual([
+      "cmt_1",
+      "cmt_2",
+    ]);
+  });
+
+  it("reconcileDetailWithPendingReplies preserves pending human reply when an agent comment arrives first", () => {
+    const pending = makePending({
+      baseCommentCount: 0,
+      comment: makeServerComment(
+        `${OPTIMISTIC_COMMENT_ID_PREFIX}1_3000`,
+        "owner@example.com",
+        "Hold on",
+        3000,
+      ),
+    });
+    const agentInterrupt = makeDetail(
+      makeIssue({
+        comments: [
+          makeServerComment("cmt_agent", "claire", "Checking status", 2900),
+        ],
+        updatedAt: 2900,
+      }),
+    );
+
+    const reconciled = reconcileDetailWithPendingReplies(agentInterrupt, [
+      pending,
+    ]);
+    expect(reconciled.issues[0].comments?.map((c) => c.id)).toEqual([
+      "cmt_agent",
+      pending.comment.id,
+    ]);
+  });
+
+  it("applyServerReplyToDetail replaces optimistic comment with server issue and keeps it marked read", () => {
+    const pending = makePending();
+    const optimistic = applyOptimisticReplyToDetail(
+      makeDetail(makeIssue()),
+      pending,
+    );
+    const serverIssue = makeIssue({
+      assigneeType: "bot",
+      assigneeLabel: "claire",
+      updatedAt: 2050,
+      isUnread: undefined,
+      lastReadAt: undefined,
+      comments: [
+        makeServerComment("cmt_real", "owner@example.com", "Ship it", 2050),
+      ],
+    });
+
+    const applied = applyServerReplyToDetail(optimistic, {
+      projectId: "prj_1",
+      issueId: "iss_1",
+      serverIssue,
+      commentCreatedAt: 2050,
+      remainingPending: [],
+    });
+
+    expect(applied.issues[0].comments?.map((c) => c.id)).toEqual(["cmt_real"]);
+    expect(applied.issues[0].isUnread).toBe(false);
+    expect(applied.issues[0].lastReadAt).toBe(2050);
+  });
+
+  it("rollbackOptimisticReplyInDetail restores metadata when unchanged and keeps newer server metadata when updated concurrently", () => {
+    const pending = makePending();
+    const optimistic = applyOptimisticReplyToDetail(
+      makeDetail(makeIssue()),
+      pending,
+    );
+
+    const rolledBack = rollbackOptimisticReplyInDetail(optimistic, pending);
+    expect(rolledBack.issues[0].comments).toEqual([]);
+    expect(rolledBack.issues[0].assigneeType).toBe("human");
+    expect(rolledBack.issues[0].assigneeLabel).toBe("owner@example.com");
+    expect(rolledBack.issues[0].updatedAt).toBe(1000);
+    expect(rolledBack.issues[0].isUnread).toBe(true);
+    expect(rolledBack.issues[0].lastReadAt).toBeNull();
+
+    // Concurrent server update pushed updatedAt forward and added another comment
+    const concurrentlyUpdated = makeDetail(
+      makeIssue({
+        assigneeType: "bot",
+        assigneeLabel: "claire",
+        updatedAt: 5000,
+        isUnread: false,
+        lastReadAt: 5000,
+        comments: [
+          makeServerComment("cmt_concurrent", "claire", "Note", 5000),
+          pending.comment,
+        ],
+      }),
+    );
+    const partialRollback = rollbackOptimisticReplyInDetail(
+      concurrentlyUpdated,
+      pending,
+    );
+    expect(partialRollback.issues[0].comments?.map((c) => c.id)).toEqual([
+      "cmt_concurrent",
+    ]);
+    expect(partialRollback.issues[0].updatedAt).toBe(5000);
+    expect(partialRollback.issues[0].assigneeType).toBe("bot");
   });
 });

@@ -9,6 +9,7 @@ import {
   computeMobileChromeHidden,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
+  isOptimisticCommentId,
   matchesScrollToBottomTarget,
   partitionComments,
   resolveVisibleNewDivider,
@@ -347,6 +348,7 @@ export const IssuesTab = ({
   const issueTitleRef = useRef<HTMLHeadingElement | null>(null);
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const newDividerRef = useRef<HTMLDivElement | null>(null);
+  const selectedIssueIdRef = useRef<string | null>(null);
   const pendingScrollToBottomRef = useRef(false);
   const consumedScrollToBottomNonceRef = useRef<number | null>(null);
   const scrollToBottomTargetRef = useRef<IssueScrollToBottomTarget | null>(
@@ -411,6 +413,7 @@ export const IssuesTab = ({
     selectedIssueNumber != null
       ? (issues.find((i) => i.number === selectedIssueNumber) ?? null)
       : null;
+  selectedIssueIdRef.current = selectedIssue?.id ?? null;
 
   const selectedThreadEntries = selectedIssue
     ? buildIssueThreadEntries(selectedIssue)
@@ -874,18 +877,25 @@ export const IssuesTab = ({
   };
 
   const handleSendReply = async (issueId: string) => {
-    if (!replyText.trim() || busy) return;
+    const trimmed = replyText.trim();
+    if (!trimmed || busy) return;
+    const rawDraft = replyText;
     setBusy(true);
+    setReplyText("");
     pendingScrollToBottomRef.current = true;
     setNewCommentDividerId(null);
     setHighlightedCommentId(null);
     clearCommentHash();
+    setScrollToBottomNonce((n) => n + 1);
     let succeeded = false;
     try {
-      await onReply(issueId, replyText.trim(), reassignToClaire);
+      await onReply(issueId, trimmed, reassignToClaire);
       succeeded = true;
-      setReplyText("");
       setScrollToBottomNonce((n) => n + 1);
+    } catch {
+      if (selectedIssueIdRef.current === issueId) {
+        setReplyText((curr) => (curr === "" ? rawDraft : curr));
+      }
     } finally {
       if (!succeeded) {
         pendingScrollToBottomRef.current = false;
@@ -902,11 +912,14 @@ export const IssuesTab = ({
     setNewCommentDividerId(null);
     setHighlightedCommentId(null);
     clearCommentHash();
+    setScrollToBottomNonce((n) => n + 1);
     let succeeded = false;
     try {
       await onReply(issueId, action.label, action.reassignToClaire ?? true);
       succeeded = true;
       setScrollToBottomNonce((n) => n + 1);
+    } catch {
+      // error feedback & rollback handled by onReply
     } finally {
       if (!succeeded) {
         pendingScrollToBottomRef.current = false;
@@ -1227,24 +1240,33 @@ export const IssuesTab = ({
                           <span title={formatFullTimestamp(entry.createdAt)}>
                             {formatTimestamp(entry.createdAt)}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCopyCommentLink(
-                                selectedIssue.number,
-                                entry.id,
-                              )
-                            }
-                            title="Copy link to comment"
-                            aria-label="Copy link to comment"
-                            className="inline-flex items-center gap-1 text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
-                          >
-                            {isCopied ? (
-                              <Check className="w-3.5 h-3.5" />
-                            ) : (
+                          {isOptimisticCommentId(entry.id) ? (
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex items-center gap-1 invisible pointer-events-none"
+                            >
                               <Link2 className="w-3.5 h-3.5" />
-                            )}
-                          </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyCommentLink(
+                                  selectedIssue.number,
+                                  entry.id,
+                                )
+                              }
+                              title="Copy link to comment"
+                              aria-label="Copy link to comment"
+                              className="inline-flex items-center gap-1 text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+                            >
+                              {isCopied ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Link2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
                       {entry.body.trim().length > 0 && (
@@ -1347,6 +1369,7 @@ export const IssuesTab = ({
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
                       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                         e.preventDefault();
                         void handleSendReply(selectedIssue.id);

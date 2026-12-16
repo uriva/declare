@@ -7,6 +7,7 @@ import type {
   DocVersion,
   HighlightFeedItem,
   Issue,
+  IssueComment,
   Project,
   ProjectDetail,
   ProjectLock,
@@ -318,7 +319,7 @@ export const api = {
     issueId: string,
     input: { body: string; reassignToClaire?: boolean },
   ) =>
-    request<{ issue: Issue }>(
+    request<{ comment?: IssueComment; issue: Issue; wokeClaire?: boolean }>(
       `/api/projects/${projectId}/issues/${issueId}/comments`,
       {
         method: "POST",

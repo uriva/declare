@@ -90,7 +90,16 @@ import { NewProjectModal } from "./components/NewProjectModal";
 import { RenameProjectModal } from "./components/RenameProjectModal";
 import { CollaboratorsModal } from "./components/CollaboratorsModal";
 import { ProjectMovieModal } from "./components/ProjectMovieModal";
-import type { IssueScrollToBottomTarget } from "./lib/comments";
+import {
+  OPTIMISTIC_COMMENT_ID_PREFIX,
+  applyOptimisticReplyToDetail,
+  applyServerReplyToDetail,
+  isOptimisticCommentId,
+  reconcileDetailWithPendingReplies,
+  rollbackOptimisticReplyInDetail,
+  type IssueScrollToBottomTarget,
+  type PendingIssueReply,
+} from "./lib/comments";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { BillingModal } from "./components/BillingModal";
 import { ConnectAgentModal } from "./components/ConnectAgentModal";
@@ -236,6 +245,9 @@ export const App = () => {
   const refreshInFlightRef = useRef(false);
   const detailCacheRef = useRef<ProjectDetailCache>(new Map());
   const prefetchInFlightRef = useRef<Set<string>>(new Set());
+  const pendingRepliesRef = useRef<Map<string, PendingIssueReply>>(new Map());
+  const optimisticReplySeqRef = useRef(0);
+  const projectMutationVersionRef = useRef<Map<string, number>>(new Map());
   const [showNewModal, setShowNewModal] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [showCollaboratorsModal, setShowCollaboratorsModal] = useState(false);
@@ -544,7 +556,19 @@ export const App = () => {
 
   const loadDetail = useCallback(
     async (id: string, syncDraftIfClean = false) => {
-      const data = await api.getProject(id);
+      const startMutationVersion =
+        projectMutationVersionRef.current.get(id) ?? 0;
+      const rawData = await api.getProject(id);
+      if (
+        (projectMutationVersionRef.current.get(id) ?? 0) !==
+        startMutationVersion
+      ) {
+        return;
+      }
+      const data = reconcileDetailWithPendingReplies(
+        rawData,
+        pendingRepliesRef.current.values(),
+      );
       detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
       if (selectedIdRef.current && selectedIdRef.current !== id) {
         return;
@@ -590,10 +614,22 @@ export const App = () => {
       ) {
         return;
       }
+      const startMutationVersion =
+        projectMutationVersionRef.current.get(id) ?? 0;
       prefetchInFlightRef.current.add(id);
       void api
         .getProject(id)
-        .then((data) => {
+        .then((rawData) => {
+          if (
+            (projectMutationVersionRef.current.get(id) ?? 0) !==
+            startMutationVersion
+          ) {
+            return;
+          }
+          const data = reconcileDetailWithPendingReplies(
+            rawData,
+            pendingRepliesRef.current.values(),
+          );
           detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
         })
         .catch(() => {
@@ -1788,6 +1824,8 @@ export const App = () => {
     await api.logout();
     detailCacheRef.current.clear();
     prefetchInFlightRef.current.clear();
+    pendingRepliesRef.current.clear();
+    projectMutationVersionRef.current.clear();
     setAuthState("anon");
     setUserEmail(null);
     setProjects([]);
@@ -2947,12 +2985,118 @@ export const App = () => {
                   flash(`Copied comment link on #${num}`)
                 }
                 onReply={async (issueId, body, reassign) => {
-                  await api.commentIssue(project.id, issueId, {
-                    body,
+                  const projectId = project.id;
+                  const trimmed = body.trim();
+                  const now = Date.now();
+                  const optimisticId = `${OPTIMISTIC_COMMENT_ID_PREFIX}${++optimisticReplySeqRef.current}_${now}`;
+                  const targetIssue =
+                    activeDetail.issues.find((i) => i.id === issueId) ??
+                    detailCacheRef.current
+                      .get(projectId)
+                      ?.detail.issues.find((i) => i.id === issueId) ??
+                    null;
+
+                  const pendingReply: PendingIssueReply = {
+                    projectId,
+                    issueId,
+                    comment: {
+                      id: optimisticId,
+                      issueId,
+                      projectId,
+                      author: userEmail ?? "owner",
+                      body: trimmed,
+                      receipt: null,
+                      proposedDocEdit: null,
+                      actions: null,
+                      createdAt: now,
+                    },
                     reassignToClaire: reassign,
-                  });
-                  await loadDetail(project.id, false);
-                  flash("Replied");
+                    baseCommentCount: targetIssue
+                      ? (targetIssue.comments ?? []).filter(
+                          (c) => !isOptimisticCommentId(c.id),
+                        ).length
+                      : 0,
+                    rollback: targetIssue
+                      ? {
+                          assigneeType: targetIssue.assigneeType,
+                          assigneeLabel: targetIssue.assigneeLabel,
+                          nextWakeAt: targetIssue.nextWakeAt,
+                          updatedAt: targetIssue.updatedAt,
+                          isUnread: targetIssue.isUnread,
+                          lastReadAt: targetIssue.lastReadAt,
+                        }
+                      : null,
+                  };
+
+                  pendingRepliesRef.current.set(optimisticId, pendingReply);
+                  setDetail((prev) =>
+                    prev
+                      ? applyOptimisticReplyToDetail(prev, pendingReply)
+                      : prev,
+                  );
+                  updateCachedProjectDetail(
+                    detailCacheRef.current,
+                    projectId,
+                    (cached) =>
+                      applyOptimisticReplyToDetail(cached, pendingReply),
+                  );
+
+                  try {
+                    const res = await api.commentIssue(projectId, issueId, {
+                      body: trimmed,
+                      reassignToClaire: reassign,
+                    });
+                    pendingRepliesRef.current.delete(optimisticId);
+                    projectMutationVersionRef.current.set(
+                      projectId,
+                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
+                        1,
+                    );
+                    const remainingPending = Array.from(
+                      pendingRepliesRef.current.values(),
+                    );
+                    const serverInput = {
+                      projectId,
+                      issueId,
+                      serverIssue: res.issue,
+                      commentCreatedAt: res.comment?.createdAt ?? Date.now(),
+                      remainingPending,
+                    };
+                    setDetail((prev) =>
+                      prev ? applyServerReplyToDetail(prev, serverInput) : prev,
+                    );
+                    updateCachedProjectDetail(
+                      detailCacheRef.current,
+                      projectId,
+                      (cached) => applyServerReplyToDetail(cached, serverInput),
+                    );
+                    flash("Replied");
+                    void loadDetail(projectId, false).catch(() => {});
+                    void loadProjects().catch(() => {});
+                  } catch (err) {
+                    pendingRepliesRef.current.delete(optimisticId);
+                    projectMutationVersionRef.current.set(
+                      projectId,
+                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
+                        1,
+                    );
+                    setDetail((prev) =>
+                      prev
+                        ? rollbackOptimisticReplyInDetail(prev, pendingReply)
+                        : prev,
+                    );
+                    updateCachedProjectDetail(
+                      detailCacheRef.current,
+                      projectId,
+                      (cached) =>
+                        rollbackOptimisticReplyInDetail(cached, pendingReply),
+                    );
+                    flash(
+                      err instanceof Error ? err.message : "Failed to send reply",
+                    );
+                    void loadDetail(projectId, false).catch(() => {});
+                    throw err;
+                  }
                 }}
                 onMarkRead={handleMarkIssueRead}
                 onMarkUnread={handleMarkIssueUnread}
