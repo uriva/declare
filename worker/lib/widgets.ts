@@ -6,45 +6,13 @@ import {
   parseWidgetDirectives,
   type WidgetMetricData,
 } from "../../src/lib/widgetSpec";
+import { hostMatchesPattern, isBlockedPrivateHost } from "@uriv/vault";
 import { sha256Hex } from "./crypto";
 import { getLatestDocVersion, listDecryptedVaultSecrets } from "./store";
 
 const MAX_HTTP_CALLS = 6;
 const HTTP_TIMEOUT_MS = 8_000;
 const ALLOWED_METHODS = new Set(["GET", "POST"]);
-
-const isBlockedPrivateHost = (host: string): boolean => {
-  const h = host.toLowerCase();
-  if (
-    h === "localhost" ||
-    h === "0.0.0.0" ||
-    h === "::1" ||
-    h === "[::1]" ||
-    h.endsWith(".local") ||
-    h.endsWith(".internal") ||
-    h === "metadata.google.internal"
-  ) {
-    return true;
-  }
-  if (/^127\./.test(h)) return true;
-  if (/^10\./.test(h)) return true;
-  if (/^192\.168\./.test(h)) return true;
-  if (/^169\.254\./.test(h)) return true;
-  const m172 = h.match(/^172\.(\d+)\./);
-  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
-  return false;
-};
-
-const hostMatchesPattern = (host: string, pattern: string): boolean => {
-  const h = host.toLowerCase().trim();
-  const p = pattern.toLowerCase().trim().replace(/^https?:\/\//, "").split("/")[0];
-  if (!p) return false;
-  if (p.startsWith("*.")) {
-    const suffix = p.slice(1); // ".example.com"
-    return h.endsWith(suffix) && h.length > suffix.length;
-  }
-  return h === p;
-};
 
 export const scrubSecretsFromString = (
   text: string,

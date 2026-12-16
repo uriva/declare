@@ -1,3 +1,9 @@
+import {
+  decryptSecretValue as decryptSharedSecretValue,
+  encryptSecretValue as encryptSharedSecretValue,
+  maskSecretValue,
+} from "@uriv/vault";
+
 const encoder = new TextEncoder();
 
 export const toHex = (buffer: ArrayBuffer): string =>
@@ -181,112 +187,22 @@ export const verifyWorkerToolToken = async (
   return timingSafeEqual(expected, provided);
 };
 
-// Post-quantum symmetric vault encryption: HKDF-SHA-256 (random 16-byte salt per secret)
-// + AES-256-GCM (random 12-byte IV per secret) -> 128-bit post-quantum security against Grover's algorithm.
-const deriveHkdfAes256Key = async (
-  masterSecret: string,
-  salt: Uint8Array<ArrayBuffer>,
-): Promise<CryptoKey> => {
-  const baseKey = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(masterSecret),
-    "HKDF",
-    false,
-    ["deriveKey"],
-  );
-  return crypto.subtle.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt,
-      info: encoder.encode("declare-vault-pq1-aes256gcm"),
-    },
-    baseKey,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"],
-  );
-};
+// Post-quantum symmetric vault encryption delegated to @uriv/vault (HKDF-SHA-256 + AES-256-GCM).
+const DECLARE_VAULT_CRYPTO_OPTIONS = {
+  hkdfInfo: "declare-vault-pq1-aes256gcm",
+  legacyV1Prefix: "declare-vault-v1:",
+} as const;
 
-const deriveLegacyV1Key = async (masterSecret: string): Promise<CryptoKey> => {
-  const keyBytes = await crypto.subtle.digest(
-    "SHA-256",
-    encoder.encode(`declare-vault-v1:${masterSecret}`),
-  );
-  return crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, [
-    "encrypt",
-    "decrypt",
-  ]);
-};
-
-const toBase64 = (bytes: Uint8Array): string => {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-};
-
-const fromBase64 = (b64: string): Uint8Array<ArrayBuffer> => {
-  const bin = atob(b64);
-  const buf = new ArrayBuffer(bin.length);
-  const out = new Uint8Array(buf);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-};
-
-export const encryptSecretValue = async (
+export const encryptSecretValue = (
   masterSecret: string,
   plaintext: string,
-): Promise<string> => {
-  const saltBuf = new ArrayBuffer(16);
-  const salt = new Uint8Array(saltBuf);
-  crypto.getRandomValues(salt);
+): Promise<string> =>
+  encryptSharedSecretValue(masterSecret, plaintext, DECLARE_VAULT_CRYPTO_OPTIONS);
 
-  const ivBuf = new ArrayBuffer(12);
-  const iv = new Uint8Array(ivBuf);
-  crypto.getRandomValues(iv);
-
-  const key = await deriveHkdfAes256Key(masterSecret, salt);
-  const cipherBuf = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    key,
-    encoder.encode(plaintext),
-  );
-  return `pq1:${toBase64(salt)}:${toBase64(iv)}:${toBase64(new Uint8Array(cipherBuf))}`;
-};
-
-export const decryptSecretValue = async (
+export const decryptSecretValue = (
   masterSecret: string,
   ciphertext: string,
-): Promise<string> => {
-  const parts = ciphertext.split(":");
-  if (parts[0] === "pq1" && parts.length === 4) {
-    const salt = fromBase64(parts[1]);
-    const iv = fromBase64(parts[2]);
-    const data = fromBase64(parts[3]);
-    const key = await deriveHkdfAes256Key(masterSecret, salt);
-    const plainBuf = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv },
-      key,
-      data,
-    );
-    return new TextDecoder().decode(plainBuf);
-  }
-  if (parts[0] === "v1" && parts.length === 3) {
-    const key = await deriveLegacyV1Key(masterSecret);
-    const iv = fromBase64(parts[1]);
-    const data = fromBase64(parts[2]);
-    const plainBuf = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv },
-      key,
-      data,
-    );
-    return new TextDecoder().decode(plainBuf);
-  }
-  throw new Error("Invalid encrypted secret format");
-};
+): Promise<string> =>
+  decryptSharedSecretValue(masterSecret, ciphertext, DECLARE_VAULT_CRYPTO_OPTIONS);
 
-export const maskSecretValue = (value: string): string => {
-  const trimmed = value.trim();
-  if (trimmed.length <= 6) return "••••";
-  return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
-};
+export { maskSecretValue };
