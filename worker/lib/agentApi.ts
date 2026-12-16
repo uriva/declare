@@ -1829,6 +1829,9 @@ export const registerControlPlaneRoutes = (
         path: result.path,
         status: result.status,
         secretsUsed: result.secretsUsed,
+        ...(result.unsubstitutedPlaceholders.length > 0
+          ? { unsubstitutedPlaceholders: result.unsubstitutedPlaceholders }
+          : {}),
       },
     });
 
@@ -1842,6 +1845,12 @@ export const registerControlPlaneRoutes = (
         "x-declare-proxy-secrets-used",
         result.secretsUsed.join(", "),
       );
+      if (result.unsubstitutedPlaceholders.length > 0) {
+        resHeaders.set(
+          "x-declare-proxy-unsubstituted-placeholders",
+          result.unsubstitutedPlaceholders.join(", "),
+        );
+      }
       const emptyBodyStatus =
         result.status === 204 ||
         result.status === 205 ||
@@ -1869,6 +1878,9 @@ export const registerControlPlaneRoutes = (
       headers: headerObj,
       body: new TextDecoder("utf-8", { fatal: false }).decode(result.body),
       secretsUsed: result.secretsUsed,
+      ...(result.unsubstitutedPlaceholders.length > 0
+        ? { unsubstitutedPlaceholders: result.unsubstitutedPlaceholders }
+        : {}),
     });
   });
 

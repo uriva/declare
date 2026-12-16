@@ -40,6 +40,7 @@ export interface VaultProxySuccessResult {
   path: string;
   method: string;
   secretsUsed: string[];
+  unsubstitutedPlaceholders: string[];
 }
 
 export type VaultProxyResult = VaultProxySuccessResult | VaultProxyBlockedError;
@@ -101,9 +102,35 @@ const ALLOWED_URL_QUERY_PARAMS = new Set([
   "sig",
 ]);
 
-const PLACEHOLDER_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
-const TELEGRAM_BOT_PATH_RE = /\/bot\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}(?=\/|$)/g;
+// Only substitute placeholders in exact top-level auth-shaped body fields with
+// pure credential expressions (deliberately omitting generic keys like "key" or "note").
+const ALLOWED_BODY_AUTH_FIELDS = new Set([
+  "token",
+  "_token",
+  "api_key",
+  "apikey",
+  "access_token",
+  "accesstoken",
+  "auth_token",
+  "authtoken",
+  "secret",
+  "client_secret",
+  "clientsecret",
+  "apitoken",
+  "api_token",
+  "private_token",
+  "privatetoken",
+  "app_token",
+  "apptoken",
+  "password",
+]);
+
+const PURE_CREDENTIAL_VALUE_RE =
+  /^(?:(?:Bearer|Basic|Token)\s+)?\{\{\s*[^{}]+?\s*\}\}$/i;
+const PLACEHOLDER_RE_SOURCE = /\{\{\s*([^{}]+?)\s*\}\}/.source;
+const TELEGRAM_BOT_PATH_RE_SOURCE = /\/bot\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}(?=\/|$)/.source;
 const MIN_REDACT_LEN = 6;
+const MAX_BODY_INSPECT_BYTES = 1_048_576;
 const PROXY_TIMEOUT_MS = 25_000;
 
 const toBase64 = (value: string): string => {
@@ -273,6 +300,57 @@ const sanitizeAuditPath = (rawPathname: string, patterns: string[]): string => {
   return scrubbed.length <= 160 ? scrubbed : `${scrubbed.slice(0, 159)}…`;
 };
 
+const safeDecodeComponent = (raw: string, plusAsSpace = false): string => {
+  const normalized = plusAsSpace ? raw.replace(/\+/g, " ") : raw;
+  try {
+    return decodeURIComponent(normalized);
+  } catch {
+    return normalized;
+  }
+};
+
+const extractInspectableBodyText = (
+  body: BodyInit,
+  contentType: string | null,
+): { text: string; isStringLike: boolean } | null => {
+  const mime = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  if (mime && !isTextLikeContentType(contentType)) {
+    return null;
+  }
+  if (typeof body === "string") {
+    if (new TextEncoder().encode(body).byteLength > MAX_BODY_INSPECT_BYTES) {
+      return null;
+    }
+    return { text: body, isStringLike: true };
+  }
+  if (body instanceof URLSearchParams) {
+    const str = body.toString();
+    if (new TextEncoder().encode(str).byteLength > MAX_BODY_INSPECT_BYTES) {
+      return null;
+    }
+    return { text: str, isStringLike: true };
+  }
+  let bytes: Uint8Array | null = null;
+  if (body instanceof ArrayBuffer) {
+    bytes = new Uint8Array(body);
+  } else if (ArrayBuffer.isView(body)) {
+    bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (!bytes || bytes.byteLength > MAX_BODY_INSPECT_BYTES) {
+    return null;
+  }
+  if (!mime) {
+    const sampleLen = Math.min(bytes.byteLength, 512);
+    for (let i = 0; i < sampleLen; i += 1) {
+      if (bytes[i] === 0) return null;
+    }
+  }
+  return {
+    text: new TextDecoder("utf-8", { fatal: false }).decode(bytes),
+    isStringLike: false,
+  };
+};
+
 const normalizeHeaderEntries = (
   raw: VaultProxyRequestInput["headers"],
 ): Array<[string, string]> => {
@@ -383,7 +461,7 @@ export const executeVaultProxyRequest = async (input: {
 
   const resolveSingleSecret = (
     requestedName: string,
-    options: { disallowWhitespace?: boolean } = {},
+    options: { disallowWhitespace?: boolean; allowNewlines?: boolean } = {},
   ): { ok: true; value: string } | VaultProxyBlockedError => {
     const cleanName = requestedName.trim();
     const matched = secretByLower.get(cleanName.toLowerCase());
@@ -435,7 +513,7 @@ export const executeVaultProxyRequest = async (input: {
       };
     }
 
-    if (/[\r\n]/.test(matched.value)) {
+    if (!options.allowNewlines && /[\r\n]/.test(matched.value)) {
       return {
         ok: false,
         status: 400,
@@ -467,15 +545,16 @@ export const executeVaultProxyRequest = async (input: {
 
   const resolvePlaceholder = (
     expr: string,
-    options: { urlEncode?: boolean } = {},
+    options: { urlEncode?: boolean; allowNewlines?: boolean } = {},
   ): { ok: true; value: string } | VaultProxyBlockedError => {
     const trimmed = expr.trim();
+    const secretOpts = { allowNewlines: options.allowNewlines };
     if (/^base64:/i.test(trimmed)) {
       const spec = trimmed.slice(7);
       const colonIdx = spec.indexOf(":");
       let rawPayload = "";
       if (colonIdx === -1) {
-        const res = resolveSingleSecret(spec);
+        const res = resolveSingleSecret(spec, secretOpts);
         if (!res.ok) return res;
         rawPayload = res.value;
       } else {
@@ -490,18 +569,18 @@ export const executeVaultProxyRequest = async (input: {
 
         if (!leftIsSecret && !rightIsSecret) {
           const missingCandidate = right.trim() || left.trim();
-          return resolveSingleSecret(missingCandidate);
+          return resolveSingleSecret(missingCandidate, secretOpts);
         }
 
         let resolvedLeft = left;
         if (leftIsSecret) {
-          const res = resolveSingleSecret(left);
+          const res = resolveSingleSecret(left, secretOpts);
           if (!res.ok) return res;
           resolvedLeft = res.value;
         }
         let resolvedRight = right;
         if (rightIsSecret) {
-          const res = resolveSingleSecret(right);
+          const res = resolveSingleSecret(right, secretOpts);
           if (!res.ok) return res;
           resolvedRight = res.value;
         }
@@ -514,7 +593,7 @@ export const executeVaultProxyRequest = async (input: {
       };
     }
 
-    const res = resolveSingleSecret(trimmed);
+    const res = resolveSingleSecret(trimmed, secretOpts);
     if (!res.ok) return res;
     return {
       ok: true,
@@ -524,14 +603,14 @@ export const executeVaultProxyRequest = async (input: {
 
   const substituteText = (
     text: string,
-    options: { urlEncode?: boolean } = {},
+    options: { urlEncode?: boolean; allowNewlines?: boolean } = {},
   ): { ok: true; value: string } | VaultProxyBlockedError => {
     if (!text.includes("{{")) return { ok: true, value: text };
     let out = "";
     let lastIdx = 0;
-    PLACEHOLDER_RE.lastIndex = 0;
+    const re = new RegExp(PLACEHOLDER_RE_SOURCE, "g");
     let match: RegExpExecArray | null;
-    while ((match = PLACEHOLDER_RE.exec(text)) !== null) {
+    while ((match = re.exec(text)) !== null) {
       out += text.slice(lastIdx, match.index);
       const resolved = resolvePlaceholder(match[1], options);
       if (!resolved.ok) return resolved;
@@ -553,9 +632,9 @@ export const executeVaultProxyRequest = async (input: {
   if (decodedPath.includes("/bot{{")) {
     let outPath = "";
     let lastIdx = 0;
-    TELEGRAM_BOT_PATH_RE.lastIndex = 0;
+    const botRe = new RegExp(TELEGRAM_BOT_PATH_RE_SOURCE, "g");
     let match: RegExpExecArray | null;
-    while ((match = TELEGRAM_BOT_PATH_RE.exec(decodedPath)) !== null) {
+    while ((match = botRe.exec(decodedPath)) !== null) {
       outPath += decodedPath.slice(lastIdx, match.index);
       const res = resolveSingleSecret(match[1], { disallowWhitespace: true });
       if (!res.ok) return res;
@@ -633,6 +712,187 @@ export const executeVaultProxyRequest = async (input: {
     outgoingHeaders.set("user-agent", "declare-vault-proxy/1.0");
   }
 
+  // 4. Substitute strictly top-level auth-shaped JSON / form-urlencoded body fields.
+  const hasBody =
+    method !== "GET" && method !== "HEAD" && input.request.body != null;
+  let outgoingBody: BodyInit | null = hasBody ? input.request.body! : null;
+  let outgoingBodyText: string | null = null;
+  let isFormUrlEncoded = false;
+
+  if (hasBody) {
+    const effectiveContentType =
+      outgoingHeaders.get("content-type") ?? input.request.contentType ?? null;
+    const bodyMime = (effectiveContentType ?? "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    const extracted = extractInspectableBodyText(
+      input.request.body!,
+      effectiveContentType,
+    );
+    if (extracted) {
+      outgoingBodyText = extracted.text;
+      const trimmedBody = outgoingBodyText.trim();
+      const isJsonBody =
+        bodyMime === "application/json" ||
+        bodyMime.endsWith("+json") ||
+        ((bodyMime === "" || bodyMime === "text/plain") &&
+          trimmedBody.startsWith("{") &&
+          trimmedBody.endsWith("}"));
+      isFormUrlEncoded =
+        !isJsonBody &&
+        (bodyMime === "application/x-www-form-urlencoded" ||
+          input.request.body instanceof URLSearchParams);
+
+      if (isJsonBody) {
+        let parsedBody: unknown = null;
+        try {
+          parsedBody = JSON.parse(outgoingBodyText);
+        } catch {
+          parsedBody = null;
+        }
+        if (
+          typeof parsedBody === "object" &&
+          parsedBody !== null &&
+          !Array.isArray(parsedBody)
+        ) {
+          const obj = parsedBody as Record<string, unknown>;
+          let bodyMutated = false;
+          for (const [key, val] of Object.entries(obj)) {
+            if (
+              typeof val === "string" &&
+              ALLOWED_BODY_AUTH_FIELDS.has(key.toLowerCase()) &&
+              val.includes("{{") &&
+              PURE_CREDENTIAL_VALUE_RE.test(val)
+            ) {
+              const sub = substituteText(val, { allowNewlines: true });
+              if (!sub.ok) return sub;
+              obj[key] = sub.value;
+              bodyMutated = true;
+            }
+          }
+          if (bodyMutated) {
+            const serialized = JSON.stringify(obj);
+            outgoingBodyText = serialized;
+            outgoingBody = extracted.isStringLike
+              ? serialized
+              : new TextEncoder().encode(serialized);
+          }
+        }
+      } else if (isFormUrlEncoded && outgoingBodyText) {
+        const parts = outgoingBodyText.split("&");
+        const outParts: string[] = [];
+        let bodyMutated = false;
+        for (const part of parts) {
+          const eqIdx = part.indexOf("=");
+          if (eqIdx === -1) {
+            outParts.push(part);
+            continue;
+          }
+          const rawKey = part.slice(0, eqIdx);
+          const rawVal = part.slice(eqIdx + 1);
+          const decodedKey = safeDecodeComponent(rawKey, true).toLowerCase();
+          const decodedVal = safeDecodeComponent(rawVal, true);
+          if (
+            !ALLOWED_BODY_AUTH_FIELDS.has(decodedKey) ||
+            !decodedVal.includes("{{") ||
+            !PURE_CREDENTIAL_VALUE_RE.test(decodedVal)
+          ) {
+            outParts.push(part);
+            continue;
+          }
+          const sub = substituteText(decodedVal, {
+            urlEncode: true,
+            allowNewlines: true,
+          });
+          if (!sub.ok) return sub;
+          outParts.push(`${rawKey}=${sub.value}`);
+          bodyMutated = true;
+        }
+        if (bodyMutated) {
+          const serialized = outParts.join("&");
+          outgoingBodyText = serialized;
+          outgoingBody = extracted.isStringLike
+            ? serialized
+            : new TextEncoder().encode(serialized);
+        }
+      }
+    }
+  }
+
+  // 5. Scan final URL and body for any remaining unsubstituted known Vault placeholders.
+  const findKnownSecretPlaceholders = (text: string): string[] => {
+    if (!text.includes("{{")) return [];
+    const found: string[] = [];
+    for (const match of text.matchAll(new RegExp(PLACEHOLDER_RE_SOURCE, "g"))) {
+      const trimmed = match[1].trim();
+      if (/^base64:/i.test(trimmed)) {
+        const spec = trimmed.slice(7);
+        const colonIdx = spec.indexOf(":");
+        if (colonIdx === -1) {
+          const matched = secretByLower.get(spec.trim().toLowerCase());
+          if (matched) found.push(matched.name);
+        } else {
+          for (const side of [spec.slice(0, colonIdx), spec.slice(colonIdx + 1)]) {
+            const clean = side.trim().toLowerCase();
+            if (!clean) continue;
+            const matched = secretByLower.get(clean);
+            if (matched) found.push(matched.name);
+          }
+        }
+      } else {
+        const matched = secretByLower.get(trimmed.toLowerCase());
+        if (matched) found.push(matched.name);
+      }
+    }
+    return found;
+  };
+
+  const unsubstitutedSet = new Set<string>();
+  const unsubstitutedLocationSet = new Set<string>();
+  const recordUnsubstituted = (names: string[], location: string) => {
+    if (names.length === 0) return;
+    unsubstitutedLocationSet.add(location);
+    for (const name of names) {
+      unsubstitutedSet.add(name);
+    }
+  };
+
+  recordUnsubstituted(
+    findKnownSecretPlaceholders(safeDecodeComponent(finalPath)),
+    "URL path",
+  );
+  if (finalSearch) {
+    for (const part of finalSearch.split("&")) {
+      const eqIdx = part.indexOf("=");
+      const rawVal = eqIdx === -1 ? part : part.slice(eqIdx + 1);
+      recordUnsubstituted(
+        findKnownSecretPlaceholders(safeDecodeComponent(rawVal)),
+        "non-auth query parameter",
+      );
+    }
+  }
+  if (outgoingBodyText !== null) {
+    if (isFormUrlEncoded) {
+      for (const part of outgoingBodyText.split("&")) {
+        const eqIdx = part.indexOf("=");
+        const rawVal = eqIdx === -1 ? part : part.slice(eqIdx + 1);
+        recordUnsubstituted(
+          findKnownSecretPlaceholders(safeDecodeComponent(rawVal, true)),
+          "request body",
+        );
+      }
+    } else {
+      recordUnsubstituted(
+        findKnownSecretPlaceholders(outgoingBodyText),
+        "request body",
+      );
+    }
+  }
+
+  const unsubstitutedPlaceholders = Array.from(unsubstitutedSet);
+  const unsubstitutedLocations = Array.from(unsubstitutedLocationSet);
+
   if (secretsUsed.size === 0) {
     return {
       ok: false,
@@ -642,7 +902,9 @@ export const executeVaultProxyRequest = async (input: {
       host: targetHost,
       path: auditPath,
       error:
-        "No {{SECRET_NAME}} placeholder was substituted in request headers or auth query parameters. Vault proxy only forwards requests that authenticate with a project Vault secret.",
+        unsubstitutedPlaceholders.length > 0
+          ? `Found unsubstituted Vault placeholder(s) (${unsubstitutedPlaceholders.map((n) => `{{${n}}}`).join(", ")}) in ${unsubstitutedLocations.join(", ")}, which is not an allowed substitution position. Vault proxy only substitutes {{SECRET_NAME}} in HTTP headers, auth query parameters (e.g. token, api_key), /bot{{SECRET}}/ paths, and top-level auth JSON/form fields (e.g. token, _token, api_key, secret).`
+          : "No {{SECRET_NAME}} placeholder was substituted in request headers, auth query parameters, or top-level auth body fields. Vault proxy only forwards requests that authenticate with a project Vault secret.",
     };
   }
 
@@ -650,12 +912,10 @@ export const executeVaultProxyRequest = async (input: {
   const timer = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
 
   try {
-    const hasBody =
-      method !== "GET" && method !== "HEAD" && input.request.body != null;
     const upstreamRes = await baseFetch(finalUrl, {
       method,
       headers: outgoingHeaders,
-      ...(hasBody ? { body: input.request.body } : {}),
+      ...(hasBody && outgoingBody != null ? { body: outgoingBody } : {}),
       redirect: "manual",
       signal: controller.signal,
     });
@@ -681,6 +941,7 @@ export const executeVaultProxyRequest = async (input: {
       path: auditPath,
       method,
       secretsUsed: Array.from(secretsUsed),
+      unsubstitutedPlaceholders,
     };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);

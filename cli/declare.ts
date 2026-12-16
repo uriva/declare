@@ -1996,6 +1996,16 @@ export const parseVaultProxyArgs = (argv: string[]): ParsedVaultProxyArgs => {
   };
 };
 
+export const formatUnsubstitutedPlaceholdersWarning = (
+  names: string[],
+): string | null =>
+  names.length === 0
+    ? null
+    : `Warning: Vault placeholder(s) ${names.map((n) => `{{${n}}}`).join(", ")} appeared in a non-auth body/URL position and were NOT substituted (sent literally to upstream).`;
+
+const parseHeaderList = (raw: string | null): string[] =>
+  raw ? raw.split(",").map((s) => s.trim()).filter(Boolean) : [];
+
 const runVaultProxy = async (
   argvRest: string[],
 ): Promise<void> => {
@@ -2086,10 +2096,14 @@ const runVaultProxy = async (
   }
 
   const upstreamStatus = Number(upstreamStatusHeader);
-  const secretsUsedRaw = res.headers.get("x-declare-proxy-secrets-used") ?? "";
-  const secretsUsed = secretsUsedRaw
-    ? secretsUsedRaw.split(",").map((s) => s.trim()).filter(Boolean)
-    : [];
+  const secretsUsed = parseHeaderList(res.headers.get("x-declare-proxy-secrets-used"));
+  const unsubstitutedPlaceholders = parseHeaderList(
+    res.headers.get("x-declare-proxy-unsubstituted-placeholders"),
+  );
+  const warning = formatUnsubstitutedPlaceholdersWarning(unsubstitutedPlaceholders);
+  if (warning) {
+    process.stderr.write(`${warning}\n`);
+  }
   const rawBytes = new Uint8Array(await res.arrayBuffer());
 
   if (parsed.output) {
@@ -2101,6 +2115,9 @@ const runVaultProxy = async (
         output: resolve(parsed.output),
         bytes: rawBytes.byteLength,
         secretsUsed,
+        ...(unsubstitutedPlaceholders.length > 0
+          ? { unsubstitutedPlaceholders }
+          : {}),
       });
     }
     if (parsed.fail && upstreamStatus >= 400) {
@@ -2123,6 +2140,9 @@ const runVaultProxy = async (
       headers: responseHeaders,
       body: new TextDecoder("utf-8", { fatal: false }).decode(rawBytes),
       secretsUsed,
+      ...(unsubstitutedPlaceholders.length > 0
+        ? { unsubstitutedPlaceholders }
+        : {}),
     });
     if (parsed.fail && upstreamStatus >= 400) {
       process.exit(1);
