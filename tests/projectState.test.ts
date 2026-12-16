@@ -6,6 +6,8 @@ import type {
   LedgerEvent,
   Project,
   ProjectMember,
+  ProjectSchedule,
+  ProjectUsageCompact,
   VaultSecret,
 } from "../src/types";
 import { readFileSync } from "node:fs";
@@ -483,6 +485,135 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
     expect((full.latestDocument as Record<string, unknown>).content).toBe(
       widgetHeavyDoc,
     );
+  });
+
+  it("includes compact usage burn summary and oneShot schedule flags under the 18KB budget", () => {
+    const latestDoc = makeLargeDoc();
+    const issues = Array.from({ length: 12 }, (_, i) =>
+      makeIssue(i + 1, "open", 6, i % 3 === 0 ? latestDoc : null),
+    );
+    const usage: ProjectUsageCompact = {
+      last1h: {
+        turns: 2,
+        uncachedTokens: 15_000,
+        cachedTokens: 120_000,
+        totalTokens: 135_000,
+        costUsd: null,
+        avgTokensPerTurn: 67_500,
+      },
+      last24h: {
+        turns: 8,
+        uncachedTokens: 60_000,
+        cachedTokens: 420_000,
+        totalTokens: 480_000,
+        costUsd: 0.42,
+        avgTokensPerTurn: 60_000,
+        tokensPerHour: 20_000,
+      },
+      last7d: {
+        turns: 20,
+        uncachedTokens: 150_000,
+        cachedTokens: 1_050_000,
+        totalTokens: 1_200_000,
+        costUsd: 1.1,
+        avgTokensPerTurn: 60_000,
+        tokensPerDay: 171_429,
+      },
+      allTime: {
+        turns: 40,
+        uncachedTokens: 300_000,
+        cachedTokens: 2_100_000,
+        totalTokens: 2_400_000,
+        costUsd: 2.5,
+        avgTokensPerTurn: 60_000,
+      },
+      lastTurnAt: 1_700_000_090_000,
+    };
+    const schedules: ProjectSchedule[] = [
+      {
+        id: "sch_recur",
+        projectId: "prj_synthetic_001",
+        name: "Daily check",
+        prompt: "Check metrics",
+        intervalMinutes: 1440,
+        nextRunAt: 1_700_086_400_000,
+        lastRunAt: null,
+        enabled: true,
+        createdBy: "claire",
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+      },
+      {
+        id: "sch_once",
+        projectId: "prj_synthetic_001",
+        name: "Resume growth backlog",
+        prompt: "Continue lower-priority levers if burn is normal",
+        intervalMinutes: 0,
+        oneShot: true,
+        nextRunAt: 1_700_043_200_000,
+        lastRunAt: null,
+        enabled: true,
+        createdBy: "claire",
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_000,
+      },
+    ];
+
+    const state = buildCompactProjectState({
+      project: makeProject(),
+      members: makeMembers(),
+      vaultSecrets: makeVaultSecrets(),
+      latest: makeDocVersion(10, latestDoc),
+      previous: makeDocVersion(9, makeLargeDoc()),
+      issues,
+      events: makeEvents(20),
+      schedules,
+      usage,
+    });
+
+    const prettyJson = JSON.stringify(state, null, 2);
+    expect(prettyJson.length).toBeLessThanOrEqual(DEFAULT_STATE_MAX_PRETTY_CHARS);
+    expect(state.usage).toEqual({
+      last1h: {
+        turns: 2,
+        uncachedTokens: 15_000,
+        cachedTokens: 120_000,
+        totalTokens: 135_000,
+        avgTokensPerTurn: 67_500,
+      },
+      last24h: {
+        turns: 8,
+        uncachedTokens: 60_000,
+        cachedTokens: 420_000,
+        totalTokens: 480_000,
+        costUsd: 0.42,
+        avgTokensPerTurn: 60_000,
+        tokensPerHour: 20_000,
+      },
+      last7d: {
+        turns: 20,
+        uncachedTokens: 150_000,
+        cachedTokens: 1_050_000,
+        totalTokens: 1_200_000,
+        costUsd: 1.1,
+        avgTokensPerTurn: 60_000,
+        tokensPerDay: 171_429,
+      },
+      allTime: {
+        turns: 40,
+        uncachedTokens: 300_000,
+        cachedTokens: 2_100_000,
+        totalTokens: 2_400_000,
+        costUsd: 2.5,
+        avgTokensPerTurn: 60_000,
+      },
+      lastTurnAt: 1_700_000_090_000,
+    });
+
+    const stateSchedules = state.schedules as Array<Record<string, unknown>>;
+    expect(stateSchedules[0].oneShot).toBeUndefined();
+    expect(stateSchedules[1].oneShot).toBe(true);
+    expect(stateSchedules[1].intervalMinutes).toBe(0);
   });
 
   it("documents state, doc, issue, lock, and webhook CLI commands in the declare skill", () => {

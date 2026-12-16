@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { formatTimestamp } from "../lib/format";
 import type {
   AgentWatcher,
   ApiTokenInfo,
@@ -829,11 +830,11 @@ export const ConnectAgentModal = ({
                     </div>
                   )}
 
-                  {/* Recurring schedules */}
+                  {/* Schedules */}
                   {schedules.length > 0 && (
                     <div className="space-y-2">
                       <div className="text-xs font-mono uppercase tracking-wider text-neutral-400">
-                        Recurring schedules
+                        Schedules
                       </div>
                       <div className="space-y-1.5">
                         {schedules.map((sch) => (
@@ -847,7 +848,9 @@ export const ConnectAgentModal = ({
                                 {sch.name}
                               </span>
                               <span className="font-mono text-neutral-400 truncate">
-                                every {sch.intervalMinutes}m
+                                {sch.intervalMinutes <= 0
+                                  ? `once · ${formatTimestamp(sch.nextRunAt)}`
+                                  : `every ${sch.intervalMinutes}m`}
                               </span>
                             </div>
                             <button

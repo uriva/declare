@@ -244,31 +244,38 @@ export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => 
       });
     }
 
-    // 2. Fire any due recurring D1 schedules for this project
+    // 2. Fire any due recurring or one-shot D1 schedules for this project
     const dueSchedules = await listDueProjectSchedules(env.DB, project.id, now);
     for (const schedule of dueSchedules) {
+      const isOneShot = schedule.intervalMinutes <= 0;
       await advanceProjectSchedule(env.DB, schedule, now);
       const evt = await appendEvent(env.DB, {
         projectId: project.id,
         actor: "cron",
         action: "schedule.due",
-        summary: `Scheduled check due: ${schedule.name}`,
+        summary: isOneShot
+          ? `One-shot wakeup due: ${schedule.name}`
+          : `Scheduled check due: ${schedule.name}`,
         targetType: "project",
         targetId: project.id,
         metadata: {
           scheduleId: schedule.id,
           name: schedule.name,
           intervalMinutes: schedule.intervalMinutes,
+          oneShot: isOneShot,
         },
       });
       await wakeProjectAgents(env, project, {
         kind: "schedule.due",
-        reason: `Scheduled check: ${schedule.name}`,
+        reason: isOneShot
+          ? `Scheduled wakeup: ${schedule.name}`
+          : `Scheduled check: ${schedule.name}`,
         causeEventId: evt.id,
         eventMetadata: {
           scheduleId: schedule.id,
           scheduleName: schedule.name,
           intervalMinutes: schedule.intervalMinutes,
+          oneShot: isOneShot,
         },
         taskDescription: schedule.prompt,
       });

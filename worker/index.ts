@@ -923,7 +923,8 @@ app.post("/api/projects", async (c) => {
   return c.json({ project: created.project }, 201);
 });
 
-const formatIntervalLabel = (minutes: number): string => {
+const formatIntervalLabel = (minutes: number): string | null => {
+  if (minutes <= 0) return null;
   if (minutes % (24 * 60) === 0) {
     const days = minutes / (24 * 60);
     return days === 1 ? "daily" : `every ${days}d`;

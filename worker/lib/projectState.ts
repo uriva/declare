@@ -9,7 +9,9 @@ import type {
   ProjectLock,
   ProjectMember,
   ProjectSchedule,
+  ProjectUsageCompact,
   ProjectWebhook,
+  UsageBurnWindow,
   VaultSecret,
   WakeEvent,
 } from "../../src/types";
@@ -205,6 +207,29 @@ const compactEventForState = (event: LedgerEvent) => {
   return out;
 };
 
+const compactBurnWindowForState = (w: UsageBurnWindow) => ({
+  turns: w.turns,
+  uncachedTokens: w.uncachedTokens,
+  cachedTokens: w.cachedTokens,
+  totalTokens: w.totalTokens,
+  ...(w.costUsd != null ? { costUsd: w.costUsd } : {}),
+  ...(w.turns > 0 ? { avgTokensPerTurn: w.avgTokensPerTurn } : {}),
+  ...(w.turns > 0 && w.tokensPerHour !== undefined
+    ? { tokensPerHour: w.tokensPerHour }
+    : {}),
+  ...(w.turns > 0 && w.tokensPerDay !== undefined
+    ? { tokensPerDay: w.tokensPerDay }
+    : {}),
+});
+
+const compactUsageForState = (usage: ProjectUsageCompact) => ({
+  last1h: compactBurnWindowForState(usage.last1h),
+  last24h: compactBurnWindowForState(usage.last24h),
+  last7d: compactBurnWindowForState(usage.last7d),
+  allTime: compactBurnWindowForState(usage.allTime),
+  lastTurnAt: usage.lastTurnAt,
+});
+
 const buildDocSummaryForState = (
   latest: DocVersion | null,
   opts: {
@@ -273,6 +298,7 @@ export interface BuildProjectStateInput {
   webhooks?: ProjectWebhook[];
   schedules?: ProjectSchedule[];
   wakeEvents?: WakeEvent[];
+  usage?: ProjectUsageCompact | null;
   options?: ReadProjectStateOptions;
 }
 
@@ -385,6 +411,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
               name: s.name,
               prompt: s.prompt,
               intervalMinutes: s.intervalMinutes,
+              ...(s.intervalMinutes <= 0 ? { oneShot: true } : {}),
               nextRunAt: s.nextRunAt,
               lastRunAt: s.lastRunAt,
               enabled: s.enabled,
@@ -392,6 +419,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
           }
         : {}),
       ...(input.wakeEvents ? { recentWakeEvents: input.wakeEvents } : {}),
+      ...(input.usage ? { usage: compactUsageForState(input.usage) } : {}),
       openIssueCount: openIssuesRaw.length,
       openIssues,
       totalClosedIssues: closedIssuesRaw.length,

@@ -160,6 +160,68 @@ export interface ProjectUsageSummary {
   daily14d?: TokenUsageBucket[];
 }
 
+export interface UsageTurnEntry {
+  id: string;
+  harness: string;
+  model: string | null;
+  threadId: string | null;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  uncachedTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  durationMs: number | null;
+  subagentCount: number;
+  createdAt: number;
+}
+
+export interface UsageBurnWindow {
+  turns: number;
+  uncachedTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  avgTokensPerTurn: number;
+  tokensPerHour?: number;
+  tokensPerDay?: number;
+}
+
+export interface ProjectUsageCompact {
+  last1h: UsageBurnWindow;
+  last24h: UsageBurnWindow;
+  last7d: UsageBurnWindow;
+  allTime: UsageBurnWindow;
+  lastTurnAt: number | null;
+}
+
+export interface ProjectUsageWindowSummary {
+  since: number | null;
+  until: number;
+  hours: number | null;
+  model: string | null;
+  harness: string | null;
+  totals: TokenUsageTotals & {
+    uncachedTokens: number;
+    cachedTokens: number;
+    avgTokensPerTurn: number;
+    totalSubagents: number;
+    avgDurationMs: number | null;
+    tokensPerHour: number | null;
+  };
+  byModel: ModelUsageBreakdown[];
+}
+
+export interface ProjectUsageQueryResult {
+  usage: ProjectUsageSummary;
+  burn: ProjectUsageCompact;
+  window?: ProjectUsageWindowSummary;
+  recentTurns: UsageTurnEntry[];
+  totalMatchingTurns: number;
+}
+
 export interface AssignedIssueSummary {
   id: string;
   projectId: string;
@@ -363,6 +425,7 @@ export interface ProjectSchedule {
   name: string;
   prompt: string;
   intervalMinutes: number;
+  oneShot?: boolean;
   nextRunAt: number;
   lastRunAt: number | null;
   enabled: boolean;

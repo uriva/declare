@@ -306,7 +306,8 @@ export const buildWakePrompt = (
           "",
         ]
       : []),
-    `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, and schedules, and handle these updates following the \`declare\` skill.`,
+    `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, schedules, and \`usage\` (run \`dcl usage --project ${projectId} --hours 24\` for turn-by-turn detail), and handle these updates following the \`declare\` skill.`,
+    "Work the most important, highest-impact items first, align with the user on expected work pace (or ask them to set one if unset and token burn is meaningful), and if token burn looks too high, time yourself into the future (`--wait-hours` on deferred issues or a one-shot `dcl schedule create --in-hours <N>`) instead of churning through lower-priority backlog.",
     "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents, and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
   ];
 
@@ -1845,7 +1846,7 @@ Usage:
   dcl vault list
   dcl vault logs [--limit <N>] [--secret <NAME>]
   dcl vault proxy <https-url> [-X METHOD] [-H "Header: {{SECRET}}"] [-d '<body|json>' | --data-file <path> | -F key=val | -F file=@path] [-i] [-f] [-o <path>] [--json]
-  dcl usage [--project <id>]
+  dcl usage [--project <id>] [--hours <N>] [--days <N>] [--since <ts|iso>] [--until <ts|iso>] [--turns <N>] [--model <name>] [--harness <name>] [--no-buckets]
   dcl usage sync [--project <id>]
   dcl pause [--project <id>]
   dcl resume [--project <id>]
@@ -1859,7 +1860,7 @@ Usage:
   dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter "..." | --filter-file <file.ss> | --clear-filter]
   dcl webhook delete <webhookId>
   dcl schedule list
-  dcl schedule create --name "..." --every <minutes> --prompt "..."
+  dcl schedule create --name "..." --prompt "..." (--every <minutes> | --in-hours <N> | --in-minutes <N> | --at <ts|iso>) [--once]
   dcl schedule delete <scheduleId>
   dcl highlight list [--limit <N>] [--feed]
   dcl highlight delete <highlightId>
@@ -2211,6 +2212,50 @@ const runVaultProxy = async (
   }
 };
 
+export const buildUsageQueryPath = (
+  projectId: string,
+  flags: Record<string, string | boolean>,
+): string => {
+  const qs = new URLSearchParams();
+  if (strFlag(flags, "hours")) qs.set("hours", strFlag(flags, "hours")!);
+  if (strFlag(flags, "days")) qs.set("days", strFlag(flags, "days")!);
+  if (strFlag(flags, "since")) qs.set("since", strFlag(flags, "since")!);
+  if (strFlag(flags, "until")) qs.set("until", strFlag(flags, "until")!);
+  const turns = strFlag(flags, "turns", "limit");
+  if (turns) qs.set("turns", turns);
+  if (strFlag(flags, "model")) qs.set("model", strFlag(flags, "model")!);
+  if (strFlag(flags, "harness")) qs.set("harness", strFlag(flags, "harness")!);
+  if (boolFlag(flags, "no-buckets")) qs.set("includeBuckets", "false");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return `/api/projects/${encodeURIComponent(projectId)}/usage${suffix}`;
+};
+
+export const buildScheduleCreateBody = (
+  flags: Record<string, string | boolean>,
+): Record<string, unknown> => {
+  const name = strFlag(flags, "name");
+  const prompt = strFlag(flags, "prompt");
+  const everyRaw = strFlag(flags, "every", "interval-minutes");
+  const inHoursRaw = strFlag(flags, "in-hours", "wait-hours");
+  const inMinutesRaw = strFlag(flags, "in-minutes", "delay-minutes");
+  const firstRunRaw = strFlag(flags, "at", "first-run-at");
+  const once = boolFlag(flags, "once");
+
+  const hasOneShotDelay = Boolean(inHoursRaw || inMinutesRaw || firstRunRaw);
+  const isOneShot = once || (!everyRaw && hasOneShotDelay);
+
+  return {
+    ...(name !== undefined ? { name } : {}),
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(isOneShot
+      ? { oneShot: true }
+      : { intervalMinutes: Number(everyRaw ?? 60) }),
+    ...(inHoursRaw ? { inHours: Number(inHoursRaw) } : {}),
+    ...(inMinutesRaw ? { delayMinutes: Number(inMinutesRaw) } : {}),
+    ...(firstRunRaw ? { firstRunAt: firstRunRaw } : {}),
+  };
+};
+
 export const main = async (argv = process.argv.slice(2)): Promise<void> => {
   if (argv[0] === "vault" && argv[1] === "proxy") {
     await runVaultProxy(argv.slice(2));
@@ -2316,7 +2361,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
   const p = encodeURIComponent(projectId);
 
   if (cmd === "usage") {
-    printJson(await apiCall(conn, `/api/projects/${p}/usage`));
+    printJson(await apiCall(conn, buildUsageQueryPath(projectId, flags)));
     return;
   }
 
@@ -2668,11 +2713,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     if (sub === "create") {
       printJson(
         await apiCall(conn, `/api/projects/${p}/schedules`, {
-          body: {
-            name: strFlag(flags, "name"),
-            prompt: strFlag(flags, "prompt"),
-            intervalMinutes: Number(strFlag(flags, "every", "interval-minutes") ?? 60),
-          },
+          body: buildScheduleCreateBody(flags),
         }),
       );
       return;

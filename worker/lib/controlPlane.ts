@@ -1076,19 +1076,23 @@ export const sanitizeInjectedEventInput = (
 
 // --- Recurring Schedules (D1 + Worker Cron) ---
 
-const mapSchedule = (r: Row): ProjectSchedule => ({
-  id: String(r.id),
-  projectId: String(r.project_id),
-  name: String(r.name),
-  prompt: String(r.prompt),
-  intervalMinutes: Number(r.interval_minutes),
-  nextRunAt: Number(r.next_run_at),
-  lastRunAt: r.last_run_at == null ? null : Number(r.last_run_at),
-  enabled: Number(r.enabled) !== 0,
-  createdBy: String(r.created_by),
-  createdAt: Number(r.created_at),
-  updatedAt: Number(r.updated_at),
-});
+const mapSchedule = (r: Row): ProjectSchedule => {
+  const intervalMinutes = Number(r.interval_minutes);
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    name: String(r.name),
+    prompt: String(r.prompt),
+    intervalMinutes,
+    ...(intervalMinutes <= 0 ? { oneShot: true } : {}),
+    nextRunAt: Number(r.next_run_at),
+    lastRunAt: r.last_run_at == null ? null : Number(r.last_run_at),
+    enabled: Number(r.enabled) !== 0,
+    createdBy: String(r.created_by),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+};
 
 export const createProjectSchedule = async (
   db: D1Database,
@@ -1096,7 +1100,9 @@ export const createProjectSchedule = async (
     projectId: string;
     name: string;
     prompt: string;
-    intervalMinutes: number;
+    intervalMinutes?: number | null;
+    oneShot?: boolean;
+    delayMinutes?: number | null;
     firstRunAt?: number | null;
     createdBy: string;
     now?: number;
@@ -1107,21 +1113,45 @@ export const createProjectSchedule = async (
   const prompt = input.prompt.trim().slice(0, 1000);
   if (!prompt) throw new Error("Schedule prompt is required");
 
-  const rawInterval = Math.round(Number(input.intervalMinutes));
-  if (!Number.isFinite(rawInterval)) {
-    throw new Error("intervalMinutes must be a number");
-  }
-  const intervalMinutes = Math.max(
-    MIN_SCHEDULE_INTERVAL_MINUTES,
-    Math.min(MAX_SCHEDULE_INTERVAL_MINUTES, rawInterval),
-  );
   const now = input.now ?? Date.now();
-  const nextRunAt =
-    typeof input.firstRunAt === "number" &&
-    Number.isFinite(input.firstRunAt) &&
-    input.firstRunAt > now
-      ? Math.round(input.firstRunAt)
-      : now + intervalMinutes * 60_000;
+  const isOneShot = input.oneShot === true || input.intervalMinutes === 0;
+  let intervalMinutes: number;
+  let nextRunAt: number;
+
+  if (isOneShot) {
+    intervalMinutes = 0;
+    const minAt = now + MIN_SCHEDULE_INTERVAL_MINUTES * 60_000;
+    const maxAt = now + MAX_SCHEDULE_INTERVAL_MINUTES * 60_000;
+    let rawTarget: number | null = null;
+    if (typeof input.firstRunAt === "number" && Number.isFinite(input.firstRunAt)) {
+      rawTarget = Math.round(input.firstRunAt);
+    } else if (
+      typeof input.delayMinutes === "number" &&
+      Number.isFinite(input.delayMinutes) &&
+      input.delayMinutes > 0
+    ) {
+      rawTarget = now + Math.round(input.delayMinutes * 60_000);
+    } else {
+      throw new Error("One-shot schedule requires firstRunAt or positive delayMinutes");
+    }
+    nextRunAt = Math.max(minAt, Math.min(maxAt, rawTarget));
+  } else {
+    const rawInterval = Math.round(Number(input.intervalMinutes));
+    if (!Number.isFinite(rawInterval)) {
+      throw new Error("intervalMinutes must be a number");
+    }
+    intervalMinutes = Math.max(
+      MIN_SCHEDULE_INTERVAL_MINUTES,
+      Math.min(MAX_SCHEDULE_INTERVAL_MINUTES, rawInterval),
+    );
+    nextRunAt =
+      typeof input.firstRunAt === "number" &&
+      Number.isFinite(input.firstRunAt) &&
+      input.firstRunAt > now
+        ? Math.round(input.firstRunAt)
+        : now + intervalMinutes * 60_000;
+  }
+
   const id = newId("sch");
   const createdBy = sanitizeAgentName(input.createdBy, "Agent");
 
@@ -1150,6 +1180,7 @@ export const createProjectSchedule = async (
     name,
     prompt,
     intervalMinutes,
+    ...(isOneShot ? { oneShot: true } : {}),
     nextRunAt,
     lastRunAt: null,
     enabled: true,
@@ -1206,7 +1237,14 @@ export const advanceProjectSchedule = async (
   db: D1Database,
   schedule: ProjectSchedule,
   now = Date.now(),
-): Promise<number> => {
+): Promise<number | null> => {
+  if (schedule.intervalMinutes <= 0) {
+    await db
+      .prepare("DELETE FROM project_schedules WHERE id = ?")
+      .bind(schedule.id)
+      .run();
+    return null;
+  }
   const intervalMs = Math.max(MIN_SCHEDULE_INTERVAL_MINUTES, schedule.intervalMinutes) * 60_000;
   let nextRunAt = schedule.nextRunAt + intervalMs;
   if (nextRunAt <= now) {
@@ -1700,15 +1738,20 @@ export const buildIntegrationsLlmsTxt = (origin: string): string => {
     "- List / Delete: `GET /api/projects/:id/webhooks`, `DELETE /api/projects/:id/webhooks/:webhookId`.",
     "- Safescript filters can return `{ log: true, notify: false, summary: \"...\" }` to log events cleanly without waking the agent.",
     "",
-    "## 3. Recurring Schedules",
-    "- List / Create / Delete: `GET /api/projects/:id/schedules`, `POST /api/projects/:id/schedules` (`name`, `prompt`, `intervalMinutes >= 5`), `DELETE /api/projects/:id/schedules/:scheduleId`.",
+    "## 3. Schedules (Recurring & One-Shot)",
+    "- List / Delete: `GET /api/projects/:id/schedules`, `DELETE /api/projects/:id/schedules/:scheduleId`.",
+    "- Create recurring: `POST /api/projects/:id/schedules` with `name`, `prompt`, `intervalMinutes >= 5`.",
+    "- Create one-shot future wakeup (auto-deletes after firing once): pass `oneShot: true` (or `intervalMinutes: 0`) with `inHours`, `delayMinutes`, or `firstRunAt` (epoch ms or ISO string).",
     "",
-    "## 4. Host-Scoped Vault HTTP Proxy",
+    "## 4. Token Usage Querying",
+    "- Query project usage & burn rate: `GET /api/projects/:id/usage` with optional `?hours=24`, `?days=7`, `?since=...`, `?until=...`, `?turns=20`, `?model=...`, `?harness=...`, `?includeBuckets=false`.",
+    "",
+    "## 5. Host-Scoped Vault HTTP Proxy",
     "- List secret names & allowed hosts (values are never returned): `GET /api/projects/:id/vault`.",
     "- Audit Vault proxy calls (recorded in Vault → Access log separately from the main Event Log): `GET /api/projects/:id/vault/logs` (`?limit=150&secret=NAME`).",
     "- Execute server-side HTTPS call with `{{SECRET_NAME}}` or `{{base64:SECRET_NAME:}}` substitution in HTTP headers, auth query params, `/bot{{SECRET}}/` paths, or top-level auth JSON/form body fields (`token`, `_token`, `api_key`, `apiKey`, `apiToken`, `secret`, `client_secret`, etc.): `POST /api/projects/:id/vault/proxy` with JSON `{\"url\":\"https://api.example.com/...\",\"method\":\"GET\",\"headers\":{},\"body\":null}` or raw streaming mode via `X-Declare-Proxy-Url`. Non-auth or nested body fields are never substituted and emit an error or warning (`x-declare-proxy-unsubstituted-placeholders` / `unsubstitutedPlaceholders`) if a known secret placeholder remains.",
     "",
-    "## 5. Cooperative TTL Locks",
+    "## 6. Cooperative TTL Locks",
     "- List / Acquire / Renew / Release: `GET /api/projects/:id/locks`, `POST /api/projects/:id/locks/{acquire,renew,release}`, `DELETE /api/projects/:id/locks/:scope`.",
     "",
     "## Related Docs",

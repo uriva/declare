@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildHarnessInvocation,
+  buildUsageQueryPath,
   collectAgyTranscriptUsageDelta,
   computeWakeDebounceMs,
   extractHarnessUsageFromStdout,
@@ -16,7 +17,13 @@ import {
   type WakeEventMsg,
 } from "../cli/declare";
 import { formatTokenCount, formatUsdCost } from "../src/lib/format";
-import { summarizeUsageRows } from "../worker/lib/usage";
+import {
+  buildProjectUsageQueryResult,
+  parseUsageTimestamp,
+  summarizeCompactUsage,
+  summarizeUsageRows,
+  type UsageDetailRow,
+} from "../worker/lib/usage";
 
 describe("formatTokenCount & formatUsdCost", () => {
   it("formats token counts compactly", () => {
@@ -795,5 +802,238 @@ describe("computeWakeDebounceMs", () => {
     expect(
       computeWakeDebounceMs([mk("webhook.received"), mk("manual.request")], 5_000),
     ).toBe(250);
+  });
+});
+
+describe("parseUsageTimestamp, summarizeCompactUsage & buildProjectUsageQueryResult", () => {
+  it("parses epoch ms, numeric strings, and ISO timestamps without rescaling synthetic ms", () => {
+    const syntheticMs = 100 * 24 * 60 * 60 * 1000;
+    expect(parseUsageTimestamp(syntheticMs)).toBe(syntheticMs);
+    expect(parseUsageTimestamp(String(syntheticMs))).toBe(syntheticMs);
+    expect(parseUsageTimestamp("2026-12-16T12:00:00Z")).toBe(
+      Date.parse("2026-12-16T12:00:00Z"),
+    );
+    expect(parseUsageTimestamp("")).toBeNull();
+    expect(parseUsageTimestamp(null)).toBeNull();
+    expect(parseUsageTimestamp(undefined)).toBeNull();
+    expect(parseUsageTimestamp(0)).toBeNull();
+    expect(parseUsageTimestamp(-500)).toBeNull();
+    expect(parseUsageTimestamp("not-a-date")).toBeNull();
+  });
+
+  it("computes compact burn windows (1h, 24h, 7d, allTime) with burn rates", () => {
+    const now = 100 * 24 * 60 * 60 * 1000;
+    const hour = 60 * 60 * 1000;
+    const day = 24 * hour;
+
+    const compact = summarizeCompactUsage(
+      [
+        {
+          harness: "agy",
+          model: "gemini-4-neon-medium",
+          inputTokens: 10_000,
+          cacheReadTokens: 100_000,
+          cacheWriteTokens: 0,
+          outputTokens: 2_000,
+          costUsd: 0.1,
+          createdAt: now - 20 * 60_000,
+        },
+        {
+          harness: "agy",
+          model: "gemini-4-neon-medium",
+          inputTokens: 5_000,
+          cacheReadTokens: 50_000,
+          cacheWriteTokens: 0,
+          outputTokens: 1_000,
+          costUsd: 0.05,
+          createdAt: now - 5 * hour,
+        },
+        {
+          harness: "claude",
+          model: "claude-sonnet-4",
+          inputTokens: 4_000,
+          cacheReadTokens: 10_000,
+          cacheWriteTokens: 0,
+          outputTokens: 1_000,
+          costUsd: 0.2,
+          createdAt: now - 3 * day,
+        },
+      ],
+      now,
+    );
+
+    expect(compact.lastTurnAt).toBe(now - 20 * 60_000);
+    expect(compact.last1h).toEqual({
+      turns: 1,
+      uncachedTokens: 12_000,
+      cachedTokens: 100_000,
+      totalTokens: 112_000,
+      costUsd: 0.1,
+      avgTokensPerTurn: 112_000,
+    });
+    expect(compact.last24h).toEqual({
+      turns: 2,
+      uncachedTokens: 18_000,
+      cachedTokens: 150_000,
+      totalTokens: 168_000,
+      costUsd: 0.15000000000000002,
+      avgTokensPerTurn: 84_000,
+      tokensPerHour: Math.round(168_000 / 24),
+    });
+    expect(compact.last7d).toEqual({
+      turns: 3,
+      uncachedTokens: 23_000,
+      cachedTokens: 160_000,
+      totalTokens: 183_000,
+      costUsd: 0.35000000000000003,
+      avgTokensPerTurn: 61_000,
+      tokensPerDay: Math.round(183_000 / 7),
+    });
+    expect(compact.allTime.totalTokens).toBe(183_000);
+  });
+
+  it("filters usage queries by hours, days, since/until, model, harness, turns, and includeBuckets", () => {
+    const now = 200 * 24 * 60 * 60 * 1000;
+    const hour = 60 * 60 * 1000;
+    const day = 24 * hour;
+
+    const rows: UsageDetailRow[] = [
+      {
+        id: "usg_1",
+        harness: "agy",
+        model: "gemini-4-neon-medium",
+        threadId: "thr_1",
+        inputTokens: 2_000,
+        cacheReadTokens: 20_000,
+        cacheWriteTokens: 0,
+        outputTokens: 500,
+        costUsd: null,
+        durationMs: 12_000,
+        subagentCount: 2,
+        createdAt: now - 30 * 60_000,
+      },
+      {
+        id: "usg_2",
+        harness: "agy",
+        model: "gemini-4-flash",
+        threadId: "thr_1",
+        inputTokens: 1_000,
+        cacheReadTokens: 5_000,
+        cacheWriteTokens: 0,
+        outputTokens: 300,
+        costUsd: null,
+        durationMs: 4_000,
+        subagentCount: 0,
+        createdAt: now - 6 * hour,
+      },
+      {
+        id: "usg_3",
+        harness: "claude",
+        model: "claude-sonnet-4",
+        threadId: "thr_2",
+        inputTokens: 4_000,
+        cacheReadTokens: 10_000,
+        cacheWriteTokens: 1_000,
+        outputTokens: 1_000,
+        costUsd: 0.25,
+        durationMs: 8_000,
+        subagentCount: 1,
+        createdAt: now - 3 * day,
+      },
+      {
+        id: "usg_4",
+        harness: "agy",
+        model: "gemini-4-neon-medium",
+        threadId: "thr_3",
+        inputTokens: 5_000,
+        cacheReadTokens: 30_000,
+        cacheWriteTokens: 0,
+        outputTokens: 1_000,
+        costUsd: null,
+        durationMs: null,
+        subagentCount: 0,
+        createdAt: now - 10 * day,
+      },
+    ];
+
+    // Unfiltered: omits window, returns recentTurns newest-first
+    const unfiltered = buildProjectUsageQueryResult(rows, undefined, now);
+    expect(unfiltered.window).toBeUndefined();
+    expect(unfiltered.totalMatchingTurns).toBe(4);
+    expect(unfiltered.recentTurns.map((t) => t.id)).toEqual([
+      "usg_1",
+      "usg_2",
+      "usg_3",
+      "usg_4",
+    ]);
+    expect(unfiltered.usage.hourly24h).toHaveLength(24);
+
+    // Filter by --hours 12 and includeBuckets=false
+    const last12h = buildProjectUsageQueryResult(
+      rows,
+      { hours: 12, includeBuckets: false },
+      now,
+    );
+    expect(last12h.usage.hourly24h).toBeUndefined();
+    expect(last12h.usage.daily14d).toBeUndefined();
+    expect(last12h.totalMatchingTurns).toBe(2);
+    expect(last12h.window).toBeDefined();
+    expect(last12h.window!.hours).toBe(12);
+    expect(last12h.window!.totals.turns).toBe(2);
+    expect(last12h.window!.totals.totalTokens).toBe(28_800);
+    expect(last12h.window!.totals.totalSubagents).toBe(2);
+    expect(last12h.window!.totals.avgDurationMs).toBe(8_000);
+    expect(last12h.window!.totals.tokensPerHour).toBe(Math.round(28_800 / 12));
+
+    // Filter by --days 5 and --model neon (substring match) and --turns 0
+    const modelFiltered = buildProjectUsageQueryResult(
+      rows,
+      { days: 5, model: "neon", turns: 0 },
+      now,
+    );
+    expect(modelFiltered.totalMatchingTurns).toBe(1);
+    expect(modelFiltered.recentTurns).toEqual([]);
+    expect(modelFiltered.window!.totals.totalTokens).toBe(22_500);
+
+    // Filter by --since / --until and --harness
+    const harnessWindow = buildProjectUsageQueryResult(
+      rows,
+      {
+        since: now - 4 * day,
+        until: now - 2 * day,
+        harness: "CLAUDE",
+      },
+      now,
+    );
+    expect(harnessWindow.totalMatchingTurns).toBe(1);
+    expect(harnessWindow.recentTurns[0].id).toBe("usg_3");
+    expect(harnessWindow.window!.totals.costUsd).toBeCloseTo(0.25);
+  });
+});
+
+describe("buildUsageQueryPath", () => {
+  it("constructs encoded usage query URLs from CLI flags", () => {
+    expect(buildUsageQueryPath("prj_abc", {})).toBe("/api/projects/prj_abc/usage");
+    expect(
+      buildUsageQueryPath("my slug", {
+        hours: "24",
+        turns: "10",
+        model: "neon",
+        harness: "agy",
+        "no-buckets": true,
+      }),
+    ).toBe(
+      "/api/projects/my%20slug/usage?hours=24&turns=10&model=neon&harness=agy&includeBuckets=false",
+    );
+    expect(
+      buildUsageQueryPath("prj_1", {
+        days: "7",
+        since: "2026-12-10T00:00:00Z",
+        until: "2026-12-16T00:00:00Z",
+        limit: "5",
+      }),
+    ).toBe(
+      "/api/projects/prj_1/usage?days=7&since=2026-12-10T00%3A00%3A00Z&until=2026-12-16T00%3A00%3A00Z&turns=5",
+    );
   });
 });

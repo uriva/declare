@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildHarnessInvocation,
+  buildScheduleCreateBody,
   buildWakePrompt,
   detectHarness,
   extractThreadId,
@@ -10,11 +13,13 @@ import { isAgentAuthor } from "../src/lib/format";
 import {
   ackProjectWakeEvents,
   acquireProjectLock,
+  advanceProjectSchedule,
   buildCliInstallPowerShellScript,
   buildCliInstallScript,
   buildLlmsTxt,
   checkExternalWakeStorm,
   claimProjectWatcher,
+  createProjectSchedule,
   executeWebhookSafescriptFilter,
   getProjectAgentState,
   heartbeatProjectWatcher,
@@ -822,5 +827,173 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     ]);
     expect(prompt).toContain("PRIORITY (token efficiency)");
     expect(prompt).toContain("dcl webhook update");
+  });
+
+  it("instructs Claire on usage inspection, pace expectations, prioritization, and self-timing in wake prompt and SKILL.md", () => {
+    const prompt = buildWakePrompt("prj_1", [
+      {
+        id: 10,
+        projectId: "prj_1",
+        kind: "manual.ping",
+        actor: "owner@example.com",
+        summary: "Manual ping",
+        payload: null,
+        createdAt: 1000,
+      },
+    ]);
+    expect(prompt).toContain("dcl usage --project prj_1");
+    expect(prompt).toContain("most important, highest-impact items first");
+    expect(prompt).toContain("expected work pace");
+    expect(prompt).toContain("--wait-hours");
+    expect(prompt).toContain("dcl schedule create --in-hours");
+
+    const skillMd = readFileSync(
+      resolve(process.cwd(), "skills/declare/SKILL.md"),
+      "utf8",
+    );
+    expect(skillMd).toContain("dcl usage");
+    expect(skillMd).toContain("Set pace expectations with the owner");
+    expect(skillMd).toContain("Do the most important things first");
+    expect(skillMd).toContain("Time yourself into the future if token burn is too high");
+    expect(skillMd).toContain("--wait-hours");
+    expect(skillMd).toContain("--in-hours");
+  });
+
+  it("supports one-shot future schedules (clamped, auto-deleted on fire) alongside recurring schedules", async () => {
+    const scheduleRows = new Map<string, Record<string, unknown>>();
+    const db = {
+      prepare(sql: string) {
+        const exec = (args: unknown[]) => ({
+          async run() {
+            if (sql.includes("INSERT INTO project_schedules")) {
+              scheduleRows.set(String(args[0]), {
+                id: args[0],
+                project_id: args[1],
+                name: args[2],
+                prompt: args[3],
+                interval_minutes: args[4],
+                next_run_at: args[5],
+                last_run_at: null,
+                enabled: 1,
+                created_by: args[6],
+                created_at: args[7],
+                updated_at: args[8],
+              });
+            } else if (sql.includes("UPDATE project_schedules")) {
+              const row = scheduleRows.get(String(args[3]));
+              if (row) {
+                row.last_run_at = args[0];
+                row.next_run_at = args[1];
+                row.updated_at = args[2];
+              }
+            } else if (sql.includes("DELETE FROM project_schedules WHERE id = ?")) {
+              scheduleRows.delete(String(args[0]));
+            }
+            return { success: true, meta: { changes: 1 } };
+          },
+        });
+        return { bind: (...args: unknown[]) => exec(args) };
+      },
+    } as unknown as D1Database;
+
+    const now = 1_700_000_000_000;
+    const oneShot = await createProjectSchedule(db, {
+      projectId: "prj_1",
+      name: "Resume later",
+      prompt: "Continue lower-priority backlog",
+      oneShot: true,
+      delayMinutes: 1, // clamps to MIN_SCHEDULE_INTERVAL_MINUTES (5m)
+      createdBy: "claire",
+      now,
+    });
+    expect(oneShot.intervalMinutes).toBe(0);
+    expect(oneShot.oneShot).toBe(true);
+    expect(oneShot.nextRunAt).toBe(now + 5 * 60_000);
+    expect(scheduleRows.has(oneShot.id)).toBe(true);
+
+    // Firing one-shot schedule deletes it automatically
+    const afterOneShot = await advanceProjectSchedule(db, oneShot, now + 5 * 60_000);
+    expect(afterOneShot).toBeNull();
+    expect(scheduleRows.has(oneShot.id)).toBe(false);
+
+    // Recurring schedule stays and advances nextRunAt
+    const recurring = await createProjectSchedule(db, {
+      projectId: "prj_1",
+      name: "Daily check",
+      prompt: "Check metrics",
+      intervalMinutes: 60,
+      createdBy: "claire",
+      now,
+    });
+    expect(recurring.oneShot).toBeUndefined();
+    const afterRecurring = await advanceProjectSchedule(db, recurring, now + 60 * 60_000);
+    expect(afterRecurring).toBe(now + 120 * 60_000);
+    expect(scheduleRows.has(recurring.id)).toBe(true);
+
+    // Upper clamp [30d] on one-shot firstRunAt
+    const farOneShot = await createProjectSchedule(db, {
+      projectId: "prj_1",
+      name: "Far wakeup",
+      prompt: "Check again",
+      oneShot: true,
+      firstRunAt: now + 90 * 24 * 60 * 60_000,
+      createdBy: "claire",
+      now,
+    });
+    expect(farOneShot.nextRunAt).toBe(now + 30 * 24 * 60 * 60_000);
+  });
+
+  it("builds schedule creation payloads cleanly for recurring and one-shot CLI flags", () => {
+    expect(
+      buildScheduleCreateBody({
+        name: "Daily check",
+        prompt: "Check metrics",
+        every: "1440",
+      }),
+    ).toEqual({
+      name: "Daily check",
+      prompt: "Check metrics",
+      intervalMinutes: 1440,
+    });
+
+    expect(
+      buildScheduleCreateBody({
+        name: "Pace pause",
+        prompt: "Resume backlog",
+        "in-hours": "12",
+      }),
+    ).toEqual({
+      name: "Pace pause",
+      prompt: "Resume backlog",
+      oneShot: true,
+      inHours: 12,
+    });
+
+    expect(
+      buildScheduleCreateBody({
+        name: "Quick pause",
+        prompt: "Recheck",
+        "in-minutes": "30",
+      }),
+    ).toEqual({
+      name: "Quick pause",
+      prompt: "Recheck",
+      oneShot: true,
+      delayMinutes: 30,
+    });
+
+    expect(
+      buildScheduleCreateBody({
+        name: "Morning check",
+        prompt: "Resume",
+        at: "2026-12-17T08:00:00Z",
+        once: true,
+      }),
+    ).toEqual({
+      name: "Morning check",
+      prompt: "Resume",
+      oneShot: true,
+      firstRunAt: "2026-12-17T08:00:00Z",
+    });
   });
 });

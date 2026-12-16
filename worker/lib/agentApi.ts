@@ -84,7 +84,9 @@ import {
   updateClaireRunStep,
 } from "./store";
 import {
-  getProjectUsageSummary,
+  getProjectUsageCompact,
+  parseUsageTimestamp,
+  queryProjectUsage,
   recordProjectUsage,
 } from "./usage";
 import {
@@ -113,6 +115,12 @@ export interface ControlPlaneDeps {
 const parseBoolFlag = (raw: unknown): boolean =>
   raw === true ||
   (typeof raw === "string" && raw.trim().toLowerCase() === "true");
+
+const parseOptionalNumber = (raw: unknown): number | undefined => {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+};
 
 const resolveAgentIdentity = (
   _c: AppContext,
@@ -164,6 +172,7 @@ export const handleAgentAction = async (
         webhooks,
         schedules,
         wakeEvents,
+        usage,
       ] = await Promise.all([
         getDocVersions(c.env.DB, project.id, 2),
         getIssuesWithComments(c.env.DB, project.id),
@@ -176,6 +185,7 @@ export const handleAgentAction = async (
         listProjectWebhooks(c.env.DB, project.id),
         listProjectSchedules(c.env.DB, project.id),
         listRecentWakeEvents(c.env.DB, project.id, 15),
+        getProjectUsageCompact(c.env.DB, project.id),
       ]);
 
       const latest = versions[0] ?? null;
@@ -193,6 +203,7 @@ export const handleAgentAction = async (
           webhooks,
           schedules,
           wakeEvents,
+          usage,
           options: {
             includeDocument:
               params.includeDocument !== undefined
@@ -299,6 +310,31 @@ export const handleAgentAction = async (
           includeProposedDocEdit: parseBoolFlag(params.includeProposedDocEdit),
         }),
       );
+    }
+
+    if (actionName === "read_usage") {
+      const includeBuckets =
+        params.includeBuckets !== undefined
+          ? params.includeBuckets !== false &&
+            String(params.includeBuckets).toLowerCase() !== "false"
+          : undefined;
+      const result = await queryProjectUsage(c.env.DB, project.id, {
+        hours: parseOptionalNumber(params.hours),
+        days: parseOptionalNumber(params.days),
+        since:
+          typeof params.since === "string" || typeof params.since === "number"
+            ? params.since
+            : undefined,
+        until:
+          typeof params.until === "string" || typeof params.until === "number"
+            ? params.until
+            : undefined,
+        model: typeof params.model === "string" ? params.model : undefined,
+        harness: typeof params.harness === "string" ? params.harness : undefined,
+        turns: parseOptionalNumber(params.turns ?? params.limit),
+        includeBuckets,
+      });
+      return c.json(result);
     }
 
     if (actionName === "open_issue") {
@@ -1672,24 +1708,47 @@ export const registerControlPlaneRoutes = (
       name?: string;
       prompt?: string;
       intervalMinutes?: number;
-      firstRunAt?: number | null;
+      oneShot?: boolean;
+      delayMinutes?: number;
+      inMinutes?: number;
+      waitHours?: number;
+      inHours?: number;
+      firstRunAt?: number | string | null;
       agentName?: string;
     };
     const createdBy = body.agentName || c.req.header("x-declare-agent") || c.get("userEmail");
+    const firstRunAt = parseUsageTimestamp(body.firstRunAt);
+    const rawDelayMins = parseOptionalNumber(body.delayMinutes ?? body.inMinutes);
+    const rawDelayHours = parseOptionalNumber(body.waitHours ?? body.inHours);
+    const delayMinutes =
+      rawDelayMins != null && rawDelayMins > 0
+        ? rawDelayMins
+        : rawDelayHours != null && rawDelayHours > 0
+          ? rawDelayHours * 60
+          : undefined;
+    const isOneShot =
+      body.oneShot === true ||
+      body.intervalMinutes === 0 ||
+      (body.intervalMinutes === undefined &&
+        (delayMinutes != null || firstRunAt != null));
     try {
       const schedule = await createProjectSchedule(c.env.DB, {
         projectId: access.project.id,
         name: body.name ?? "",
         prompt: body.prompt ?? "",
-        intervalMinutes: Number(body.intervalMinutes ?? 60),
-        firstRunAt: body.firstRunAt ?? null,
+        intervalMinutes: isOneShot ? 0 : Number(body.intervalMinutes ?? 60),
+        oneShot: isOneShot,
+        delayMinutes,
+        firstRunAt,
         createdBy,
       });
       await appendEvent(c.env.DB, {
         projectId: access.project.id,
         actor: sanitizeAgentName(createdBy, c.get("userEmail")),
         action: "schedule.created",
-        summary: `Created schedule "${schedule.name}" (every ${schedule.intervalMinutes}m)`,
+        summary: schedule.oneShot
+          ? `Scheduled one-shot wakeup "${schedule.name}"`
+          : `Created schedule "${schedule.name}" (every ${schedule.intervalMinutes}m)`,
         targetType: "schedule",
         targetId: schedule.id,
       });
@@ -1938,8 +1997,16 @@ export const registerControlPlaneRoutes = (
   app.get("/api/projects/:id/usage", async (c) => {
     const access = await deps.getProjectAccess(c, c.req.param("id"));
     if (!access) return c.json({ error: "Project not found" }, 404);
-    const usage = await getProjectUsageSummary(c.env.DB, access.project.id);
-    return c.json({ usage });
+    return handleAgentAction(c, deps, access.project, "read_usage", {
+      hours: c.req.query("hours"),
+      days: c.req.query("days"),
+      since: c.req.query("since"),
+      until: c.req.query("until"),
+      model: c.req.query("model"),
+      harness: c.req.query("harness"),
+      turns: c.req.query("turns") ?? c.req.query("limit"),
+      includeBuckets: c.req.query("includeBuckets"),
+    });
   });
 
   app.post("/api/projects/:id/usage", async (c) => {

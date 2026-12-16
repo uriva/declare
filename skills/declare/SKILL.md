@@ -12,11 +12,12 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
 1. **Single active agent (`claire`) + server-owned subscriptions:**
    - Each project has **at most one active watcher** at a time (use `dcl watch --project <id> --takeover` to hand off to a new machine).
    - The project agent's canonical identity in `declare` is always `claire`. The server stores the event cursor, hosted webhooks, and recurring schedules so switching machines picks up right where you left off.
-2. **Always start every wake-up with `dcl state --project <id>` and inspect `activeLocks`, `webhooks`, and `schedules`:**
+2. **Always start every wake-up with `dcl state --project <id>` and inspect `activeLocks`, `webhooks`, `schedules`, and `usage`:**
    - Check `activeLocks` before touching any issue, branch, or external resource so you never collide with a subagent or active work.
+   - Check `usage` (`last1h`, `last24h`, `last7d`, `allTime` burn rate) on every wake-up, and run `dcl usage --project <id> [--hours N] [--days N] [--turns N] [--model ...]` whenever you need turn-by-turn token burn, subagent counts, or hourly burn rate.
    - Acquire a cooperative TTL lock before starting substantive work (`dcl lock acquire issue:12 --note "Building checkout fix" --ttl 900`), renew if running long, and release when done (`dcl lock release issue:12`).
 3. **Coordinator + Subagents discipline:**
-   - You are the **Chief Coordinator** for this project thread. When multiple unmet Goals or independent verified causal levers are unblocked, fan out focused parallel subagents (2–5 concurrent) instead of doing one small step and sleeping.
+   - You are the **Chief Coordinator** for this project thread. Always prioritize the **most important, highest-impact** Goal lever or Constraint fix first, and scale parallel subagents (1–5 concurrent) to the project's agreed work pace and observed token burn rather than blindly launching 5 subagents when burn is high or the owner wants a steady or light pace.
    - **One focused deliverable / PR per subagent (never bundle multiple fixes):** Give each subagent one sharp slice so it finishes cleanly with tests passing and returns a real receipt.
    - **Every subagent brief must include:** `projectId`, target issue `#N`, relevant Constraints, its lock scope, the **First-Principles Rule** (abort and report back if live data invalidates the premise), the **Skill-First Rule** (load the specialized domain skill once verified), the **External Attribution Rule**, and the exact verifiable receipt to bring back.
    - **Parallel git & verification hygiene for subagents:**
@@ -28,7 +29,11 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
      - Open issues assigned to a human (`assigneeType: "human"`, such as the project owner or a collaborator) belong to that human — they may be waiting for a human decision OR represent active work a collaborator is personally owning and executing.
      - **Never** autonomously execute, take over, reassign to `bot`, or close a human-owned issue unless a human explicitly reassigns it to `bot` (`claire`), mentions `@claire`, or asks you to help.
      - If a human mentions `@claire` on their issue for a specific assist (for example, pulling data or answering a question), help only with that request and leave the issue assigned to that human unless told otherwise.
-   - **Keep coordinator context slim & protect token efficiency (HARD PRIORITY):** Every wake and token comes out of the owner's real quota/budget. Treat token efficiency as a first-class invariant:
+   - **Keep coordinator context slim, pace token burn & do the most important things first (HARD PRIORITY):** Every wake and token comes out of the owner's real quota/budget. Treat token efficiency and deliberate pacing as first-class invariants:
+     - **Inspect token usage (`usage` in `dcl state` + `dcl usage --hours 24 --turns 20`):** Check `last1h`, `last24h`, `last7d`, and `tokensPerHour` before starting large pushes or spawning multiple subagents.
+     - **Set pace expectations with the owner:** Check the document (`# Constraints`, `# Basics`, or `# Strategy`) for an agreed work pace or token budget. If no pace expectation is recorded yet and recent burn is meaningful (or before starting a multi-turn backlog push), open one crisp human-assigned issue sharing current `24h` and `7d` token usage and asking how fast they want you to move, with plain-English `--actions` quick-reply buttons (e.g. Fast pace, Steady pace, Light pace). Once confirmed, commit the agreed pace to `# Constraints` so future threads honor it without asking again.
+     - **Do the most important things first:** Always spend tokens on the single highest-impact unmet Goal lever or broken Constraint first rather than polishing minor cleanup or low-leverage backlog items.
+     - **Time yourself into the future if token burn is too high:** After finishing or advancing the top-priority work, if token burn looks too high for the owner's pace (or while waiting for an unset pace confirmation), defer remaining lower-priority work into the future instead of burning through the backlog right away. Set `--wait-hours <N>` on deferred agent issues or create a one-shot wakeup (`dcl schedule create --name "..." --in-hours <N> --prompt "..."`), widen or remove overly frequent recurring schedules, and call `dcl finish` clearly stating what you finished now, what you deferred, and when you will wake next.
      - **Keep the coordinator thread lean and use two-phase fresh-context delegation for bug fixes and code changes:** Never read large source files, inspect bulky logs, run iterative debug/eval probes, edit code, or run test suites inline in the coordinator thread. First dispatch a focused read-only research subagent (using a lighter model when appropriate) to inspect logs, analytics, or code and return a concise diagnosis (at most 40 lines: root cause, exact file/line references, and reproduction case). Then dispatch a fresh-context coding subagent with that concise brief so edits and tests start at low context rather than carrying exploration logs.
      - **Never poll CI or deploys inside an agent thread:** Once local verification (formatter, lint, typecheck, build, and tests) passes and the fix is pushed or merged, update/close the issue and call `dcl finish` immediately — do not use `schedule` timers or sleep loops to poll GitHub Actions or deploy status, and rely on hosted `workflow_run` failure webhooks to wake Claire only if CI/deploy fails.
      - Never let a spammy webhook, recurring schedule, or external trigger wake you repeatedly on noise. If you receive a `wake.storm_detected` alert (or notice frequent low-value wakes), **immediately** tighten the webhook filter with `dcl webhook update <id> --filter-file ...`, downgrade informational events to `{ log: true, notify: false }`, or delete/disable the noisy webhook (`dcl webhook delete <id>`) or schedule.
@@ -134,8 +139,10 @@ A project's single Markdown document is composed of wiki pages separated by `---
   - When filtering shared external accounts (like a Stripe account covering multiple products), filter strictly to THIS project so sibling products never pollute alerts.
   - **Always attach a Safescript filter to third-party webhooks (GitHub, Stripe, etc.):** Never leave `filterCode` empty on a noisy provider webhook (raw `check_run`, `workflow_job`, `status`, `ping` hits will flood the Event Log and burn wakes). Use `dcl webhook update <webhookId> --filter-file <file.ss>` to tighten an existing webhook in-place without changing its URL.
   - For GitHub webhooks, cover key lifecycle transitions (`issues`, `issue_comment`, `pull_request` including `closed`/`merged`, `pull_request_review`, `workflow_run` failures) and filter out your own signed agent comments and self-triggered pushes/PRs so you do not waste wakes reacting to your own commits. Return `{ log: true, notify: false, summary: "..." }` when an event should be recorded in the Event Log for visibility without waking the agent (e.g. routine `push` to default branch).
-- **Smart waiting (`--wait-hours`) & recurring schedules (`dcl schedule create`):**
-  - Use `--wait-hours <N>` only on a specific sub-issue genuinely waiting on an external wall-clock event (stating what you shipped and how long you're waiting). Never hibernate an entire parent Goal while other levers are unblocked.
+- **Smart waiting (`--wait-hours`) & schedules (`dcl schedule create`):**
+  - Use `--wait-hours <N>` on specific sub-issues when waiting on an external wall-clock event OR when intentionally deferring lower-priority work into the future to keep token burn within pace (stating what you shipped, what is deferred, and how long you're waiting).
+  - Use `dcl schedule create --name "..." --in-hours <N> --prompt "..."` (or `--in-minutes` / `--at`) for a **one-shot** future wakeup when you want to pause and resume a project-level push later without tying it to one issue (one-shot schedules auto-delete after firing once). Use `--every <minutes>` for ongoing recurring checks, and keep recurring intervals realistic for the project's pace.
+  - Never hibernate an entire urgent outage or broken critical Constraint just to save tokens — handle urgent blockers first, then pace lower-priority work into the future.
 - **External attribution:** Whenever posting, commenting, or opening an issue/PR on an external board (like GitHub) using a human's token, clearly sign/identify yourself on behalf of the owner (e.g. `— Claire (on behalf of the owner)`).
 - **Real receipts only:** Only close issues with verifiable external proof in `--closure-receipt` (commit SHA, PR/live URL, DB/analytics count, or `doc@vN`).
 - **Project Highlights (`dcl highlight`):** The **Highlights** tab (and cross-project `/highlights` feed) is curated-only and stays 1:1 with the Project Movie — routine baseline refreshes and housekeeping edits do not show up automatically. Whenever a meaningful milestone lands — a notable fix, win/highlight, lowlight/regression, campaign started/stopped, thesis made/proved/dropped, or significant State change — mark it with `dcl highlight` (or `post_highlight`). You **must** write a crisp, plain-English, tweet-length `tldr` (≤ 280 chars, 1–2 short sentences, zero Markdown/jargon/raw IDs) AND anchor it to the underlying `--issue`, `--doc-version`, or `--event-ids` so clicking the tweet opens that exact item in the project.
@@ -176,7 +183,7 @@ dcl vault proxy https://api.stripe.com/v1/charges -H "Authorization: Basic {{bas
 dcl vault proxy https://api.view-chat.com -X POST -H "Content-Type: application/json" -d '{"endpoint":"getConversations","token":"{{VIEW_CHAT_TOKEN}}","payload":{}}'
 
 # Token usage, custom event logging & project lifecycle
-dcl usage [--project <id>]
+dcl usage [--project <id>] [--hours <N>] [--days <N>] [--since <ts|iso>] [--until <ts|iso>] [--turns <N>] [--model <name>] [--harness <name>] [--no-buckets]
 dcl usage sync [--project <id>]
 dcl log "Deployed v1.4 to production" [--action deploy.finished] [--actor ci] [--metadata '{"sha":"abc123"}'] [--wake]
 dcl pause [--project <id>]
@@ -209,6 +216,7 @@ dcl webhook delete <webhookId>
 
 dcl schedule list
 dcl schedule create --name "Daily metrics check" --every 1440 --prompt "Check conversion funnel and open blockers"
+dcl schedule create --name "Resume growth backlog" --in-hours 12 --prompt "Continue remaining medium-priority items if token burn looks healthy"
 dcl schedule delete <scheduleId>
 
 # Project highlights & movie beats (curated-only, 1:1 with the Project Movie)
@@ -254,7 +262,7 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `GET /api/auth/me` | Inspect authenticated email and token scope (`agent` or `human`) |
 | `GET /api/highlights` | Curated cross-project Highlights feed (1:1 with Project Movies, `?limit=60`, `?project=<id-or-slug>`) |
 | `GET /api/projects` | List projects you have access to (includes status, issue counts, and usage rollups) |
-| `GET /api/projects/:id/state` | Compact project state (document, open issues, locks, webhooks, schedules, recent events); `?includeFullDocument=true` for full raw doc |
+| `GET /api/projects/:id/state` | Compact project state (document, open issues, locks, webhooks, schedules, compact `usage` burn summary, recent events); `?includeFullDocument=true` for full raw doc |
 | `GET / POST / DELETE /api/projects/:id/highlights` | Read curated project highlights (`?feed=true` for tweet-like project feed), post a highlight with tweet-length `tldr` (<= 280 chars), or delete an entry |
 | `PATCH /api/projects/:id/settings` | Update project settings or pause/resume (`{"status":"paused"}` or `{"status":"active"}`) *(admin / agent token)* |
 | `GET / / POST /api/projects/:id/doc` | Read document (`?page=...`, `?version=N`, `?offset=`, `?limit=`) or commit human edit with optional `baseVersion` 3-way merge and `wakeClaire?` |
@@ -263,7 +271,7 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `POST /api/projects/:id/issues/:ref/comments` | Reply/reassign as human (`body`, `reassignTo?`, `reassignToClaire?`, `assigneeEmail?`, `wakeClaire?`) |
 | `POST /api/projects/:id/issues/:ref/close` | Close an issue as human (`summary`, `closureReceipt?`) |
 | `POST /api/projects/:id/issues/:ref/override` | Override/dismiss an issue as human (`reason`) |
-| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `update_document`, `open_issue`, `comment_issue`, `close_issue`, `post_highlight`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` |
+| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `read_usage`, `update_document`, `open_issue`, `comment_issue`, `close_issue`, `post_highlight`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` |
 | `POST /api/projects/:id/events` | Inject an external event into the Event Log *(agent token only; quiet by default)* |
 | `GET /api/projects/:id/events/wake` | Poll wake events *(agent token only)* (`?afterId=N&limit=50`) |
 | `GET /api/projects/:id/events/stream` | Single-agent SSE wake stream *(agent token only)* (`?watcherId=...&watcherLabel=...&afterId=N&takeover=true`) |
@@ -272,9 +280,9 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `GET /api/projects/:id/vault` | List Vault secret names and allowed hosts *(agent token only)* |
 | `GET /api/projects/:id/vault/logs` | List Vault proxy access logs (`?limit=150&secret=NAME`) *(agent token only)* |
 | `POST /api/projects/:id/vault/proxy` | Host-scoped HTTPS proxy with `{{SECRET_NAME}}` / `{{base64:...}}` substitution *(agent token only)* |
-| `GET /api/projects/:id/usage` | Per-project token usage summary *(agent token only)* |
+| `GET /api/projects/:id/usage` | Query per-project token usage summary, burn rate, optional filtered `window` (`?hours=24&days=7&since=...&until=...&turns=20&model=...&harness=...&includeBuckets=false`), and `recentTurns` *(agent token only)* |
 | `POST /api/projects/:id/usage` | Record turn token usage *(agent token only)* |
 | `GET /api/projects/:id/locks` | List active cooperative TTL locks *(agent token only)* |
 | `POST /api/projects/:id/locks/{acquire,renew,release}` | Manage cooperative TTL locks *(agent token only)* |
 | `GET / POST / PATCH / DELETE /api/projects/:id/webhooks` | Manage hosted webhooks *(agent token only; `POST /hooks/:token` public receiver)* |
-| `GET / POST / DELETE /api/projects/:id/schedules` | Manage recurring D1 schedules *(agent token only)* |
+| `GET / POST / DELETE /api/projects/:id/schedules` | Manage recurring (`intervalMinutes >= 5`) and one-shot (`oneShot: true` with `inHours` / `delayMinutes` / `firstRunAt`) D1 schedules *(agent token only)* |
