@@ -16,6 +16,8 @@ import {
   buildMovieHighlightsFromFeed,
   buildProjectHighlightsFeed,
   formatHighlightTargetLabel,
+  groupBucketItemsByProject,
+  groupHighlightsByTimeBucket,
   HIGHLIGHT_KINDS,
   resolveHighlightClickTarget,
   sanitizeHighlightInput,
@@ -433,6 +435,90 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     });
     expect(logMap.has("evt_doc2")).toBe(true);
     expect(logMap.has("evt_issue3_close")).toBe(true);
+  });
+
+  it("groups highlights into local time buckets and clusters nearby updates by project", () => {
+    const now = new Date(2026, 11, 16, 14, 0, 0).getTime();
+    const startOfToday = new Date(2026, 11, 16, 0, 0, 0).getTime();
+    const DAY = 86_400_000;
+
+    const makeItem = (
+      id: string,
+      projectId: string,
+      timestamp: number,
+    ): HighlightFeedItem => ({
+      id,
+      type: "highlight",
+      source: "explicit",
+      kind: "highlight",
+      badge: "Highlight",
+      projectId,
+      projectSlug: projectId,
+      projectName: projectId,
+      timestamp,
+      author: "claire",
+      title: `Title ${id}`,
+      tldr: `TL;DR for ${id}`,
+    });
+
+    const items: HighlightFeedItem[] = [
+      makeItem("t1", "alpha", startOfToday + 9 * 3600_000),
+      makeItem("y1", "alpha", startOfToday - 3 * 3600_000),
+      makeItem("y2", "beta", startOfToday - 6 * 3600_000),
+      makeItem("y3", "alpha", startOfToday - 10 * 3600_000),
+      makeItem("tw1", "gamma", startOfToday - 4 * DAY),
+      // last_week intentionally empty to verify empty buckets are omitted
+      makeItem("tm1", "beta", startOfToday - 20 * DAY),
+      makeItem("o1", "alpha", startOfToday - 35 * DAY),
+      makeItem("o2", "alpha", startOfToday - 38 * DAY), // within 7d of o1 -> same cluster
+      makeItem("o3", "alpha", startOfToday - 60 * DAY), // >7d earlier than o2 -> separate cluster
+    ];
+
+    const buckets = groupHighlightsByTimeBucket(items, now);
+    expect(buckets.map((b) => b.key)).toEqual([
+      "today",
+      "yesterday",
+      "this_week",
+      "this_month",
+      "older",
+    ]);
+    expect(buckets.map((b) => b.label)).toEqual([
+      "Today",
+      "Yesterday",
+      "This week",
+      "This month",
+      "Older",
+    ]);
+    expect(buckets[1].items.map((i) => i.id)).toEqual(["y1", "y2", "y3"]);
+
+    // Empty buckets (like last_week above) are omitted; full bucket sequence includes Last week
+    const withLastWeek = groupHighlightsByTimeBucket(
+      [...items, makeItem("lw1", "alpha", startOfToday - 10 * DAY)],
+      now,
+    );
+    expect(withLastWeek.map((b) => b.label)).toEqual([
+      "Today",
+      "Yesterday",
+      "This week",
+      "Last week",
+      "This month",
+      "Older",
+    ]);
+
+    // Within Yesterday: alpha's interleaved y1 and y3 collect together under alpha's newest slot, leaving beta as singleton
+    const yClusters = groupBucketItemsByProject(buckets[1].items, "yesterday");
+    expect(yClusters).toHaveLength(2);
+    expect(yClusters[0].projectId).toBe("alpha");
+    expect(yClusters[0].latestTimestamp).toBe(startOfToday - 3 * 3600_000);
+    expect(yClusters[0].items.map((i) => i.id)).toEqual(["y1", "y3"]);
+    expect(yClusters[1].projectId).toBe("beta");
+    expect(yClusters[1].items.map((i) => i.id)).toEqual(["y2"]);
+
+    // Within Older: o1 and o2 (3d apart) cluster together, while o3 (22d earlier) stays in a second cluster
+    const olderClusters = groupBucketItemsByProject(buckets[4].items, "older");
+    expect(olderClusters).toHaveLength(2);
+    expect(olderClusters[0].items.map((i) => i.id)).toEqual(["o1", "o2"]);
+    expect(olderClusters[1].items.map((i) => i.id)).toEqual(["o3"]);
   });
 });
 

@@ -34,7 +34,6 @@ interface AssignedIssuesPageProps {
   onOpenFeedProject?: (projectId: string, tab?: WorkspaceTab) => void;
   onOpenFeedItem?: (item: HighlightFeedItem) => void;
   onPrefetchFeedItem?: (item: HighlightFeedItem) => void;
-  onDeleteHighlight?: (projectId: string, highlightId: string) => Promise<void>;
   issues: AssignedIssueSummary[];
   projects?: ProjectSummary[];
   projectsCount: number;
@@ -93,7 +92,6 @@ export const AssignedIssuesPage = ({
   onOpenFeedProject,
   onOpenFeedItem,
   onPrefetchFeedItem,
-  onDeleteHighlight,
   issues,
   projects = [],
   projectsCount,
@@ -314,7 +312,6 @@ export const AssignedIssuesPage = ({
             onOpenItem={onOpenFeedItem}
             onOpenProject={onOpenFeedProject}
             onPrefetchItem={onPrefetchFeedItem}
-            onDeleteHighlight={onDeleteHighlight}
             onNewProject={onNewProject}
           />
         </main>

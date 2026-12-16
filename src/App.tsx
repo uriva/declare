@@ -30,7 +30,6 @@ import type {
   AssignedIssueSummary,
   BillingStatus,
   HighlightFeedItem,
-  HighlightKind,
   ProjectDetail,
   ProjectSummary,
 } from "./types";
@@ -1696,62 +1695,6 @@ export const App = () => {
     }
   };
 
-  const handleCreateHighlight = async (input: {
-    kind: HighlightKind;
-    tldr: string;
-  }) => {
-    if (!project) return;
-    const { highlight } = await api.createHighlight(project.id, input);
-    setDetail((prev) =>
-      prev && prev.project.id === project.id
-        ? { ...prev, highlights: [highlight, ...(prev.highlights ?? [])] }
-        : prev,
-    );
-    updateCachedProjectDetail(detailCacheRef.current, project.id, (cached) => ({
-      ...cached,
-      highlights: [highlight, ...(cached.highlights ?? [])],
-    }));
-    flash("Highlight posted");
-    void loadDetail(project.id, false).catch(() => {});
-  };
-
-  const handleDeleteHighlight = async (
-    targetProjectId: string,
-    highlightId: string,
-  ) => {
-    await api.deleteHighlight(targetProjectId, highlightId);
-    setDetail((prev) =>
-      prev && prev.project.id === targetProjectId
-        ? {
-            ...prev,
-            highlights: (prev.highlights ?? []).filter(
-              (h) => h.id !== highlightId,
-            ),
-          }
-        : prev,
-    );
-    updateCachedProjectDetail(
-      detailCacheRef.current,
-      targetProjectId,
-      (cached) => ({
-        ...cached,
-        highlights: (cached.highlights ?? []).filter(
-          (h) => h.id !== highlightId,
-        ),
-      }),
-    );
-    setUnifiedFeedItems((prev) =>
-      prev.filter((item) => item.highlightId !== highlightId),
-    );
-    flash("Removed highlight");
-    if (selectedId === targetProjectId) {
-      void loadDetail(targetProjectId, false).catch(() => {});
-    }
-    if (isCrossProjectViewRef.current) {
-      void loadUnifiedFeed(unifiedFeedLimitRef.current);
-    }
-  };
-
   const handleJumpToIssue = (target: AssignedIssueSummary) => {
     const resolvedSlug =
       projects.find((p) => p.id === target.projectId)?.slug ??
@@ -2669,7 +2612,6 @@ export const App = () => {
               item.issueNumber ?? item.issueNumbers?.[0] ?? null,
             )
           }
-          onDeleteHighlight={handleDeleteHighlight}
           issues={mergedAssignedIssues}
           projects={projects}
           projectsCount={projects.length}
@@ -2916,8 +2858,6 @@ export const App = () => {
               <HighlightsFeed
                 mode="project"
                 items={projectFeedItems}
-                projectId={project.id}
-                isKilled={project.status === "killed"}
                 onOpenItem={handleOpenHighlightItem}
                 onOpenProject={(targetProjectId, tab) => {
                   if (targetProjectId === project.id && tab) {
@@ -2926,8 +2866,6 @@ export const App = () => {
                     handleSelectProject(targetProjectId, tab ?? "highlights");
                   }
                 }}
-                onCreateHighlight={handleCreateHighlight}
-                onDeleteHighlight={handleDeleteHighlight}
               />
             )}
 

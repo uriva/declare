@@ -6,12 +6,9 @@ import type {
   BillingStatus,
   DocVersion,
   HighlightFeedItem,
-  HighlightKind,
   Issue,
-  MovieHighlightMetric,
   Project,
   ProjectDetail,
-  ProjectHighlight,
   ProjectLock,
   ProjectMember,
   ProjectMemberRole,
@@ -155,34 +152,6 @@ export const api = {
       `/api/highlights${suffix}`,
     );
   },
-  createHighlight: (
-    projectId: string,
-    input: {
-      kind: HighlightKind;
-      tldr: string;
-      title?: string | null;
-      badge?: string | null;
-      body?: string | null;
-      issueNumber?: number | null;
-      docVersion?: number | null;
-      linkUrl?: string | null;
-      linkLabel?: string | null;
-      eventIds?: string[] | null;
-      metric?: MovieHighlightMetric | null;
-    },
-  ) =>
-    request<{ highlight: ProjectHighlight }>(
-      `/api/projects/${projectId}/highlights`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    ),
-  deleteHighlight: (projectId: string, highlightId: string) =>
-    request<{ ok: boolean }>(
-      `/api/projects/${projectId}/highlights/${encodeURIComponent(highlightId)}`,
-      { method: "DELETE" },
-    ),
   createProject: (input: { name: string; initialContent?: string }) =>
     request<{ project: Project }>("/api/projects", {
       method: "POST",

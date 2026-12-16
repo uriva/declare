@@ -900,3 +900,119 @@ export const buildMovieHighlightsFromFeed = (
     sourceEventCount: projectItems.length,
   };
 };
+
+const DAY_MS = 86_400_000;
+const OLDER_CLUSTER_WINDOW_MS = 7 * DAY_MS;
+
+export type HighlightTimeBucketKey =
+  | "today"
+  | "yesterday"
+  | "this_week"
+  | "last_week"
+  | "this_month"
+  | "older";
+
+export interface HighlightTimeBucket {
+  key: HighlightTimeBucketKey;
+  label: string;
+  items: HighlightFeedItem[];
+}
+
+const TIME_BUCKET_DEFS: ReadonlyArray<{
+  key: HighlightTimeBucketKey;
+  label: string;
+}> = [
+  { key: "today", label: "Today" },
+  { key: "yesterday", label: "Yesterday" },
+  { key: "this_week", label: "This week" },
+  { key: "last_week", label: "Last week" },
+  { key: "this_month", label: "This month" },
+  { key: "older", label: "Older" },
+];
+
+const classifyTimeBucket = (
+  timestamp: number,
+  startOfToday: number,
+): HighlightTimeBucketKey => {
+  if (timestamp >= startOfToday) return "today";
+  if (timestamp >= startOfToday - DAY_MS) return "yesterday";
+  if (timestamp >= startOfToday - 6 * DAY_MS) return "this_week";
+  if (timestamp >= startOfToday - 13 * DAY_MS) return "last_week";
+  if (timestamp >= startOfToday - 29 * DAY_MS) return "this_month";
+  return "older";
+};
+
+/** Groups feed items into local-calendar recency sections, omitting empty sections. */
+export const groupHighlightsByTimeBucket = (
+  items: HighlightFeedItem[],
+  now = Date.now(),
+): HighlightTimeBucket[] => {
+  if (items.length === 0) return [];
+  const nowDate = new Date(now);
+  const startOfToday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+  ).getTime();
+
+  const byKey = new Map<HighlightTimeBucketKey, HighlightFeedItem[]>();
+  for (const item of items) {
+    const key = classifyTimeBucket(item.timestamp, startOfToday);
+    const list = byKey.get(key) ?? [];
+    list.push(item);
+    byKey.set(key, list);
+  }
+
+  const result: HighlightTimeBucket[] = [];
+  for (const def of TIME_BUCKET_DEFS) {
+    const list = byKey.get(def.key);
+    if (list && list.length > 0) {
+      result.push({ key: def.key, label: def.label, items: list });
+    }
+  }
+  return result;
+};
+
+export interface HighlightProjectCluster {
+  key: string;
+  projectId: string;
+  projectSlug: string;
+  projectName: string;
+  latestTimestamp: number;
+  items: HighlightFeedItem[];
+}
+
+/** Collects same-project updates within a bucket (or 7d window in Older) under the project's newest entry. */
+export const groupBucketItemsByProject = (
+  items: HighlightFeedItem[],
+  bucketKey: HighlightTimeBucketKey,
+): HighlightProjectCluster[] => {
+  const maxWindowMs =
+    bucketKey === "older" ? OLDER_CLUSTER_WINDOW_MS : Number.POSITIVE_INFINITY;
+  const clusters: HighlightProjectCluster[] = [];
+  const latestClusterIdxByProject = new Map<string, number>();
+
+  for (const item of items) {
+    const existingIdx = latestClusterIdxByProject.get(item.projectId);
+    if (existingIdx !== undefined) {
+      const cluster = clusters[existingIdx];
+      const prevItem = cluster.items[cluster.items.length - 1];
+      if (Math.abs(prevItem.timestamp - item.timestamp) <= maxWindowMs) {
+        cluster.items.push(item);
+        continue;
+      }
+    }
+    const nextIdx = clusters.length;
+    clusters.push({
+      key: `${bucketKey}:${item.projectId}:${item.id}`,
+      projectId: item.projectId,
+      projectSlug: item.projectSlug,
+      projectName: item.projectName,
+      latestTimestamp: item.timestamp,
+      items: [item],
+    });
+    latestClusterIdxByProject.set(item.projectId, nextIdx);
+  }
+
+  return clusters;
+};
