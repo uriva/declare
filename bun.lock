@@ -6,7 +6,7 @@
       "name": "declare",
       "dependencies": {
         "@uri/safescript": "npm:@jsr/uri__safescript",
-        "@uriv/vault": "^0.1.0",
+        "@uriv/vault": "^0.2.0",
         "hono": "^4.12.8",
         "lucide-react": "^0.511.0",
         "mermaid": "^12.4.1",
@@ -444,7 +444,7 @@
 
     "@uri/safescript": ["@jsr/uri__safescript@0.1.57", "https://npm.jsr.io/~/11/@jsr/uri__safescript/0.1.57.tgz", { "dependencies": { "@noble/curves": "^2.4.0", "@noble/hashes": "^2.4.0", "@noble/post-quantum": "^0.7.1", "zod": "^3.25.42" } }, "sha512-ryS3It2IX5PDgaBFnDlEefYp9ixpeKvmGoj/Et8Pnt3VZ1nsgv3U6xuoiGy0A0iDinXB9UesnfxwZpa3WZ7n9w=="],
 
-    "@uriv/vault": ["@uriv/vault@0.1.0", "", { "peerDependencies": { "ws": "^8.0.0" }, "optionalPeers": ["ws"] }, "sha512-dJISyZee7L76E+Ugwy/6rRxtIC1q+CEARsO4FaSXfjL1OfNyP63OJ+Jm2H09yaIhidy2G+ov7HTANfmTSGd65w=="],
+    "@uriv/vault": ["@uriv/vault@0.2.0", "", { "peerDependencies": { "ws": "^8.0.0" }, "optionalPeers": ["ws"] }, "sha512-vcXMOEMsTJj4xPyB36qax1hNXtJdS+zL77WxghWczJvXnv9ygc4j+JpqZFCxw13NtYjABvpvV6TUYolulEcZSA=="],
 
     "@vitejs/plugin-react": ["@vitejs/plugin-react@4.7.0", "", { "dependencies": { "@babel/core": "^7.28.0", "@babel/plugin-transform-react-jsx-self": "^7.27.1", "@babel/plugin-transform-react-jsx-source": "^7.27.1", "@rolldown/pluginutils": "1.0.0-beta.27", "@types/babel__core": "^7.20.5", "react-refresh": "^0.17.0" }, "peerDependencies": { "vite": "^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0" } }, "sha512-gUu9hwfWvvEDBBmgtAowQCojwZmJ5mcLn3aufeCsitijs3+f2NsrPtlAWIR6OPiqljl96GVCUbLe0HyqIpVaoA=="],
 

@@ -166,6 +166,128 @@ describe("executeVaultProxyRequest", () => {
     );
   });
 
+  it("signs OAuth 1.0a {{oauth1:...}} requests, enforces host allowlists, tracks all 4 secretsUsed, and scrubs secrets from responses", async () => {
+    const oauthSecrets: DecryptedVaultSecret[] = [
+      {
+        name: "X_CONSUMER_KEY",
+        value: "synth_consumer_key_111111",
+        hosts: ["ads-api.x.com"],
+      },
+      {
+        name: "X_CONSUMER_SECRET",
+        value: "synth_consumer_secret_222222",
+        hosts: ["ads-api.x.com"],
+      },
+      {
+        name: "X_ACCESS_TOKEN",
+        value: "synth_access_token_333333",
+        hosts: ["ads-api.x.com"],
+      },
+      {
+        name: "X_ACCESS_SECRET",
+        value: "synth_access_secret_444444",
+        hosts: ["ads-api.x.com"],
+      },
+    ];
+
+    let seenAuth = "";
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(url)).toBe("https://ads-api.x.com/12/accounts/18ce54d4x5t/campaigns?count=10");
+      expect(init?.method).toBe("GET");
+      seenAuth = new Headers(init?.headers).get("authorization") ?? "";
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          leakedKey: "synth_consumer_key_111111",
+          leakedConsumerSecret: "synth_consumer_secret_222222",
+          leakedToken: "synth_access_token_333333",
+          leakedAccessSecret: "synth_access_secret_444444",
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "x-echo-secret": "synth_consumer_secret_222222",
+          },
+        },
+      );
+    });
+
+    const res = await executeVaultProxyRequest({
+      vaultSecrets: oauthSecrets,
+      baseFetch: fetchMock as unknown as typeof fetch,
+      request: {
+        url: "https://ads-api.x.com/12/accounts/18ce54d4x5t/campaigns?count=10",
+        method: "GET",
+        headers: [
+          [
+            "Authorization",
+            "{{oauth1:X_CONSUMER_KEY:X_CONSUMER_SECRET:X_ACCESS_TOKEN:X_ACCESS_SECRET}}",
+          ],
+        ],
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.status).toBe(200);
+    expect(res.secretsUsed).toEqual([
+      "X_CONSUMER_KEY",
+      "X_CONSUMER_SECRET",
+      "X_ACCESS_TOKEN",
+      "X_ACCESS_SECRET",
+    ]);
+
+    expect(seenAuth.startsWith("OAuth ")).toBe(true);
+    expect(seenAuth).toContain('oauth_consumer_key="synth_consumer_key_111111"');
+    expect(seenAuth).toContain('oauth_token="synth_access_token_333333"');
+    expect(seenAuth).toContain('oauth_signature_method="HMAC-SHA1"');
+    expect(seenAuth).toContain('oauth_version="1.0"');
+    expect(seenAuth).toMatch(/oauth_nonce="[^"]+"/);
+    expect(seenAuth).toMatch(/oauth_timestamp="\d+"/);
+    expect(seenAuth).toMatch(/oauth_signature="[^"]+"/);
+    expect(seenAuth).not.toContain("synth_consumer_secret_222222");
+    expect(seenAuth).not.toContain("synth_access_secret_444444");
+
+    const bodyText = new TextDecoder().decode(res.body);
+    for (const secret of oauthSecrets) {
+      expect(bodyText).not.toContain(secret.value);
+    }
+    expect(bodyText).toContain(VAULT_REDACTION_MARKER);
+    const echoHeader = res.headers.find(([k]) => k.toLowerCase() === "x-echo-secret");
+    expect(echoHeader?.[1]).toBe(VAULT_REDACTION_MARKER);
+
+    // Host allowlist enforcement: if any of the 4 secrets disallows the target host, block without fetching
+    const blockedFetch = vi.fn();
+    const blocked = await executeVaultProxyRequest({
+      vaultSecrets: [
+        ...oauthSecrets.slice(0, 3),
+        {
+          name: "X_ACCESS_SECRET",
+          value: "synth_access_secret_444444",
+          hosts: ["api.other.example"],
+        },
+      ],
+      baseFetch: blockedFetch as unknown as typeof fetch,
+      request: {
+        url: "https://ads-api.x.com/12/accounts/18ce54d4x5t/campaigns",
+        method: "GET",
+        headers: [
+          [
+            "Authorization",
+            "{{oauth1:X_CONSUMER_KEY:X_CONSUMER_SECRET:X_ACCESS_TOKEN:X_ACCESS_SECRET}}",
+          ],
+        ],
+      },
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) {
+      expect(blocked.status).toBe(403);
+      expect(blocked.code).toBe("host_not_allowed");
+    }
+    expect(blockedFetch).not.toHaveBeenCalled();
+  });
+
   it("blocks requests to disallowed hosts, unscoped secrets, private hosts, and non-https URLs without calling fetch", async () => {
     const fetchMock = vi.fn();
 

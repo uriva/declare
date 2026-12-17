@@ -124,7 +124,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 
 ### 8. Vault Secrets, Vault Proxy, Hosted Webhooks, Schedules & Attribution
 - **Use `dcl vault proxy` instead of asking humans to export Vault secrets locally:**
-  - Vault secrets stay encrypted on `declare` and are never exposed to the local machine. Call `dcl vault list` to see available secret names and allowed hosts, then call `dcl vault proxy <https-url>` with `{{SECRET_NAME}}` (or `{{base64:SECRET_NAME:}}` / `{{base64:user:SECRET_NAME}}` for Basic Auth) in request headers, auth query parameters (`key`, `api_key`, `token`, `access_token`, etc.), `/bot{{SECRET_NAME}}/` paths, or top-level auth JSON/form body fields (`token`, `_token`, `api_key`, `apiKey`, `apiToken`, `secret`, `client_secret`, etc.). Non-auth and nested body fields are never substituted and return an error or warning if a known secret placeholder remains.
+  - Vault secrets stay encrypted on `declare` and are never exposed to the local machine. Call `dcl vault list` to see available secret names and allowed hosts, then call `dcl vault proxy <https-url>` with `{{SECRET_NAME}}`, `{{base64:SECRET_NAME:}}` / `{{base64:user:SECRET_NAME}}` for Basic Auth, or `{{oauth1:CONSUMER_KEY:CONSUMER_SECRET:ACCESS_TOKEN:ACCESS_SECRET}}` for OAuth 1.0a HMAC-SHA1 signing in `Authorization` (leave the last two empty for 2-legged OAuth) in request headers, auth query parameters (`key`, `api_key`, `token`, `access_token`, etc.), `/bot{{SECRET_NAME}}/` paths, or top-level auth JSON/form body fields (`token`, `_token`, `api_key`, `apiKey`, `apiToken`, `secret`, `client_secret`, etc.). Non-auth and nested body fields are never substituted and return an error or warning if a known secret placeholder remains.
   - Supports JSON (`-d`), raw files (`--data-file`), and multipart file uploads (`-F key=val -F file=@path`). The server enforces each secret's allowed `hosts`, scrubs secret values from responses/errors, and records every call in the project's Vault access log (under Vault → Access log) for compliance without cluttering the main Event Log.
   - Only ask a human to update a secret's allowed hosts in the Vault tab if a needed host is missing (never ask them to copy Vault tokens into local shell env vars).
 - **Specify exact permissions/scopes and allowed hosts whenever asking for a Vault secret** (for Vault proxy, live Safescript widgets, or hosted webhook verification):
@@ -180,6 +180,7 @@ dcl vault logs [--limit 50] [--secret MY_API_KEY]
 dcl vault proxy https://api.example.com/v1/items -H "Authorization: Bearer {{MY_API_KEY}}"
 dcl vault proxy https://api.example.com/v1/upload -X POST -H "Authorization: Bearer {{MY_API_KEY}}" -F "file=@demo.mp4"
 dcl vault proxy https://api.stripe.com/v1/charges -H "Authorization: Basic {{base64:STRIPE_API_KEY:}}"
+dcl vault proxy https://ads-api.x.com/12/accounts -H "Authorization: {{oauth1:X_CONSUMER_KEY:X_CONSUMER_SECRET:X_ACCESS_TOKEN:X_ACCESS_SECRET}}"
 dcl vault proxy https://api.view-chat.com -X POST -H "Content-Type: application/json" -d '{"endpoint":"getConversations","token":"{{VIEW_CHAT_TOKEN}}","payload":{}}'
 
 # Token usage, custom event logging & project lifecycle
@@ -279,7 +280,7 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `POST /api/projects/:id/events/disconnect` | Release active watcher lease *(agent token only)* (`{"watcherId":"..."}`) |
 | `GET /api/projects/:id/vault` | List Vault secret names and allowed hosts *(agent token only)* |
 | `GET /api/projects/:id/vault/logs` | List Vault proxy access logs (`?limit=150&secret=NAME`) *(agent token only)* |
-| `POST /api/projects/:id/vault/proxy` | Host-scoped HTTPS proxy with `{{SECRET_NAME}}` / `{{base64:...}}` substitution *(agent token only)* |
+| `POST /api/projects/:id/vault/proxy` | Host-scoped HTTPS proxy with `{{SECRET_NAME}}` / `{{base64:...}}` / `{{oauth1:...}}` substitution *(agent token only)* |
 | `GET /api/projects/:id/usage` | Query per-project token usage summary, burn rate, optional filtered `window` (`?hours=24&days=7&since=...&until=...&turns=20&model=...&harness=...&includeBuckets=false`), and `recentTurns` *(agent token only)* |
 | `POST /api/projects/:id/usage` | Record turn token usage *(agent token only)* |
 | `GET /api/projects/:id/locks` | List active cooperative TTL locks *(agent token only)* |
