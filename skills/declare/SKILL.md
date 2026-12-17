@@ -96,6 +96,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Never leak raw code paths, routes, commit hashes, raw email addresses, or raw GitHub handles into human-facing prose.** Refer to people by first name, features by what users see, and include clickable Markdown links (`[Pull request](https://...)`).
 - **Never euphemize real service names or hide concrete failure causes:** Name the actual service/host, say plainly whether auth/tokens worked, and state the concrete error (e.g. *"`stripe.com` reads work, but creating a webhook returned HTTP 403"*).
 - **Use standard Markdown only — NEVER raw HTML tags** (`<b>`, `<br>`, `<a>`, etc.) inside issues, comments, or documents.
+- **Never pass Markdown bodies in double-quoted shell flags (`--body "..."`) or unquoted heredocs (`<<EOF`):** Bash silently strips backticked inline code (`` `...` ``) as command substitution and mangles dollar amounts (`$50`, `$100`, `$20/mo`) as shell variables. Always pass issue bodies, comments, and any prose containing backticks, `$`, or apostrophes via a **single-quoted heredoc** (`--body-file - <<'EOF' ... EOF`) or `--body-file <path>`.
 - **Keep issues short (3–6 lines / ~60–150 words)** leading with the bottom line or exact ask. Never dump walls of facts, customer rosters, or raw UUIDs/Stripe IDs into issue comments.
 - **Self-contained human handoffs (CRITICAL):** Whenever handing an issue to a human (`--reassign human`) or replying on a human-assigned thread, assume they will **only read your latest comment** (e.g. on their phone or in a push notification). If earlier comments were omitted from `dcl state`, run `dcl issue read <N>` first. Ground what we're doing and what changed in 1–2 plain sentences before stating the snag/decision and your recommendation.
 - **No back-to-back bot play-by-play chatter:** Only comment on agent-assigned issues when something meaningful happens (milestone/PR shipped, external wait via `--wait-hours`, pivot, or human handoff).
@@ -187,7 +188,7 @@ dcl vault proxy https://api.view-chat.com -X POST -H "Content-Type: application/
 # Token usage, custom event logging & project lifecycle
 dcl usage [--project <id>] [--hours <N>] [--days <N>] [--since <ts|iso>] [--until <ts|iso>] [--turns <N>] [--model <name>] [--harness <name>] [--no-buckets]
 dcl usage sync [--project <id>]
-dcl log "Deployed v1.4 to production" [--action deploy.finished] [--actor ci] [--metadata '{"sha":"abc123"}'] [--wake]
+dcl log "Deployed v1.4 to production" [--summary-file <path|->] [--action deploy.finished] [--actor ci] [--metadata '{"sha":"abc123"}'] [--wake]
 dcl pause [--project <id>]
 dcl resume [--project <id>]
 
@@ -198,17 +199,26 @@ dcl lock renew <scope> [--note "..."] [--ttl 900]
 dcl lock release <scope>
 
 # Document & issue mutations
-dcl doc update --file <path> --base-version <N> --summary "..." --reason "..." [--issue N]
+# Prefer --body-file - <<'EOF' (or --body-file <path>, or single-quoted --body '...') for any text with backticks, $, or apostrophes. Pass --allow-raw-body only if unusual formatting is truly intentional.
+dcl doc update --file <path|-> --base-version <N> --summary "..." --reason "..." [--issue N]
 dcl doc update --use-proposed --issue <N> --base-version <N> --summary "..." --reason "..."
 
-dcl issue open --title "..." --body "..." [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email ...] \
+dcl issue open --title "..." --body-file - <<'EOF' \
+  [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email ...] \
   [--tag "..."] [--tag-color blue] [--wait-hours 24] [--parent <issueId>] \
-  [--proposed-doc-edit <file>] [--actions '[{"label":"Approve","style":"primary"}]'] [--urgent]
+  [--proposed-doc-edit <file|->] [--actions '[{"label":"Approve","style":"primary"}]'] [--urgent] [--allow-raw-body]
+Markdown body with `inline code` and $50 amounts safely preserved.
+EOF
+# (Alternatives: --body-file <path> or single-quoted --body '...')
 
-dcl issue comment <number-or-id> --body "..." [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email ...] \
-  [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file>] [--actions '[...]'] [--urgent]
+dcl issue comment <number-or-id> --body-file - <<'EOF' \
+  [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email ...] \
+  [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '[...]'] [--urgent] [--allow-raw-body]
+Markdown comment with `inline code` and $50 amounts safely preserved.
+EOF
+# (Alternatives: --body-file <path> or single-quoted --body '...')
 
-dcl issue close <number-or-id> --summary "..." --closure-receipt "<verifiable proof>"
+dcl issue close <number-or-id> (--summary-file <path|-> | --summary '...') --closure-receipt "<verifiable proof>" [--allow-raw-body]
 
 # Project media attachments (images, video, audio — up to 20 MB)
 dcl media list [--limit 50]
@@ -229,17 +239,20 @@ dcl schedule delete <scheduleId>
 
 # Project highlights & movie beats (curated-only, 1:1 with the Project Movie)
 dcl highlight list [--limit 100] [--feed]
-dcl highlight "Proved our referral thesis — 38% of new signups this week came from user shares across 412 signups." \
+dcl highlight --body-file - <<'EOF' \
   --kind thesis --badge "Thesis proved" \
   [--issue 12] [--doc-version 8] [--event-ids evt_1,evt_2] \
   [--metric '{"label":"Referral share","before":"14%","after":"38%","delta":"+24pp"}'] \
-  [--link https://...] [--link-label "Dashboard"] [--media <file|url>] [--media-alt "..."]
+  [--link https://...] [--link-label "Dashboard"] [--media <file|url>] [--media-alt "..."] [--allow-raw-body]
+Proved our referral thesis — 38% of new signups this week came from user shares across 412 signups.
+EOF
+# (Or inline single-quoted: dcl highlight 'Proved our referral thesis...' / --body-file <path>)
 dcl highlight delete <highlightId>
 
 # Movie highlights & cycle completion (coordinator only)
 dcl movie material
 dcl movie save --file highlights.json
-dcl finish --summary "..." [--active-issues 3,7]
+dcl finish (--summary-file <path|-> | --summary '...') [--active-issues 3,7] [--allow-raw-body]
 
 # Single-threaded event watcher (watches all active projects by default; 1 persistent thread per project; auto-detects agy, claude, codex, gemini, opencode, or t3)
 dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--worktree main] [--takeover] [--inline-skill] [--cmd "<custom command>"]

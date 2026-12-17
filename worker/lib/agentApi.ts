@@ -11,6 +11,10 @@ import {
   normalizeEscapedNewlines,
 } from "../../src/lib/markdownNormalize";
 import { sanitizeHighlightInput } from "../../src/lib/highlightsFeed";
+import {
+  findShellMangledFields,
+  formatShellMangledError,
+} from "../../src/lib/shellExpansionGuard";
 import type { Env } from "../types";
 import { getVaultKey } from "../types";
 import {
@@ -142,6 +146,24 @@ export const handleAgentAction = async (
   params: Record<string, unknown>,
 ) => {
   const agentName = resolveAgentIdentity(c, params);
+
+  const rejectIfShellMangled = (
+    fields: Record<string, string | null | undefined>,
+    commandHint?: string,
+  ) => {
+    if (parseBoolFlag(params.allowSuspiciousFormatting)) return null;
+    const matches = findShellMangledFields(fields);
+    if (matches.length === 0) return null;
+    return c.json(
+      {
+        ok: false,
+        code: "shell_mangled_text",
+        error: formatShellMangledError(matches, { commandHint }),
+        matches: matches.slice(0, 5),
+      },
+      400,
+    );
+  };
 
   try {
     if (actionName === "read_project_state") {
@@ -338,6 +360,14 @@ export const handleAgentAction = async (
     }
 
     if (actionName === "open_issue") {
+      const title = String(params.title ?? "");
+      const normalizedBody = normalizeAgentMarkdown(String(params.body ?? ""));
+      const rejected = rejectIfShellMangled(
+        { title, body: normalizedBody },
+        "dcl issue open --title '...' --body-file - <<'EOF'",
+      );
+      if (rejected) return rejected;
+
       const waitHours =
         params.waitHours !== undefined && params.waitHours !== null
           ? Number(params.waitHours)
@@ -362,8 +392,8 @@ export const handleAgentAction = async (
       const res = await openIssue(c.env.DB, {
         project,
         actor: agentName,
-        title: String(params.title ?? ""),
-        body: normalizeAgentMarkdown(String(params.body ?? "")),
+        title,
+        body: normalizedBody,
         kind: String(params.kind ?? "goal_blocker") as IssueKind,
         tagLabel,
         tagColor,
@@ -436,6 +466,13 @@ export const handleAgentAction = async (
     }
 
     if (actionName === "comment_issue") {
+      const normalizedBody = normalizeAgentMarkdown(String(params.body ?? ""));
+      const rejected = rejectIfShellMangled(
+        { body: normalizedBody },
+        "dcl issue comment <N> --body-file - <<'EOF'",
+      );
+      if (rejected) return rejected;
+
       const issueRef = String(params.issueId ?? params.issueNumber ?? "").trim();
       let resolvedIssueId = issueRef;
       if (/^#?\d+$/.test(issueRef)) {
@@ -464,7 +501,7 @@ export const handleAgentAction = async (
         projectId: project.id,
         issueId: resolvedIssueId,
         author: agentName,
-        body: normalizeAgentMarkdown(String(params.body ?? "")),
+        body: normalizedBody,
         receipt: params.receipt ? String(params.receipt) : null,
         reassignTo,
         reassignLabel:
@@ -593,6 +630,11 @@ export const handleAgentAction = async (
       }
       if (!summary) throw new Error("summary is required");
       if (!reason) throw new Error("reason is required");
+      const docMetaRejected = rejectIfShellMangled(
+        { summary, reason },
+        "dcl doc update --file <path> ...",
+      );
+      if (docMetaRejected) return docMetaRejected;
       if (
         hasIssueNumber &&
         (!Number.isInteger(issueNumber) || (issueNumber ?? 0) <= 0)
@@ -701,6 +743,13 @@ export const handleAgentAction = async (
     }
 
     if (actionName === "close_issue") {
+      const normalizedSummary = normalizeAgentMarkdown(String(params.summary ?? ""));
+      const rejected = rejectIfShellMangled(
+        { summary: normalizedSummary },
+        "dcl issue close <N> --summary-file - <<'EOF'",
+      );
+      if (rejected) return rejected;
+
       const issueRef = String(params.issueId ?? params.issueNumber ?? "").trim();
       let resolvedIssueId = issueRef;
       if (/^#?\d+$/.test(issueRef)) {
@@ -716,7 +765,7 @@ export const handleAgentAction = async (
       const res = await closeIssueByAgent(c.env.DB, {
         projectId: project.id,
         issueId: resolvedIssueId,
-        summary: normalizeAgentMarkdown(String(params.summary ?? "")),
+        summary: normalizedSummary,
         closureReceipt: String(params.closureReceipt ?? ""),
         actor: agentName,
       });
@@ -738,12 +787,17 @@ export const handleAgentAction = async (
     }
 
     if (actionName === "propose_kill_project") {
+      const title = String(params.title ?? `Kill proposal for ${project.name}`);
+      const postMortem = normalizeAgentMarkdown(String(params.postMortem ?? ""));
+      const rejected = rejectIfShellMangled({ title, postMortem });
+      if (rejected) return rejected;
+
       const urgent = parseBoolFlag(params.urgent);
       const res = await openIssue(c.env.DB, {
         project,
         actor: agentName,
-        title: String(params.title ?? `Kill proposal for ${project.name}`),
-        body: `${normalizeAgentMarkdown(String(params.postMortem ?? ""))}\n\n**Receipts:**\n${normalizeAgentMarkdown(String(params.receipts ?? ""))}`,
+        title,
+        body: `${postMortem}\n\n**Receipts:**\n${normalizeAgentMarkdown(String(params.receipts ?? ""))}`,
         kind: "kill_proposal",
         tagLabel:
           params.tagLabel !== undefined && params.tagLabel !== null
@@ -800,6 +854,11 @@ export const handleAgentAction = async (
       if (!parsed.ok) {
         return c.json({ ok: false, error: parsed.error }, 400);
       }
+      const rejected = rejectIfShellMangled(
+        { title: parsed.value.title, tldr: parsed.value.tldr },
+        "dcl highlight --body-file - <<'EOF'",
+      );
+      if (rejected) return rejected;
       const { highlight } = await createProjectHighlight(c.env.DB, {
         projectId: project.id,
         author: agentName,
@@ -863,6 +922,11 @@ export const handleAgentAction = async (
 
     if (actionName === "finish_cycle") {
       const summary = String(params.summary ?? "Completed review").trim();
+      const rejected = rejectIfShellMangled(
+        { summary },
+        "dcl finish --summary-file - <<'EOF'",
+      );
+      if (rejected) return rejected;
       const rawActiveNums = Array.isArray(params.activeIssueNumbers)
         ? params.activeIssueNumbers
         : [];

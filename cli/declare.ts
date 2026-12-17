@@ -250,17 +250,217 @@ const apiCall = async <T = unknown>(
   return data as T;
 };
 
+export type ShellMangleRule =
+  | "empty_list_slot"
+  | "space_before_punct"
+  | "space_after_open_paren"
+  | "empty_parens"
+  | "double_space_mid"
+  | "empty_markdown_link"
+  | "bare_00"
+  | "article_zero_noun"
+  | "bare_slash_unit"
+  | "bare_zero_per_unit"
+  | "bare_dot_cents";
+
+export interface ShellMangleMatch {
+  rule: ShellMangleRule;
+  snippet: string;
+}
+
+export interface ShellMangleFieldMatch extends ShellMangleMatch {
+  field: string;
+}
+
+const SHELL_GUARD_CODE_TOKEN_RE =
+  /```[\s\S]*?```|~~~[\s\S]*?~~~|``[^`\n]+``|`[^`\n]+`/g;
+const SHELL_GUARD_MARKDOWN_DEST_RE = /(\]\()([^)\s]+)(\))/g;
+const SHELL_GUARD_BARE_URL_RE = /https?:\/\/[^\s)>\]]+/g;
+const SHELL_GUARD_TABLE_LINE_RE = /^\s*\|/;
+const SHELL_GUARD_HR_LINE_RE = /^\s*(?:[*_-]\s*){3,}$/;
+const SHELL_GUARD_LEADING_MD_PREFIX_RE =
+  /^\s*(?:>\s*)*(?:(?:#{1,6}|[-*+]|\d+\.)\s+)?/;
+
+const SHELL_MANGLE_RULES: ReadonlyArray<{ rule: ShellMangleRule; pattern: RegExp }> = [
+  { rule: "empty_list_slot", pattern: /,\s*,|\(\s*,|,\s*\)/g },
+  {
+    rule: "space_before_punct",
+    pattern:
+      /[A-Za-z0-9\u0590-\u05FF*)"'\]]+[ \t]+(?:[,;](?=$|[\s)"'\]])|\.(?=$|[\s)"'\]])|\))/gu,
+  },
+  { rule: "space_after_open_paren", pattern: /\([ \t]+[A-Za-z0-9\u0590-\u05FF]/gu },
+  {
+    rule: "empty_parens",
+    pattern:
+      /\([ \t]+\)|\b(?:in|on|at|as|to|of|for|from|with|by|via|under|use|uses|using|allow|allows|same as|such as|like|named|called|is|are|was|were)\s+\(\s*\)/gi,
+  },
+  {
+    rule: "double_space_mid",
+    pattern: /(?<=[A-Za-z0-9\u0590-\u05FF,)])[ ]{2,}(?=[A-Za-z0-9(\u0590-\u05FF*_])/gu,
+  },
+  { rule: "empty_markdown_link", pattern: /(?<!!)\[\s*\]\(URL_TOKEN\)/g },
+  { rule: "bare_00", pattern: /(?<![:\d.\-\/$₪€£,])\b0{2,3}\b(?![:\d.%])/g },
+  {
+    rule: "article_zero_noun",
+    pattern:
+      /(?<![\d.$₪€£,\-])\b(?:a|an|the)\s+0\s+(?!(?:to|or|and|vs|versus|percent|%|out\s+of)\b)[A-Za-z][A-Za-z0-9-]*/gi,
+  },
+  {
+    rule: "bare_slash_unit",
+    pattern: /(?:^|[\s(])\/(?:mo|month|yr|year|wk|week|day|hr|hour|seat)\b/gi,
+  },
+  {
+    rule: "bare_zero_per_unit",
+    pattern: /(?<![\d.$₪€£,\-])\b0\/(?:mo|month|yr|year|wk|week|day|hr|hour|seat)\b/gi,
+  },
+  {
+    rule: "bare_dot_cents",
+    pattern:
+      /\b(?:at|for|is|was|costs?|priced|only|just|pay|paid|spend|spent|charged|fee|plan|tier|from|under|over|about|around)\s+\.\d{2}\b/gi,
+  },
+];
+
+const SHELL_GUARD_MAX_MATCHES = 10;
+
+const maskProtectedText = (input: string): string => {
+  let out = input.replace(SHELL_GUARD_CODE_TOKEN_RE, "CODE_TOKEN");
+  out = out.replace(SHELL_GUARD_MARKDOWN_DEST_RE, "$1URL_TOKEN$3");
+  out = out.replace(SHELL_GUARD_BARE_URL_RE, "URL_TOKEN");
+  return out;
+};
+
+export const detectShellMangledText = (input: string): ShellMangleMatch[] => {
+  if (!input || !input.trim()) return [];
+  const masked = maskProtectedText(input);
+  const lines = masked.split(/\r?\n/);
+  const matches: ShellMangleMatch[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of lines) {
+    if (
+      SHELL_GUARD_TABLE_LINE_RE.test(rawLine) ||
+      (/\|/.test(rawLine) && (rawLine.match(/\|/g) ?? []).length >= 2) ||
+      SHELL_GUARD_HR_LINE_RE.test(rawLine)
+    ) {
+      continue;
+    }
+
+    const line = rawLine
+      .replace(SHELL_GUARD_LEADING_MD_PREFIX_RE, "")
+      .replace(/[ \t]+$/, "");
+    if (!line) continue;
+
+    for (const { rule, pattern } of SHELL_MANGLE_RULES) {
+      pattern.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = pattern.exec(line)) !== null) {
+        const idx = m.index;
+        const snippet = line
+          .slice(Math.max(0, idx - 18), idx + m[0].length + 18)
+          .trim();
+        const key = `${rule}\0${snippet}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          matches.push({ rule, snippet });
+          if (matches.length >= SHELL_GUARD_MAX_MATCHES) return matches;
+        }
+        if (m[0].length === 0) {
+          pattern.lastIndex += 1;
+        }
+      }
+    }
+  }
+
+  return matches;
+};
+
+export const findShellMangledFields = (
+  fields: Record<string, string | null | undefined>,
+): ShellMangleFieldMatch[] => {
+  const results: ShellMangleFieldMatch[] = [];
+  for (const [field, value] of Object.entries(fields)) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    for (const match of detectShellMangledText(value)) {
+      results.push({ field, ...match });
+    }
+  }
+  return results;
+};
+
+export const formatShellMangledError = (
+  matches: ShellMangleFieldMatch[],
+  options?: { commandHint?: string },
+): string => {
+  const listed = matches
+    .slice(0, 5)
+    .map((m) => `- ${m.field} [${m.rule}]: "${m.snippet}"`)
+    .join("\n");
+  const hint =
+    options?.commandHint ?? "dcl issue comment <N> --body-file - <<'EOF'";
+  return [
+    "Rejected text that looks corrupted by bash shell expansion (double quotes `--body \"...\"` or unquoted heredocs `<<EOF` strip backticks `...` and expand `$50`/`$VAR`):",
+    listed,
+    `Re-run with a single-quoted heredoc (${hint} ... EOF) or --body-file <path>, or pass --allow-raw-body (allowSuspiciousFormatting: true) if this text is intentional.`,
+  ].join("\n");
+};
+
+export const assertNoShellMangledText = (
+  fields: Record<string, string | null | undefined>,
+  flags: Record<string, string | boolean>,
+  commandHint?: string,
+): void => {
+  if (boolFlag(flags, "allow-raw-body", "force-body")) return;
+  const matches = findShellMangledFields(fields);
+  if (matches.length > 0) {
+    throw new Error(formatShellMangledError(matches, { commandHint }));
+  }
+};
+
+export interface TextOptionResult {
+  value: string | undefined;
+  source: "file" | "stdin" | "flag" | "none";
+}
+
+export const resolveTextOption = (
+  flags: Record<string, string | boolean>,
+  textKey: string,
+  fileKey: string,
+  options?: {
+    stdinKey?: string;
+    readFile?: (path: string) => string;
+    readStdin?: () => string;
+  },
+): TextOptionResult => {
+  const readFile =
+    options?.readFile ?? ((p: string) => readFileSync(resolve(p), "utf8"));
+  const readStdin = options?.readStdin ?? (() => readFileSync(0, "utf8"));
+
+  if (options?.stdinKey && boolFlag(flags, options.stdinKey)) {
+    return { value: readStdin(), source: "stdin" };
+  }
+  const fileVal = strFlag(flags, fileKey);
+  if (fileVal === "-") {
+    return { value: readStdin(), source: "stdin" };
+  }
+  if (fileVal) {
+    return { value: readFile(fileVal), source: "file" };
+  }
+  const textVal = strFlag(flags, textKey);
+  if (textVal === "-") {
+    return { value: readStdin(), source: "stdin" };
+  }
+  if (textVal !== undefined) {
+    return { value: textVal, source: "flag" };
+  }
+  return { value: undefined, source: "none" };
+};
+
 const readTextOption = (
   flags: Record<string, string | boolean>,
   textKey: string,
   fileKey: string,
-): string | undefined => {
-  const filePath = strFlag(flags, fileKey);
-  if (filePath) {
-    return readFileSync(resolve(filePath), "utf8");
-  }
-  return strFlag(flags, textKey);
-};
+  options?: { stdinKey?: string },
+): string | undefined => resolveTextOption(flags, textKey, fileKey, options).value;
 
 const printJson = (data: unknown): void => {
   process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
@@ -1855,16 +2055,21 @@ const installSkill = async (flags: Record<string, string | boolean>) => {
 
 const HELP = `dcl — CLI for declare (declarative project control plane)
 
+Tip: Pass Markdown with backticks, $, or apostrophes via a single-quoted heredoc so the shell never expands it:
+  dcl issue comment 34 --reassign human --body-file - <<'EOF'
+  ...
+  EOF
+
 Usage:
   dcl login --url <url> --token <dcl_...> [--project <id>]
   dcl projects
   dcl state [--project <id>] [--full]
   dcl doc read [--page <name>] [--version <N>]
-  dcl doc update (--file <md> | --use-proposed) --summary "..." --reason "..." [--base-version N] [--issue N]
+  dcl doc update (--file <md|-> | --use-proposed) --summary "..." --reason "..." [--base-version N] [--issue N] [--allow-raw-body]
   dcl issue read <number-or-id> [--include-proposed]
-  dcl issue open --title "..." (--body "..." | --body-file <md>) [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
-  dcl issue comment <number-or-id> (--body "..." | --body-file <md>) [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
-  dcl issue close <number-or-id> --summary "..." --closure-receipt "..."
+  dcl issue open --title "..." (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file|->] [--actions '<json>'] [--urgent] [--allow-raw-body]
+  dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '<json>'] [--urgent] [--allow-raw-body]
+  dcl issue close <number-or-id> (--summary-file <md|-> | --summary '...') --closure-receipt "..." [--allow-raw-body]
   dcl media list [--limit <N>]
   dcl media upload <file-path> [--alt "..."] [--name "..."]
   dcl media download <mediaId-or-url> [--output <path> | -o <path>]
@@ -1876,24 +2081,24 @@ Usage:
   dcl usage sync [--project <id>]
   dcl pause [--project <id>]
   dcl resume [--project <id>]
-  dcl log [<summary>] [--summary "..."] [--action <action>] [--actor <actor>] [--target-type <type>] [--target-id <id>] [--metadata '<json>'] [--wake]
+  dcl log [<summary>] [--summary-file <md|-> | --summary '...'] [--action <action>] [--actor <actor>] [--target-type <type>] [--target-id <id>] [--metadata '<json>'] [--wake] [--allow-raw-body]
   dcl lock list
   dcl lock acquire <scope> [--note "..."] [--ttl <sec>] [--force]
   dcl lock renew <scope> [--note "..."] [--ttl <sec>]
   dcl lock release <scope> [--force]
   dcl webhook list
-  dcl webhook create --name <name> [--secret <VAULT_NAME> --sig-header <header>] [--filter-file <file.ss>]
-  dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter "..." | --filter-file <file.ss> | --clear-filter]
+  dcl webhook create --name <name> [--secret <VAULT_NAME> --sig-header <header>] [--filter-file <file.ss|->]
+  dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter '...' | --filter-file <file.ss|-> | --clear-filter]
   dcl webhook delete <webhookId>
   dcl schedule list
   dcl schedule create --name "..." --prompt "..." (--every <minutes> | --in-hours <N> | --in-minutes <N> | --at <ts|iso>) [--once]
   dcl schedule delete <scheduleId>
   dcl highlight list [--limit <N>] [--feed]
   dcl highlight delete <highlightId>
-  dcl highlight [<tweet-length tldr>] [--tldr "..." | --body "..." | --body-file <md>] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."] [--media <file|url>] [--media-alt "..."]
+  dcl highlight [<tweet-length tldr>] [--tldr-file <md|-> | --tldr '...' | --body-file <md|-> | --body '...'] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."] [--media <file|url>] [--media-alt "..."] [--allow-raw-body]
   dcl movie material
   dcl movie save --file <highlights.json>
-  dcl finish --summary "..." [--active-issues 1,2]
+  dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
   dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl skill install [--dir <path>]
   dcl --version
@@ -2630,6 +2835,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
 
   const projectId = requireProjectId(conn.projectId);
   const p = encodeURIComponent(projectId);
+  const allowRawBody = boolFlag(flags, "allow-raw-body", "force-body");
 
   if (cmd === "usage") {
     printJson(await apiCall(conn, buildUsageQueryPath(projectId, flags)));
@@ -2658,12 +2864,19 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
 
   if (cmd === "log") {
     const summary =
-      strFlag(flags, "summary", "message") || positional.slice(1).join(" ").trim();
+      readTextOption(flags, "summary", "summary-file") ||
+      readTextOption(flags, "message", "message-file") ||
+      positional.slice(1).join(" ").trim();
     if (!summary) {
       throw new Error(
-        'Usage: dcl log "<summary>" [--action <action>] [--actor <actor>] [--metadata \'<json>\'] [--wake]',
+        'Usage: dcl log "<summary>" [--summary-file <md|->] [--action <action>] [--actor <actor>] [--metadata \'<json>\'] [--wake]',
       );
     }
+    assertNoShellMangledText(
+      { summary },
+      flags,
+      "dcl log --summary-file - <<'EOF'",
+    );
     const rawMeta = strFlag(flags, "metadata");
     let metadata: Record<string, unknown> | undefined;
     if (rawMeta) {
@@ -2738,22 +2951,34 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     }
     if (sub === "update") {
       const useProposedDocEdit = boolFlag(flags, "use-proposed");
-      const content = useProposedDocEdit
-        ? undefined
-        : readTextOption(flags, "content", "file");
+      const contentRes = useProposedDocEdit
+        ? { value: undefined, source: "none" as const }
+        : resolveTextOption(flags, "content", "file");
+      const summary = strFlag(flags, "summary");
+      const reason = strFlag(flags, "reason");
+      assertNoShellMangledText(
+        {
+          summary,
+          reason,
+          ...(contentRes.source === "flag" ? { content: contentRes.value } : {}),
+        },
+        flags,
+        "dcl doc update --file <path> ...",
+      );
       printJson(
         await apiCall(conn, `/api/projects/${p}/agent/update_document`, {
           body: {
-            ...(content !== undefined ? { content } : {}),
+            ...(contentRes.value !== undefined ? { content: contentRes.value } : {}),
             ...(useProposedDocEdit ? { useProposedDocEdit: true } : {}),
-            summary: strFlag(flags, "summary"),
-            reason: strFlag(flags, "reason"),
+            summary,
+            reason,
             ...(strFlag(flags, "base-version")
               ? { baseVersion: Number(strFlag(flags, "base-version")) }
               : {}),
             ...(strFlag(flags, "issue")
               ? { issueNumber: Number(strFlag(flags, "issue")) }
               : {}),
+            ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
           },
         }),
       );
@@ -2774,7 +2999,21 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       return;
     }
     if (sub === "open") {
-      let bodyText = readTextOption(flags, "body", "body-file") ?? "";
+      const bodyRes = resolveTextOption(flags, "body", "body-file", {
+        stdinKey: "body-stdin",
+      });
+      const proposedDocPath = strFlag(flags, "proposed-doc-edit");
+      if (bodyRes.source === "stdin" && proposedDocPath === "-") {
+        throw new Error(
+          "Cannot read both --body-file and --proposed-doc-edit from stdin (-). Pass a file path for one of them.",
+        );
+      }
+      let bodyText = bodyRes.value ?? "";
+      assertNoShellMangledText(
+        { title: strFlag(flags, "title"), body: bodyText },
+        flags,
+        "dcl issue open --title '...' --body-file - <<'EOF'",
+      );
       const mediaArg = strFlag(flags, "media");
       if (mediaArg) {
         const resolvedMedia = await resolveMediaOption(
@@ -2787,8 +3026,10 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           ? `${bodyText.trimEnd()}\n\n${resolvedMedia.markdown}`
           : resolvedMedia.markdown;
       }
-      const proposedDocEdit = strFlag(flags, "proposed-doc-edit")
-        ? readFileSync(resolve(strFlag(flags, "proposed-doc-edit")!), "utf8")
+      const proposedDocEdit = proposedDocPath
+        ? proposedDocPath === "-"
+          ? readFileSync(0, "utf8")
+          : readFileSync(resolve(proposedDocPath), "utf8")
         : undefined;
       const actionsRaw = strFlag(flags, "actions");
       printJson(
@@ -2817,6 +3058,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             ...(proposedDocEdit ? { proposedDocEdit } : {}),
             ...(actionsRaw ? { actions: JSON.parse(actionsRaw) } : {}),
             ...(boolFlag(flags, "urgent") ? { urgent: true } : {}),
+            ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
           },
         }),
       );
@@ -2824,8 +3066,22 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     }
     if (sub === "comment") {
       const ref = positional[2];
-      if (!ref) throw new Error("Usage: declare issue comment <number-or-id> --body ...");
-      let bodyText = readTextOption(flags, "body", "body-file") ?? "";
+      if (!ref) throw new Error("Usage: declare issue comment <number-or-id> --body-file - <<'EOF'");
+      const bodyRes = resolveTextOption(flags, "body", "body-file", {
+        stdinKey: "body-stdin",
+      });
+      const proposedDocPath = strFlag(flags, "proposed-doc-edit");
+      if (bodyRes.source === "stdin" && proposedDocPath === "-") {
+        throw new Error(
+          "Cannot read both --body-file and --proposed-doc-edit from stdin (-). Pass a file path for one of them.",
+        );
+      }
+      let bodyText = bodyRes.value ?? "";
+      assertNoShellMangledText(
+        { body: bodyText },
+        flags,
+        `dcl issue comment ${ref} --body-file - <<'EOF'`,
+      );
       const mediaArg = strFlag(flags, "media");
       if (mediaArg) {
         const resolvedMedia = await resolveMediaOption(
@@ -2838,8 +3094,10 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           ? `${bodyText.trimEnd()}\n\n${resolvedMedia.markdown}`
           : resolvedMedia.markdown;
       }
-      const proposedDocEdit = strFlag(flags, "proposed-doc-edit")
-        ? readFileSync(resolve(strFlag(flags, "proposed-doc-edit")!), "utf8")
+      const proposedDocEdit = proposedDocPath
+        ? proposedDocPath === "-"
+          ? readFileSync(0, "utf8")
+          : readFileSync(resolve(proposedDocPath), "utf8")
         : undefined;
       const actionsRaw = strFlag(flags, "actions");
       printJson(
@@ -2866,6 +3124,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             ...(proposedDocEdit ? { proposedDocEdit } : {}),
             ...(actionsRaw ? { actions: JSON.parse(actionsRaw) } : {}),
             ...(boolFlag(flags, "urgent") ? { urgent: true } : {}),
+            ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
           },
         }),
       );
@@ -2878,12 +3137,19 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           "Usage: declare issue close <number-or-id> --summary ... --closure-receipt ...",
         );
       }
+      const summary = readTextOption(flags, "summary", "summary-file");
+      assertNoShellMangledText(
+        { summary },
+        flags,
+        `dcl issue close ${ref} --summary-file - <<'EOF'`,
+      );
       printJson(
         await apiCall(conn, `/api/projects/${p}/agent/close_issue`, {
           body: {
             issueId: ref,
-            summary: strFlag(flags, "summary"),
+            summary,
             closureReceipt: strFlag(flags, "closure-receipt", "receipt"),
+            ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
           },
         }),
       );
@@ -3144,18 +3410,39 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       );
       return;
     }
-    const tldrFlag = strFlag(flags, "tldr");
-    const bodyText = readTextOption(flags, "body", "body-file");
+    const tldrRes = resolveTextOption(flags, "tldr", "tldr-file");
+    if (
+      tldrRes.source === "stdin" &&
+      (boolFlag(flags, "body-stdin") ||
+        strFlag(flags, "body-file") === "-" ||
+        strFlag(flags, "body") === "-")
+    ) {
+      throw new Error(
+        "Cannot read both --tldr-file and --body-file from stdin (-). Pass only one.",
+      );
+    }
+    const bodyRes = resolveTextOption(flags, "body", "body-file", {
+      stdinKey: "body-stdin",
+    });
+    const tldrText = tldrRes.value;
+    const bodyText = bodyRes.value;
     const posText = positional.slice(1).join(" ").trim();
-    const resolvedTldr = (tldrFlag ?? bodyText ?? posText).trim();
+    const resolvedTldr = (tldrText ?? bodyText ?? posText).trim();
     const explicitTitle =
       strFlag(flags, "title") ??
-      (tldrFlag || bodyText !== undefined ? posText || undefined : undefined);
+      (tldrText !== undefined || bodyText !== undefined
+        ? posText || undefined
+        : undefined);
     if (!resolvedTldr) {
       throw new Error(
         'Usage: dcl highlight "<tweet-length tldr>" [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--title "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric \'<json>\'] [--link <url>] [--link-label "..."]',
       );
     }
+    assertNoShellMangledText(
+      { title: explicitTitle, tldr: resolvedTldr },
+      flags,
+      "dcl highlight --body-file - <<'EOF'",
+    );
     const rawEventIds = strFlag(flags, "event-ids");
     const eventIds = rawEventIds
       ? rawEventIds
@@ -3218,6 +3505,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
                   : {}),
               }
             : {}),
+          ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
         },
       }),
     );
@@ -3239,6 +3527,13 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
   }
 
   if (cmd === "finish") {
+    const summary =
+      readTextOption(flags, "summary", "summary-file") ?? "Completed review";
+    assertNoShellMangledText(
+      { summary },
+      flags,
+      "dcl finish --summary-file - <<'EOF'",
+    );
     const activeRaw = strFlag(flags, "active-issues");
     const activeIssueNumbers = activeRaw
       ? activeRaw
@@ -3249,8 +3544,9 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     printJson(
       await apiCall(conn, `/api/projects/${p}/agent/finish_cycle`, {
         body: {
-          summary: strFlag(flags, "summary") ?? "Completed review",
+          summary,
           activeIssueNumbers,
+          ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
         },
       }),
     );

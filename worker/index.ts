@@ -24,6 +24,10 @@ import {
 } from "../src/lib/pricing";
 import { sanitizeHighlightInput } from "../src/lib/highlightsFeed";
 import {
+  findShellMangledFields,
+  formatShellMangledError,
+} from "../src/lib/shellExpansionGuard";
+import {
   createStripeBillingPortalSession,
   createStripeCheckoutSession,
   extractSubscriptionPeriodMs,
@@ -1069,6 +1073,29 @@ app.post("/api/projects/:id/highlights", async (c) => {
   const parsed = sanitizeHighlightInput(raw);
   if (!parsed.ok) {
     return c.json({ error: parsed.error }, 400);
+  }
+  if (
+    c.get("tokenScope") === "agent" &&
+    raw.allowSuspiciousFormatting !== true &&
+    String(raw.allowSuspiciousFormatting ?? "").toLowerCase() !== "true"
+  ) {
+    const matches = findShellMangledFields({
+      title: parsed.value.title,
+      tldr: parsed.value.tldr,
+    });
+    if (matches.length > 0) {
+      return c.json(
+        {
+          ok: false,
+          code: "shell_mangled_text",
+          error: formatShellMangledError(matches, {
+            commandHint: "dcl highlight --body-file - <<'EOF'",
+          }),
+          matches: matches.slice(0, 5),
+        },
+        400,
+      );
+    }
   }
   const author =
     c.get("tokenScope") === "agent" ? "claire" : c.get("userEmail");
