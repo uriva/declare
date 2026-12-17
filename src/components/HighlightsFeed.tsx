@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, Loader2 } from "lucide-react";
 import type { HighlightFeedItem } from "../types";
 import { formatFullTimestamp, formatTimestamp } from "../lib/format";
+import { isSafeMediaSrc } from "../lib/media";
+import { MediaBlock } from "./MediaBlock";
 import {
   formatHighlightTargetLabel,
   groupBucketItemsByProject,
@@ -135,6 +137,16 @@ export const HighlightsFeed = ({
         >
           {item.tldr}
         </p>
+        {item.mediaUrl && isSafeMediaSrc(item.mediaUrl) && (
+          <div className="pt-1">
+            <MediaBlock
+              src={item.mediaUrl}
+              alt={item.mediaAlt ?? ""}
+              mimeType={item.mediaMime}
+              variant="highlight"
+            />
+          </div>
+        )}
       </div>
     );
   };

@@ -88,6 +88,19 @@ import {
   runCronTick,
   wakeProjectAgents,
 } from "./lib/orchestrator";
+import {
+  MAX_MEDIA_BYTES,
+  normalizeDeclaredMime,
+} from "../src/lib/media";
+import {
+  createMediaByteStream,
+  deleteProjectMedia,
+  getProjectMediaMeta,
+  listProjectMedia,
+  MediaValidationError,
+  parseHttpByteRange,
+  saveProjectMedia,
+} from "./lib/media";
 import { runProjectDocumentWidget } from "./lib/widgets";
 import {
   addIssueComment,
@@ -444,7 +457,9 @@ app.use("/api/*", async (c, next) => {
       );
     }
     await next();
-    c.header("Cache-Control", "no-store");
+    if (!c.res.headers.has("Cache-Control")) {
+      c.header("Cache-Control", "no-store");
+    }
     return;
   }
 
@@ -457,7 +472,9 @@ app.use("/api/*", async (c, next) => {
   c.set("tokenProjectId", null);
   c.set("tokenScope", null);
   await next();
-  c.header("Cache-Control", "no-store");
+  if (!c.res.headers.has("Cache-Control")) {
+    c.header("Cache-Control", "no-store");
+  }
 });
 
 app.get("/api/health", (c) => c.json({ ok: true, service: "declare" }));
@@ -1079,6 +1096,220 @@ app.delete("/api/projects/:id/highlights/:highlightId", async (c) => {
         error: res.notFound
           ? "Highlight not found"
           : "You can only delete your own highlights",
+      },
+      res.notFound ? 404 : 403,
+    );
+  }
+  return c.json({ ok: true });
+});
+
+app.get("/api/projects/:id/media", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const rawLimit = Number(c.req.query("limit"));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 50;
+  const media = await listProjectMedia(c.env.DB, access.project.id, limit);
+  return c.json({ media });
+});
+
+app.post("/api/projects/:id/media", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  if (access.project.status === "killed") {
+    return c.json({ error: "Cannot upload media to a killed project" }, 400);
+  }
+
+  const contentLengthRaw = c.req.header("content-length");
+  if (contentLengthRaw) {
+    const contentLength = Number(contentLengthRaw);
+    if (
+      Number.isFinite(contentLength) &&
+      contentLength > MAX_MEDIA_BYTES + 262_144
+    ) {
+      return c.json(
+        {
+          error: `Media file exceeds maximum size of ${Math.round(MAX_MEDIA_BYTES / (1024 * 1024))} MB.`,
+        },
+        413,
+      );
+    }
+  }
+
+  const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+  let bytes: Uint8Array;
+  let filename: string | null = null;
+  let declaredMime: string | null = null;
+  let alt: string | null = null;
+
+  if (contentType.includes("multipart/form-data")) {
+    let form: FormData;
+    try {
+      form = await c.req.formData();
+    } catch {
+      return c.json({ error: "Invalid multipart form-data body" }, 400);
+    }
+    const fileEntry = form.get("file");
+    if (!fileEntry || typeof fileEntry === "string") {
+      return c.json({ error: "Missing multipart 'file' field" }, 400);
+    }
+    const uploadedFile = fileEntry as File;
+    if (uploadedFile.size > MAX_MEDIA_BYTES) {
+      return c.json(
+        {
+          error: `Media file exceeds maximum size of ${Math.round(MAX_MEDIA_BYTES / (1024 * 1024))} MB.`,
+        },
+        413,
+      );
+    }
+    bytes = new Uint8Array(await uploadedFile.arrayBuffer());
+    const explicitName = form.get("filename");
+    filename =
+      typeof explicitName === "string" && explicitName.trim()
+        ? explicitName.trim()
+        : uploadedFile.name || null;
+    declaredMime = normalizeDeclaredMime(uploadedFile.type);
+    const altEntry = form.get("alt");
+    alt = typeof altEntry === "string" ? altEntry : null;
+  } else {
+    const norm = normalizeDeclaredMime(contentType);
+    const isBinaryBody =
+      norm === "application/octet-stream" ||
+      Boolean(
+        norm &&
+          (norm.startsWith("image/") ||
+            norm.startsWith("video/") ||
+            norm.startsWith("audio/")),
+      );
+    if (!isBinaryBody) {
+      return c.json(
+        {
+          error:
+            "Upload media with multipart/form-data ('file' field) or raw binary Content-Type (image/*, video/*, audio/*, application/octet-stream).",
+        },
+        400,
+      );
+    }
+    const rawBuf = await c.req.arrayBuffer();
+    bytes = new Uint8Array(rawBuf);
+    filename = c.req.header("x-declare-filename") ?? null;
+    declaredMime = norm === "application/octet-stream" ? null : norm;
+    alt = c.req.header("x-declare-alt") ?? null;
+  }
+
+  const createdBy =
+    c.get("tokenScope") === "agent" ? "claire" : c.get("userEmail");
+
+  try {
+    const media = await saveProjectMedia(c.env.DB, {
+      projectId: access.project.id,
+      bytes,
+      filename,
+      declaredMime,
+      alt,
+      createdBy,
+    });
+    return c.json({ ok: true, media }, 201);
+  } catch (err) {
+    if (err instanceof MediaValidationError) {
+      return c.json({ error: err.message }, err.status);
+    }
+    throw err;
+  }
+});
+
+app.on(["GET", "HEAD"], "/api/projects/:id/media/:mediaRef", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const media = await getProjectMediaMeta(
+    c.env.DB,
+    access.project.id,
+    c.req.param("mediaRef"),
+  );
+  if (!media) return c.json({ error: "Media not found" }, 404);
+
+  const etag = `"${media.sha256}"`;
+  const download = c.req.query("download") === "1";
+  const dispositionType = download ? "attachment" : "inline";
+  const safeName = media.filename.replace(/["\\\r\n]/g, "_");
+
+  const baseHeaders: Record<string, string> = {
+    "Content-Type": media.mimeType,
+    "Accept-Ranges": "bytes",
+    ETag: etag,
+    "Cache-Control": "private, max-age=31536000, immutable",
+    Vary: "Cookie, Authorization",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy":
+      "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'",
+    "Content-Disposition": `${dispositionType}; filename="${safeName}"`,
+  };
+
+  const ifNoneMatch = c.req.header("if-none-match");
+  if (ifNoneMatch && (ifNoneMatch.trim() === "*" || ifNoneMatch.includes(etag))) {
+    return new Response(null, { status: 304, headers: baseHeaders });
+  }
+
+  const rangeHeader = c.req.header("range");
+  if (rangeHeader) {
+    const parsedRange = parseHttpByteRange(rangeHeader, media.sizeBytes);
+    if (!parsedRange.ok) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          ...baseHeaders,
+          "Content-Range": `bytes */${media.sizeBytes}`,
+        },
+      });
+    }
+    const length = parsedRange.end - parsedRange.start + 1;
+    const body =
+      c.req.method === "HEAD"
+        ? null
+        : createMediaByteStream(
+            c.env.DB,
+            media,
+            parsedRange.start,
+            parsedRange.end,
+          );
+    return new Response(body, {
+      status: 206,
+      headers: {
+        ...baseHeaders,
+        "Content-Range": `bytes ${parsedRange.start}-${parsedRange.end}/${media.sizeBytes}`,
+        "Content-Length": String(length),
+      },
+    });
+  }
+
+  const body =
+    c.req.method === "HEAD"
+      ? null
+      : createMediaByteStream(c.env.DB, media, 0, media.sizeBytes - 1);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...baseHeaders,
+      "Content-Length": String(media.sizeBytes),
+    },
+  });
+});
+
+app.delete("/api/projects/:id/media/:mediaRef", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const res = await deleteProjectMedia(c.env.DB, {
+    projectId: access.project.id,
+    mediaRef: c.req.param("mediaRef"),
+    actorEmail: c.get("userEmail"),
+    isAdmin: access.role === "admin",
+    isAgent: c.get("tokenScope") === "agent",
+  });
+  if (!res.deleted) {
+    return c.json(
+      {
+        error: res.notFound
+          ? "Media not found"
+          : "You can only delete media you uploaded",
       },
       res.notFound ? 404 : 403,
     );

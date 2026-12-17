@@ -2964,6 +2964,7 @@ export const App = () => {
 
             {activeTab === "issues" && (
               <IssuesTab
+                projectId={project.id}
                 projectSlug={project.slug}
                 latestDoc={latestDoc}
                 versions={activeDetail.versions}

@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -304,6 +304,15 @@ export const buildWakePrompt = (
     (e) => `- [#${e.id} ${e.kind}] (${e.actor}) ${e.summary}`,
   );
   const hasStorm = events.some((e) => e.kind === "wake.storm_detected");
+  const hasMedia = events.some((e) => {
+    if (e.summary.includes("/media/med_")) return true;
+    if (!e.payload) return false;
+    try {
+      return JSON.stringify(e.payload).includes("/media/med_");
+    } catch {
+      return false;
+    }
+  });
   const base = [
     `New activity in declare (project ${projectId}):`,
     ...lines,
@@ -315,6 +324,11 @@ export const buildWakePrompt = (
         ]
       : []),
     `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, schedules, and \`usage\` (run \`dcl usage --project ${projectId} --hours 24\` for turn-by-turn detail), and handle these updates following the \`declare\` skill.`,
+    ...(hasMedia
+      ? [
+          "Attached media detected: download and visually inspect any `/api/projects/.../media/...` items with `dcl media download <mediaId-or-url>` before replying.",
+        ]
+      : []),
     "Work the most important, highest-impact items first, align with the user on expected work pace (or ask them to set one if unset and token burn is meaningful), and if token burn looks too high, time yourself into the future (`--wait-hours` on deferred issues or a one-shot `dcl schedule create --in-hours <N>`) instead of churning through lower-priority backlog.",
     "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents, and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
   ];
@@ -1848,9 +1862,13 @@ Usage:
   dcl doc read [--page <name>] [--version <N>]
   dcl doc update (--file <md> | --use-proposed) --summary "..." --reason "..." [--base-version N] [--issue N]
   dcl issue read <number-or-id> [--include-proposed]
-  dcl issue open --title "..." (--body "..." | --body-file <md>) [--assignee bot|human] [--assignee-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
-  dcl issue comment <number-or-id> (--body "..." | --body-file <md>) [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
+  dcl issue open --title "..." (--body "..." | --body-file <md>) [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
+  dcl issue comment <number-or-id> (--body "..." | --body-file <md>) [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file>] [--actions '<json>'] [--urgent]
   dcl issue close <number-or-id> --summary "..." --closure-receipt "..."
+  dcl media list [--limit <N>]
+  dcl media upload <file-path> [--alt "..."] [--name "..."]
+  dcl media download <mediaId-or-url> [--output <path> | -o <path>]
+  dcl media delete <mediaId>
   dcl vault list
   dcl vault logs [--limit <N>] [--secret <NAME>]
   dcl vault proxy <https-url> [-X METHOD] [-H "Header: {{SECRET}}"] [-d '<body|json>' | --data-file <path> | -F key=val | -F file=@path] [-i] [-f] [-o <path>] [--json]
@@ -1872,7 +1890,7 @@ Usage:
   dcl schedule delete <scheduleId>
   dcl highlight list [--limit <N>] [--feed]
   dcl highlight delete <highlightId>
-  dcl highlight [<tweet-length tldr>] [--tldr "..." | --body "..." | --body-file <md>] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."]
+  dcl highlight [<tweet-length tldr>] [--tldr "..." | --body "..." | --body-file <md>] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."] [--media <file|url>] [--media-alt "..."]
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish --summary "..." [--active-issues 1,2]
@@ -2265,6 +2283,240 @@ export const buildScheduleCreateBody = (
   };
 };
 
+export interface CliProjectMedia {
+  id: string;
+  projectId: string;
+  filename: string;
+  mimeType: string;
+  mediaKind: "image" | "video" | "audio";
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  alt: string | null;
+  sha256: string;
+  createdBy: string;
+  createdAt: number;
+  url: string;
+  markdown: string;
+}
+
+const CLI_MEDIA_EXT_TO_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  avif: "image/avif",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  weba: "audio/webm",
+  flac: "audio/flac",
+};
+
+const CLI_MIME_TO_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/wav": "wav",
+  "audio/ogg": "ogg",
+  "audio/webm": "weba",
+  "audio/flac": "flac",
+};
+
+const asciiSliceCli = (b: Uint8Array, start: number, end: number): string => {
+  if (start < 0 || end > b.length || start >= end) return "";
+  let out = "";
+  for (let i = start; i < end; i++) out += String.fromCharCode(b[i]);
+  return out;
+};
+
+export const sniffCliMediaMime = (bytes: Uint8Array, filename: string): string => {
+  const extDot = filename.lastIndexOf(".");
+  const ext = extDot >= 0 ? filename.slice(extDot + 1).toLowerCase() : "";
+
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (bytes.length >= 6) {
+    const g = asciiSliceCli(bytes, 0, 6);
+    if (g === "GIF87a" || g === "GIF89a") return "image/gif";
+  }
+  if (bytes.length >= 12 && asciiSliceCli(bytes, 0, 4) === "RIFF") {
+    const sub = asciiSliceCli(bytes, 8, 12);
+    if (sub === "WEBP") return "image/webp";
+    if (sub === "WAVE") return "audio/wav";
+  }
+  if (bytes.length >= 4 && asciiSliceCli(bytes, 0, 4) === "OggS") return "audio/ogg";
+  if (bytes.length >= 4 && asciiSliceCli(bytes, 0, 4) === "fLaC") return "audio/flac";
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return ext === "weba" ? "audio/webm" : "video/webm";
+  }
+  if (bytes.length >= 12 && asciiSliceCli(bytes, 4, 8) === "ftyp") {
+    const brand = asciiSliceCli(bytes, 8, 12);
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (brand === "qt  ") return "video/quicktime";
+    if (brand === "M4A " || brand === "M4B " || ext === "m4a") return "audio/mp4";
+    return "video/mp4";
+  }
+  if (bytes.length >= 3 && asciiSliceCli(bytes, 0, 3) === "ID3") return "audio/mpeg";
+  return (ext && CLI_MEDIA_EXT_TO_MIME[ext]) || "application/octet-stream";
+};
+
+export const resolveMediaDownloadTarget = (
+  rawRef: string,
+  defaultProjectId: string,
+): { projectId: string; mediaRef: string; mediaId: string; ext: string | null } => {
+  const trimmed = rawRef.trim();
+  if (!trimmed) {
+    throw new Error("Usage: dcl media download <mediaId-or-url> [--output <path>]");
+  }
+  let pathPart = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    pathPart = new URL(trimmed).pathname;
+  }
+  const cleanPath = pathPart.split(/[?#]/)[0] ?? "";
+  const urlMatch = /^\/api\/projects\/([^/]+)\/media\/([^/]+)$/.exec(cleanPath);
+  let projectId = defaultProjectId;
+  let mediaRef = cleanPath;
+  if (urlMatch) {
+    projectId = decodeURIComponent(urlMatch[1]);
+    mediaRef = decodeURIComponent(urlMatch[2]);
+  }
+  const refMatch = /^(med_[A-Za-z0-9_-]{6,64})(?:\.([A-Za-z0-9]{1,8}))?$/.exec(
+    mediaRef,
+  );
+  if (!refMatch) {
+    throw new Error(
+      `Invalid media ID or URL: "${rawRef}". Expected med_... or /api/projects/<id>/media/med_...`,
+    );
+  }
+  if (!projectId) {
+    throw new Error(
+      "Project ID is required when passing a bare media ID. Pass --project <id> or the full /api/projects/<id>/media/... URL.",
+    );
+  }
+  return {
+    projectId,
+    mediaRef,
+    mediaId: refMatch[1],
+    ext: refMatch[2] ? refMatch[2].toLowerCase() : null,
+  };
+};
+
+const uploadMediaFile = async (
+  conn: { url: string; token: string; agentName?: string },
+  projectId: string,
+  filePath: string,
+  opts?: { alt?: string; name?: string },
+): Promise<{ ok: true; media: CliProjectMedia }> => {
+  const absPath = resolve(filePath);
+  if (!existsSync(absPath)) {
+    throw new Error(`Media file not found: ${absPath}`);
+  }
+  const bytes = readFileSync(absPath);
+  const filename = opts?.name?.trim() || basename(absPath);
+  const mimeType = sniffCliMediaMime(bytes, filename);
+  const form = new FormData();
+  form.append("file", new Blob([bytes], { type: mimeType }), filename);
+  form.append("filename", filename);
+  if (opts?.alt?.trim()) {
+    form.append("alt", opts.alt.trim());
+  }
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${conn.token}`,
+  };
+  if (conn.agentName) {
+    headers["X-Declare-Agent"] = conn.agentName;
+  }
+  const res = await fetch(
+    `${conn.url}/api/projects/${encodeURIComponent(projectId)}/media`,
+    {
+      method: "POST",
+      headers,
+      body: form,
+    },
+  );
+  const text = await res.text();
+  let data: { ok?: boolean; media?: CliProjectMedia; error?: string } = {};
+  try {
+    data = text ? (JSON.parse(text) as typeof data) : {};
+  } catch {
+    // keep empty
+  }
+  if (!res.ok || !data.media) {
+    throw new Error(data.error || `HTTP ${res.status}: ${text.slice(0, 300)}`);
+  }
+  return { ok: true, media: data.media };
+};
+
+const resolveMediaOption = async (
+  conn: { url: string; token: string; agentName?: string },
+  projectId: string,
+  rawMedia: string,
+  alt?: string,
+): Promise<{
+  url: string;
+  mimeType?: string;
+  alt: string;
+  markdown: string;
+  media?: CliProjectMedia;
+}> => {
+  const trimmed = rawMedia.trim();
+  const absCandidate = resolve(trimmed);
+  if (existsSync(absCandidate)) {
+    const uploaded = await uploadMediaFile(conn, projectId, absCandidate, { alt });
+    return {
+      url: uploaded.media.url,
+      mimeType: uploaded.media.mimeType,
+      alt: uploaded.media.alt ?? alt ?? uploaded.media.filename,
+      markdown: uploaded.media.markdown,
+      media: uploaded.media,
+    };
+  }
+  if (/^(?:https?:\/\/|\/api\/projects\/)/i.test(trimmed)) {
+    const cleanAlt = (alt ?? "media")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/\[/g, "(")
+      .replace(/\]/g, ")")
+      .trim() || "media";
+    return {
+      url: trimmed,
+      alt: cleanAlt,
+      markdown: `![${cleanAlt}](${trimmed})`,
+    };
+  }
+  throw new Error(`Media file not found and not a valid URL: ${rawMedia}`);
+};
+
 export const main = async (argv = process.argv.slice(2)): Promise<void> => {
   if (argv[0] === "vault" && argv[1] === "proxy") {
     await runVaultProxy(argv.slice(2));
@@ -2522,7 +2774,19 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       return;
     }
     if (sub === "open") {
-      const bodyText = readTextOption(flags, "body", "body-file") ?? "";
+      let bodyText = readTextOption(flags, "body", "body-file") ?? "";
+      const mediaArg = strFlag(flags, "media");
+      if (mediaArg) {
+        const resolvedMedia = await resolveMediaOption(
+          conn,
+          projectId,
+          mediaArg,
+          strFlag(flags, "media-alt", "alt"),
+        );
+        bodyText = bodyText.trim()
+          ? `${bodyText.trimEnd()}\n\n${resolvedMedia.markdown}`
+          : resolvedMedia.markdown;
+      }
       const proposedDocEdit = strFlag(flags, "proposed-doc-edit")
         ? readFileSync(resolve(strFlag(flags, "proposed-doc-edit")!), "utf8")
         : undefined;
@@ -2561,7 +2825,19 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     if (sub === "comment") {
       const ref = positional[2];
       if (!ref) throw new Error("Usage: declare issue comment <number-or-id> --body ...");
-      const bodyText = readTextOption(flags, "body", "body-file") ?? "";
+      let bodyText = readTextOption(flags, "body", "body-file") ?? "";
+      const mediaArg = strFlag(flags, "media");
+      if (mediaArg) {
+        const resolvedMedia = await resolveMediaOption(
+          conn,
+          projectId,
+          mediaArg,
+          strFlag(flags, "media-alt", "alt"),
+        );
+        bodyText = bodyText.trim()
+          ? `${bodyText.trimEnd()}\n\n${resolvedMedia.markdown}`
+          : resolvedMedia.markdown;
+      }
       const proposedDocEdit = strFlag(flags, "proposed-doc-edit")
         ? readFileSync(resolve(strFlag(flags, "proposed-doc-edit")!), "utf8")
         : undefined;
@@ -2610,6 +2886,102 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             closureReceipt: strFlag(flags, "closure-receipt", "receipt"),
           },
         }),
+      );
+      return;
+    }
+  }
+
+  if (cmd === "media") {
+    if (sub === "list") {
+      const qs = new URLSearchParams();
+      if (strFlag(flags, "limit")) qs.set("limit", strFlag(flags, "limit")!);
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      printJson(await apiCall(conn, `/api/projects/${p}/media${suffix}`));
+      return;
+    }
+    if (sub === "upload") {
+      const filePath = positional[2] || strFlag(flags, "file");
+      if (!filePath) {
+        throw new Error("Usage: dcl media upload <file-path> [--alt \"...\"] [--name \"...\"]");
+      }
+      printJson(
+        await uploadMediaFile(conn, projectId, filePath, {
+          alt: strFlag(flags, "alt"),
+          name: strFlag(flags, "name"),
+        }),
+      );
+      return;
+    }
+    if (sub === "download") {
+      const rawRef = positional[2];
+      if (!rawRef) {
+        throw new Error("Usage: dcl media download <mediaId-or-url> [--output <path> | -o <path>]");
+      }
+      const shortOutIdx = positional.indexOf("-o");
+      const shortOutPath =
+        shortOutIdx >= 0 && positional[shortOutIdx + 1]
+          ? positional[shortOutIdx + 1]
+          : undefined;
+      const explicitOut = strFlag(flags, "output", "out") || shortOutPath;
+      const target = resolveMediaDownloadTarget(rawRef, projectId);
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${conn.token}`,
+      };
+      if (conn.agentName) {
+        headers["X-Declare-Agent"] = conn.agentName;
+      }
+      const res = await fetch(
+        `${conn.url}/api/projects/${encodeURIComponent(target.projectId)}/media/${encodeURIComponent(target.mediaRef)}`,
+        { headers },
+      );
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        let errMsg = `HTTP ${res.status}: ${errText.slice(0, 300)}`;
+        try {
+          const parsed = JSON.parse(errText) as { error?: unknown };
+          if (parsed.error) errMsg = String(parsed.error);
+        } catch {
+          // keep text
+        }
+        throw new Error(errMsg);
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const mimeType =
+        (res.headers.get("content-type") ?? "application/octet-stream")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+      const disp = res.headers.get("content-disposition") ?? "";
+      const dispNameMatch = /filename="([^"]+)"/i.exec(disp);
+      const filename = dispNameMatch?.[1] || `${target.mediaId}.${target.ext || CLI_MIME_TO_EXT[mimeType] || "bin"}`;
+      const resolvedExt =
+        target.ext ||
+        CLI_MIME_TO_EXT[mimeType] ||
+        (filename.includes(".") ? filename.split(".").pop()! : "bin");
+      const outPath = explicitOut
+        ? resolve(explicitOut)
+        : join(tmpdir(), "declare-media", `${target.mediaId}.${resolvedExt}`);
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, bytes);
+      printJson({
+        ok: true,
+        id: target.mediaId,
+        path: outPath,
+        filename,
+        mimeType,
+        bytes: bytes.byteLength,
+      });
+      return;
+    }
+    if (sub === "delete") {
+      const mediaRef = positional[2];
+      if (!mediaRef) throw new Error("Usage: dcl media delete <mediaId>");
+      printJson(
+        await apiCall(
+          conn,
+          `/api/projects/${p}/media/${encodeURIComponent(mediaRef)}`,
+          { method: "DELETE" },
+        ),
       );
       return;
     }
@@ -2809,6 +3181,15 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       }
       metric = parsedMetric as Record<string, unknown>;
     }
+    const mediaArg = strFlag(flags, "media");
+    const resolvedHighlightMedia = mediaArg
+      ? await resolveMediaOption(
+          conn,
+          projectId,
+          mediaArg,
+          strFlag(flags, "media-alt", "alt"),
+        )
+      : null;
     printJson(
       await apiCall(conn, `/api/projects/${p}/highlights`, {
         body: {
@@ -2825,6 +3206,17 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           ...(strFlag(flags, "link") ? { linkUrl: strFlag(flags, "link") } : {}),
           ...(strFlag(flags, "link-label")
             ? { linkLabel: strFlag(flags, "link-label") }
+            : {}),
+          ...(resolvedHighlightMedia
+            ? {
+                mediaUrl: resolvedHighlightMedia.url,
+                ...(resolvedHighlightMedia.mimeType
+                  ? { mediaMime: resolvedHighlightMedia.mimeType }
+                  : {}),
+                ...(resolvedHighlightMedia.alt
+                  ? { mediaAlt: resolvedHighlightMedia.alt }
+                  : {}),
+              }
             : {}),
         },
       }),

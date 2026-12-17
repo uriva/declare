@@ -1,4 +1,5 @@
 import { parseDocGraph } from "../../src/lib/docGraph";
+import { extractDeclareMediaRefsFromMarkdown } from "../../src/lib/media";
 import { collapseDocumentWidgets } from "../../src/lib/widgetSpec";
 import type {
   DocVersion,
@@ -72,12 +73,24 @@ const truncateText = (
   };
 };
 
+const compactMediaRefsForState = (markdown: string) => {
+  const refs = extractDeclareMediaRefsFromMarkdown(markdown);
+  if (refs.length === 0) return null;
+  return refs.map((r) => ({
+    id: r.mediaId,
+    url: r.url,
+    kind: r.kind,
+    ...(r.alt ? { alt: r.alt } : {}),
+  }));
+};
+
 const compactCommentForState = (
   c: IssueComment,
   bodyMax: number,
   receiptMax: number,
 ) => {
   const body = truncateText(c.body, bodyMax);
+  const media = compactMediaRefsForState(c.body);
   const out: Record<string, unknown> = {
     id: c.id,
     author: c.author,
@@ -85,6 +98,7 @@ const compactCommentForState = (
     body: body.text,
   };
   if (body.truncated) out.bodyTruncated = true;
+  if (media) out.media = media;
   if (c.receipt) {
     const rec = truncateText(c.receipt, receiptMax);
     out.receipt = rec.text;
@@ -153,6 +167,7 @@ const compactOpenIssueForState = (
   if (issue.nextWakeAt != null) out.nextWakeAt = issue.nextWakeAt;
   if (!opts.summaryOnly) out.createdAt = issue.createdAt;
   out.updatedAt = issue.updatedAt;
+  const bodyMedia = compactMediaRefsForState(issue.body);
   if (!opts.summaryOnly) {
     const body = truncateText(issue.body, opts.bodyMax);
     out.body = body.text;
@@ -161,6 +176,7 @@ const compactOpenIssueForState = (
   } else if (issue.body.length > 0) {
     out.bodyTruncated = true;
   }
+  if (bodyMedia) out.media = bodyMedia;
   if (hasProposedDocEdit) out.hasProposedDocEdit = true;
   out.commentCount = totalComments;
   if (omittedCommentCount > 0) out.omittedCommentCount = omittedCommentCount;
@@ -650,12 +666,14 @@ export const buildIssueDetailResult = (
       : null;
 
   const formattedComments = pageComments.map((c) => {
+    const media = compactMediaRefsForState(c.body);
     const out: Record<string, unknown> = {
       id: c.id,
       author: c.author,
       createdAt: c.createdAt,
       body: c.body,
     };
+    if (media) out.media = media;
     if (c.receipt) out.receipt = c.receipt;
     if (c.actions && c.actions.length > 0) out.actions = c.actions;
     if (c.proposedDocEdit) {
@@ -671,6 +689,7 @@ export const buildIssueDetailResult = (
     return out;
   });
 
+  const issueBodyMedia = compactMediaRefsForState(issue.body);
   const issueObj: Record<string, unknown> = {
     id: issue.id,
     number: issue.number,
@@ -690,6 +709,7 @@ export const buildIssueDetailResult = (
     updatedAt: issue.updatedAt,
     closedAt: issue.closedAt,
     body: issue.body,
+    ...(issueBodyMedia ? { media: issueBodyMedia } : {}),
     hasProposedDocEdit: Boolean(latestProposalSource),
   };
 

@@ -169,6 +169,18 @@ export const deleteProject = async (
     .bind(project.id)
     .run()
     .catch(() => {});
+  await env.DB
+    .prepare(
+      "DELETE FROM project_media_chunks WHERE media_id IN (SELECT id FROM project_media WHERE project_id = ?)",
+    )
+    .bind(project.id)
+    .run()
+    .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM project_media WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
 };
 
 export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => {

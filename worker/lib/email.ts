@@ -348,6 +348,7 @@ export const buildUrgentIssueEmail = (
   const renderedBodyHtml = renderEmailMarkdown(content, {
     issueUrlForNumber: (num) =>
       `${cleanBase}/projects/${encodeURIComponent(input.project.slug)}/issues/${num}`,
+    issueUrl,
   });
   const diffNoteHtml = hasDocDiff
     ? `<p style="margin:16px 0 0;padding:10px 12px;border-radius:8px;background:#f5f5f5;color:#171717;font-size:13px;">Includes a proposed document diff for your review.</p>`

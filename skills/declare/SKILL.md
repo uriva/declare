@@ -74,6 +74,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
   ```
 - **Static JSON widgets** work whenever no live secret exists yet (and ask for the exact read-only Vault secret needed to make them live).
 - **Visual diagrams (`mermaid`):** Use fenced ```` ```mermaid ```` blocks in `# Strategy` and whenever a picture explains a flow faster than paragraphs. Optional line 1 `%% title: ...`, 5–12 plain-English nodes, wrap labels containing punctuation/parentheses in double quotes, never hardcode garish inline colors.
+- **Visuals & Media (`dcl media` / `--media`):** Present visuals wherever they help the human decide or see what you built — generated ads (images or video), landing page or UI screenshots, design mockups, and before/after comparisons — via `dcl media upload <file> --alt "..."` or `--media <file>` on `dcl issue open` / `dcl issue comment` / `dcl highlight`. Put 2+ variants in the same Markdown paragraph (no blank line between them) to render them side by side. Whenever an issue, comment, document, or wake event references `/api/projects/.../media/...`, download it with `dcl media download <mediaId-or-url>` and inspect the local file before replying.
 
 ### 3. Reason From First Principles — Never by Analogy or Generic Playbooks
 - Never copy startup/SEO/growth checklists by analogy (directory submissions, awesome-lists, generic blogs, cargo-cult tactics).
@@ -200,14 +201,20 @@ dcl lock release <scope>
 dcl doc update --file <path> --base-version <N> --summary "..." --reason "..." [--issue N]
 dcl doc update --use-proposed --issue <N> --base-version <N> --summary "..." --reason "..."
 
-dcl issue open --title "..." --body "..." [--assignee bot|human] [--assignee-email ...] \
+dcl issue open --title "..." --body "..." [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email ...] \
   [--tag "..."] [--tag-color blue] [--wait-hours 24] [--parent <issueId>] \
   [--proposed-doc-edit <file>] [--actions '[{"label":"Approve","style":"primary"}]'] [--urgent]
 
-dcl issue comment <number-or-id> --body "..." [--reassign bot|human] [--assignee-email ...] \
+dcl issue comment <number-or-id> --body "..." [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email ...] \
   [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file>] [--actions '[...]'] [--urgent]
 
 dcl issue close <number-or-id> --summary "..." --closure-receipt "<verifiable proof>"
+
+# Project media attachments (images, video, audio — up to 20 MB)
+dcl media list [--limit 50]
+dcl media upload <file-path> [--alt "..."] [--name "..."]
+dcl media download <mediaId-or-url> [--output <path> | -o <path>]
+dcl media delete <mediaId>
 
 # Hosted webhooks (Vault + Safescript) & recurring schedules
 dcl webhook list
@@ -226,7 +233,7 @@ dcl highlight "Proved our referral thesis — 38% of new signups this week came 
   --kind thesis --badge "Thesis proved" \
   [--issue 12] [--doc-version 8] [--event-ids evt_1,evt_2] \
   [--metric '{"label":"Referral share","before":"14%","after":"38%","delta":"+24pp"}'] \
-  [--link https://...] [--link-label "Dashboard"]
+  [--link https://...] [--link-label "Dashboard"] [--media <file|url>] [--media-alt "..."]
 dcl highlight delete <highlightId>
 
 # Movie highlights & cycle completion (coordinator only)
@@ -256,7 +263,7 @@ Authorization: Bearer dcl_...
 ```
 Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` accepts either the project ID (`prj_...`) or project slug.
 
-- **`human`-scoped tokens** let collaborators (or their personal AI assistants) participate strictly under their own email on human endpoints: `GET /api/auth/me`, `GET /api/highlights`, `GET /api/projects`, `GET /api/projects/:id`, `GET /api/projects/:id/state`, `GET|POST /api/projects/:id/doc`, `GET|POST /api/projects/:id/highlights`, `GET /api/projects/:id/issues/:ref`, `POST /api/projects/:id/issues`, `POST /api/projects/:id/issues/:ref/{comments,close,override,read,unread}`, `POST /api/projects/:id/issues/read-all`, `POST /api/projects/:id/wake`, and `POST /api/projects/:id/widgets/run`. Commenting on a human-assigned issue does **not** wake Claire unless you reassign (`reassignTo: "bot"` / `reassignToClaire: true`), mention `@claire`, or pass `wakeClaire: true`. Human tokens reject (`403`) `/agent/*`, `/locks/*`, `/webhooks/*`, `/schedules/*`, `/vault/*`, `/events*`, `/members*`, `/settings`, and token mutation.
+- **`human`-scoped tokens** let collaborators (or their personal AI assistants) participate strictly under their own email on human endpoints: `GET /api/auth/me`, `GET /api/highlights`, `GET /api/projects`, `GET /api/projects/:id`, `GET /api/projects/:id/state`, `GET|POST /api/projects/:id/doc`, `GET|POST /api/projects/:id/highlights`, `GET|POST /api/projects/:id/media`, `GET|HEAD /api/projects/:id/media/:ref`, `GET /api/projects/:id/issues/:ref`, `POST /api/projects/:id/issues`, `POST /api/projects/:id/issues/:ref/{comments,close,override,read,unread}`, `POST /api/projects/:id/issues/read-all`, `POST /api/projects/:id/wake`, and `POST /api/projects/:id/widgets/run`. Commenting on a human-assigned issue does **not** wake Claire unless you reassign (`reassignTo: "bot"` / `reassignToClaire: true`), mention `@claire`, or pass `wakeClaire: true`. Human tokens reject (`403`) `/agent/*`, `/locks/*`, `/webhooks/*`, `/schedules/*`, `/vault/*`, `/events*`, `/members*`, `/settings`, and token mutation.
 
 | Endpoint | Purpose |
 |---|---|
@@ -265,6 +272,8 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `GET /api/projects` | List projects you have access to (includes status, issue counts, and usage rollups) |
 | `GET /api/projects/:id/state` | Compact project state (document, open issues, locks, webhooks, schedules, compact `usage` burn summary, recent events); `?includeFullDocument=true` for full raw doc |
 | `GET / POST / DELETE /api/projects/:id/highlights` | Read curated project highlights (`?feed=true` for tweet-like project feed), post a highlight with tweet-length `tldr` (<= 280 chars), or delete an entry |
+| `GET / POST /api/projects/:id/media` | List or upload project media attachments (`multipart/form-data` `file` field or raw binary image/video/audio) |
+| `GET / HEAD / DELETE /api/projects/:id/media/:ref` | Stream (`Range` supported) or delete project media (`med_...` or `med_....ext`) |
 | `PATCH /api/projects/:id/settings` | Update project settings or pause/resume (`{"status":"paused"}` or `{"status":"active"}`) *(admin / agent token)* |
 | `GET / / POST /api/projects/:id/doc` | Read document (`?page=...`, `?version=N`, `?offset=`, `?limit=`) or commit human edit with optional `baseVersion` 3-way merge and `wakeClaire?` |
 | `GET /api/projects/:id/issues/:ref` | Read issue by number (`54`) or ID (`iss_...`) (`?includeProposedDocEdit=true`) |

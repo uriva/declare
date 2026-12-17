@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, Check, Link2 } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowLeft, Check, FileAudio, Film, Link2, X } from "lucide-react";
 import type { AgentRun, DocVersion, Issue, IssueAction } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
@@ -51,10 +51,19 @@ import {
   buildIssueUrl,
   parseCommentHash,
 } from "../lib/urls";
+import {
+  extractDeclareMediaRefsFromMarkdown,
+  extractMediaFilesFromDataTransfer,
+  insertMarkdownAtCursor,
+  replaceFirstExact,
+} from "../lib/media";
+import { useMediaUpload } from "../lib/useMediaUpload";
 import { Markdown } from "./Markdown";
+import { MediaAttachButton } from "./MediaAttachButton";
 import { VoiceInputButton } from "./VoiceInputButton";
 
 interface IssuesTabProps {
+  projectId: string;
   projectSlug: string;
   latestDoc: string;
   versions?: DocVersion[];
@@ -288,6 +297,7 @@ const AssigneeBadge = ({
 };
 
 export const IssuesTab = ({
+  projectId,
   projectSlug,
   latestDoc,
   versions,
@@ -356,6 +366,55 @@ export const IssuesTab = ({
   );
   scrollToBottomTargetRef.current = scrollToBottomTarget;
   const lastScrolledHighlightRef = useRef<string | null>(null);
+  const placeholderSeqRef = useRef(0);
+  const placeholderByFileRef = useRef<WeakMap<File, string>>(new WeakMap());
+
+  const {
+    isUploading,
+    uploadError,
+    clearUploadError,
+    isDraggingOver,
+    setIsDraggingOver,
+    uploadFiles,
+  } = useMediaUpload({
+    projectId,
+    onBeforeUpload: (file) => {
+      const seq = ++placeholderSeqRef.current;
+      const safeName = (file.name || "media").replace(/[\[\]()\r\n]/g, "");
+      const placeholder = `![Uploading ${safeName}...](#uploading-${seq})`;
+      placeholderByFileRef.current.set(file, placeholder);
+      const el = replyTextareaRef.current;
+      const selStart = el && document.activeElement === el ? el.selectionStart : undefined;
+      const selEnd = el && document.activeElement === el ? el.selectionEnd : undefined;
+      setReplyText((curr) => {
+        const inserted = insertMarkdownAtCursor(curr, placeholder, selStart, selEnd);
+        return inserted.value;
+      });
+    },
+    onUploaded: (media, file) => {
+      const placeholder = placeholderByFileRef.current.get(file);
+      if (placeholder) {
+        setReplyText((curr) =>
+          curr.includes(placeholder)
+            ? replaceFirstExact(curr, placeholder, media.markdown)
+            : insertMarkdownAtCursor(curr, media.markdown).value,
+        );
+      } else {
+        setReplyText((curr) => insertMarkdownAtCursor(curr, media.markdown).value);
+      }
+    },
+    onFailed: (file) => {
+      const placeholder = placeholderByFileRef.current.get(file);
+      if (placeholder) {
+        setReplyText((curr) => replaceFirstExact(curr, placeholder, ""));
+      }
+    },
+  });
+
+  const replyMediaRefs = useMemo(
+    () => extractDeclareMediaRefsFromMarkdown(replyText),
+    [replyText],
+  );
 
   const hasAnyRunningRow = runs.some((r) => r.status === "running");
   useEffect(() => {
@@ -373,6 +432,8 @@ export const IssuesTab = ({
   // Reset composer, divider, and collapse state when navigating between issues
   useEffect(() => {
     setReplyText("");
+    clearUploadError();
+    setIsDraggingOver(false);
     setShowAllComments(false);
     setNewCommentDividerId(null);
     setIsNewBelowFold(false);
@@ -1362,12 +1423,42 @@ export const IssuesTab = ({
               )}
 
             {selectedIssue.status === "open" && (
-              <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
+              <div
+                onDragOver={(e) => {
+                  if (e.dataTransfer?.types?.includes("Files")) {
+                    e.preventDefault();
+                    setIsDraggingOver(true);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setIsDraggingOver(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
+                  setIsDraggingOver(false);
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    void uploadFiles(files);
+                  }
+                }}
+                className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3"
+              >
                 <div className="relative">
                   <textarea
                     ref={replyTextareaRef}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
+                    onPaste={(e) => {
+                      const files = extractMediaFilesFromDataTransfer(
+                        e.clipboardData,
+                      );
+                      if (files.length > 0) {
+                        e.preventDefault();
+                        void uploadFiles(files);
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing) return;
                       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -1376,19 +1467,78 @@ export const IssuesTab = ({
                       }
                     }}
                     rows={3}
-                    placeholder="Reply to agent... (Ctrl+Enter to send)"
-                    className="w-full text-sm p-3.5 pr-11 bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-2xl focus:outline-none focus:border-black dark:focus:border-white"
+                    placeholder="Reply to agent, or paste/drop an image or video... (Ctrl+Enter to send)"
+                    className={`w-full text-sm p-3.5 pr-20 bg-transparent border rounded-2xl focus:outline-none transition-colors ${
+                      isDraggingOver
+                        ? "border-black dark:border-white bg-neutral-50/70 dark:bg-[#141414]"
+                        : "border-neutral-200 dark:border-neutral-800 focus:border-black dark:focus:border-white"
+                    }`}
                   />
-                  <VoiceInputButton
-                    key={selectedIssue.id}
-                    value={replyText}
-                    onChange={setReplyText}
-                    inputRef={replyTextareaRef}
-                    disabled={busy}
-                    ariaLabel="Dictate reply"
-                    className="absolute right-2.5 bottom-2.5"
-                  />
+                  <div className="absolute right-2.5 bottom-2.5 flex items-center gap-0.5">
+                    <MediaAttachButton
+                      onFilesSelected={(files) => void uploadFiles(files)}
+                      disabled={busy}
+                      uploading={isUploading}
+                    />
+                    <VoiceInputButton
+                      key={selectedIssue.id}
+                      value={replyText}
+                      onChange={setReplyText}
+                      inputRef={replyTextareaRef}
+                      disabled={busy}
+                      ariaLabel="Dictate reply"
+                    />
+                  </div>
                 </div>
+                {replyMediaRefs.length > 0 && (
+                  <div className="flex items-center flex-wrap gap-2">
+                    {replyMediaRefs.map((ref, idx) => (
+                      <div
+                        key={`${ref.mediaId}-${idx}`}
+                        className="group relative inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] overflow-hidden pr-1"
+                      >
+                        {ref.kind === "image" ? (
+                          <img
+                            src={ref.url}
+                            alt={ref.alt}
+                            className="w-12 h-12 object-cover"
+                          />
+                        ) : (
+                          <div className="px-2.5 py-2 inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300 max-w-[180px]">
+                            {ref.kind === "video" ? (
+                              <Film className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                            ) : (
+                              <FileAudio className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                            )}
+                            <span className="truncate">{ref.alt || ref.kind}</span>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReplyText((curr) =>
+                              replaceFirstExact(curr, ref.fullMatch, ""),
+                            )
+                          }
+                          title="Remove attachment"
+                          aria-label="Remove attachment"
+                          className={`${
+                            ref.kind === "image"
+                              ? "absolute top-1 right-1 p-0.5 rounded-full bg-black/65 text-white opacity-90 hover:opacity-100"
+                              : "p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white"
+                          } cursor-pointer transition-opacity`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {uploadError && (
+                  <p className="text-xs text-red-600 dark:text-red-400">
+                    {uploadError}
+                  </p>
+                )}
                 <div className="flex items-center justify-between gap-2">
                   <label className="inline-flex items-center gap-2 text-xs text-neutral-500 cursor-pointer">
                     <input
@@ -1402,10 +1552,10 @@ export const IssuesTab = ({
                   <button
                     type="button"
                     onClick={() => handleSendReply(selectedIssue.id)}
-                    disabled={!replyText.trim() || busy}
+                    disabled={!replyText.trim() || busy || isUploading}
                     className="px-4 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
                   >
-                    Reply
+                    {isUploading ? "Uploading…" : "Reply"}
                   </button>
                 </div>
               </div>

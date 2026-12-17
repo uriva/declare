@@ -455,6 +455,25 @@ export interface BillingStatus {
   stripeConfigured: boolean;
 }
 
+export type MediaKind = "image" | "video" | "audio";
+
+export interface ProjectMedia {
+  id: string;
+  projectId: string;
+  filename: string;
+  mimeType: string;
+  mediaKind: MediaKind;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  alt: string | null;
+  sha256: string;
+  createdBy: string;
+  createdAt: number;
+  url: string;
+  markdown: string;
+}
+
 export type HighlightKind =
   | "highlight"
   | "lowlight"
@@ -477,6 +496,9 @@ export interface ProjectHighlight {
   docVersion: number | null;
   linkUrl: string | null;
   linkLabel: string | null;
+  mediaUrl?: string | null;
+  mediaMime?: string | null;
+  mediaAlt?: string | null;
   eventId?: string | null;
   eventIds?: string[] | null;
   metric?: MovieHighlightMetric | null;
@@ -506,6 +528,9 @@ export interface HighlightFeedItem {
   threads?: string[] | null;
   linkUrl?: string | null;
   linkLabel?: string | null;
+  mediaUrl?: string | null;
+  mediaMime?: string | null;
+  mediaAlt?: string | null;
   source: "explicit" | "movie";
   canDelete?: boolean;
   highlightId?: string | null;

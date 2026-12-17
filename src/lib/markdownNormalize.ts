@@ -20,11 +20,13 @@ const ITALIC_TAG_RE = /<(?:i|em)>([\s\S]*?)<\/(?:i|em)>/gi;
 const STRIKE_TAG_RE = /<(?:s|del|strike)>([\s\S]*?)<\/(?:s|del|strike)>/gi;
 const ANCHOR_TAG_RE =
   /<a\s+[^>]*?href=(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a>/gi;
+const IMG_TAG_RE = /<img\s+([^>]*?)\/?\s*>/gi;
 const MULTI_BR_RE = /[ \t]*(?:<br\s*\/?>[ \t]*\r?\n?[ \t]*){2,}/gi;
 const SINGLE_BR_RE = /[ \t]*<br\s*\/?>[ \t]*/gi;
 const SAFE_HREF_RE = /^(?:https?:\/\/|mailto:)/i;
+const SAFE_MEDIA_ATTR_RE = /^(?:https?:\/\/|\/api\/projects\/[^/]+\/media\/)/i;
 const SIMPLE_HTML_HINT_RE =
-  /<\/?(?:b|strong|i|em|s|del|strike|code|pre|blockquote|p|br|a)(?:[\s/>]|$)/i;
+  /<\/?(?:b|strong|i|em|s|del|strike|code|pre|blockquote|p|br|a|img)(?:[\s/>]|$)/i;
 
 const decodeBasicHtmlEntities = (text: string): string =>
   text
@@ -76,6 +78,19 @@ const convertInlineFormattingAndBreaks = (input: string): string => {
   for (let pass = 0; pass < 4; pass++) {
     const prev = out;
     out = out
+      .replace(IMG_TAG_RE, (full, attrs: string) => {
+        const srcMatch = /\bsrc=(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+        const src = (srcMatch?.[1] ?? srcMatch?.[2] ?? "").trim();
+        if (!SAFE_MEDIA_ATTR_RE.test(src) || /[\s\0]/.test(src)) return full;
+        const altMatch = /\balt=(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+        const rawAlt = (altMatch?.[1] ?? altMatch?.[2] ?? "").trim();
+        const safeAlt = rawAlt
+          .replace(/[\r\n\t]+/g, " ")
+          .replace(/\[/g, "(")
+          .replace(/\]/g, ")")
+          .trim();
+        return `![${safeAlt || "image"}](${src})`;
+      })
       .replace(ANCHOR_TAG_RE, (full, dblHref: string | undefined, sglHref: string | undefined, label: string) => {
         const href = (dblHref ?? sglHref ?? "").trim();
         if (!SAFE_HREF_RE.test(href)) return full;

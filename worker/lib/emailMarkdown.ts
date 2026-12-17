@@ -1,9 +1,16 @@
+import {
+  classifyMediaUrlKind,
+  isMeaningfulMediaCaption,
+  parseProjectMediaUrl,
+} from "../../src/lib/media";
 import { rewriteIssueRefs } from "../../src/lib/issueRefs";
 import { normalizeAgentMarkdown } from "../../src/lib/markdownNormalize";
 
 export interface EmailMarkdownOptions {
   /** Optional resolver for standalone declare issue refs like `#13`. */
   issueUrlForNumber?: (issueNumber: number) => string;
+  /** Optional link to the issue on declare for cookie-protected declare media attachments. */
+  issueUrl?: string;
 }
 
 export const escapeHtml = (unsafe: string): string =>
@@ -42,7 +49,45 @@ const renderInline = (
     ),
   );
 
-  // 2. Parse markdown links [label](url), allowing balanced parens inside URLs.
+  // 2. Parse markdown media ![alt](url) before links [label](url).
+  text = replaceMarkdownMedia(text, (alt, src) => {
+    const trimmedSrc = src.trim();
+    const kind = classifyMediaUrlKind(trimmedSrc);
+    const labelText = isMeaningfulMediaCaption(alt) ? alt.trim() : null;
+    const declareMedia = parseProjectMediaUrl(trimmedSrc);
+
+    if (declareMedia) {
+      const prefix = `Attached ${kind}`;
+      const textLabel = labelText ? `${prefix}: ${labelText}` : prefix;
+      if (options.issueUrl && isSafeHref(options.issueUrl)) {
+        return stash(
+          `<a href="${escapeHtml(options.issueUrl)}" style="display:inline-block;margin:6px 0;padding:8px 12px;background:#fafafa;border:1px solid #e5e5e5;border-radius:8px;font-size:13px;color:#0a0a0a;text-decoration:none;">${escapeHtml(textLabel)} — open on declare to view</a>`,
+        );
+      }
+      return stash(
+        `<span style="display:inline-block;margin:6px 0;padding:8px 12px;background:#fafafa;border:1px solid #e5e5e5;border-radius:8px;font-size:13px;color:#525252;">${escapeHtml(textLabel)} (open on declare to view)</span>`,
+      );
+    }
+
+    if (isSafeHref(trimmedSrc)) {
+      if (kind === "image") {
+        const escapedAlt = escapeHtml(labelText ?? alt.trim() ?? "");
+        return stash(
+          `<img src="${escapeHtml(trimmedSrc)}" alt="${escapedAlt}" style="display:block;max-width:100%;height:auto;border-radius:8px;border:1px solid #e5e5e5;margin:8px 0;" />`,
+        );
+      }
+      const fallbackText = labelText
+        ? `Attached ${kind}: ${labelText}`
+        : `Open attached ${kind}`;
+      return stash(
+        `<a href="${escapeHtml(trimmedSrc)}" style="color:#0a0a0a;text-decoration:underline;text-underline-offset:2px;">${escapeHtml(fallbackText)}</a>`,
+      );
+    }
+
+    return stash(labelText ? escapeHtml(labelText) : "");
+  });
+
+  // 2b. Parse markdown links [label](url), allowing balanced parens inside URLs.
   text = replaceMarkdownLinks(text, (label, href) => {
     const trimmedHref = href.trim();
     const issueRefMatch = ISSUE_REF_HREF_RE.exec(trimmedHref);
@@ -152,6 +197,65 @@ const restoreTokens = (text: string, tokens: string[]): string => {
     prev = next;
   }
   return prev;
+};
+
+const replaceMarkdownMedia = (
+  input: string,
+  replacer: (alt: string, src: string) => string,
+): string => {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const bang = input.indexOf("![", i);
+    if (bang === -1) {
+      out += input.slice(i);
+      break;
+    }
+    let closeBracket = -1;
+    let bracketDepth = 0;
+    for (let j = bang + 1; j < input.length; j++) {
+      const ch = input[j];
+      if (ch === "\n") break;
+      if (ch === "[") bracketDepth++;
+      else if (ch === "]") {
+        bracketDepth--;
+        if (bracketDepth === 0) {
+          closeBracket = j;
+          break;
+        }
+      }
+    }
+    if (closeBracket === -1 || input[closeBracket + 1] !== "(") {
+      out += input.slice(i, bang + 2);
+      i = bang + 2;
+      continue;
+    }
+    let closeParen = -1;
+    let parenDepth = 0;
+    for (let j = closeBracket + 1; j < input.length; j++) {
+      const ch = input[j];
+      if (ch === "\n") break;
+      if (ch === "(") parenDepth++;
+      else if (ch === ")") {
+        parenDepth--;
+        if (parenDepth === 0) {
+          closeParen = j;
+          break;
+        }
+      }
+    }
+    if (closeParen === -1) {
+      out += input.slice(i, bang + 2);
+      i = bang + 2;
+      continue;
+    }
+    out += input.slice(i, bang);
+    const alt = input.slice(bang + 2, closeBracket);
+    const src = input.slice(closeBracket + 2, closeParen);
+    out += replacer(alt, src);
+    i = closeParen + 1;
+  }
+  return out;
 };
 
 const replaceMarkdownLinks = (

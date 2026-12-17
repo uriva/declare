@@ -20,8 +20,15 @@ import {
 import { isAssignedToOwner } from "../lib/issues";
 import { getDocPillPresentation, resolveIssueTag } from "../lib/issueTag";
 import { buildIssuePath } from "../lib/urls";
+import {
+  extractMediaFilesFromDataTransfer,
+  insertMarkdownAtCursor,
+  replaceFirstExact,
+} from "../lib/media";
+import { useMediaUpload } from "../lib/useMediaUpload";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
+import { MediaAttachButton } from "./MediaAttachButton";
 import { NextWakeupBadge } from "./NextWakeupBadge";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 import { VoiceInputButton } from "./VoiceInputButton";
@@ -98,6 +105,57 @@ export const DocumentPane = ({
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const placeholderSeqRef = useRef(0);
+  const placeholderByFileRef = useRef<WeakMap<File, string>>(new WeakMap());
+
+  const applyDraftUpdate = (next: string) => {
+    draftRef.current = next;
+    onDraftChange(next);
+    if (conflictNotice && !hasConflictMarkers(next)) {
+      onConflictNoticeChange(null);
+    }
+  };
+
+  const {
+    isUploading,
+    uploadError,
+    isDraggingOver,
+    setIsDraggingOver,
+    uploadFiles,
+  } = useMediaUpload({
+    projectId,
+    onBeforeUpload: (file) => {
+      const seq = ++placeholderSeqRef.current;
+      const safeName = (file.name || "media").replace(/[\[\]()\r\n]/g, "");
+      const placeholder = `![Uploading ${safeName}...](#uploading-${seq})`;
+      placeholderByFileRef.current.set(file, placeholder);
+      const el = editorTextareaRef.current;
+      const selStart = el && document.activeElement === el ? el.selectionStart : undefined;
+      const selEnd = el && document.activeElement === el ? el.selectionEnd : undefined;
+      const inserted = insertMarkdownAtCursor(
+        draftRef.current,
+        placeholder,
+        selStart,
+        selEnd,
+      );
+      applyDraftUpdate(inserted.value);
+    },
+    onUploaded: (media, file) => {
+      const placeholder = placeholderByFileRef.current.get(file);
+      const curr = draftRef.current;
+      const next =
+        placeholder && curr.includes(placeholder)
+          ? replaceFirstExact(curr, placeholder, media.markdown)
+          : insertMarkdownAtCursor(curr, media.markdown).value;
+      applyDraftUpdate(next);
+    },
+    onFailed: (file) => {
+      const placeholder = placeholderByFileRef.current.get(file);
+      if (placeholder) {
+        applyDraftUpdate(replaceFirstExact(draftRef.current, placeholder, ""));
+      }
+    },
+  });
 
   const focusEditorAtEnd = () => {
     const el = editorTextareaRef.current;
@@ -358,18 +416,39 @@ export const DocumentPane = ({
               )}
 
               <div
+                onDragOver={(e) => {
+                  if (e.dataTransfer?.types?.includes("Files")) {
+                    e.preventDefault();
+                    setIsDraggingOver(true);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setIsDraggingOver(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
+                  setIsDraggingOver(false);
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    void uploadFiles(files);
+                  }
+                }}
                 className={`relative flex-1 min-h-0 flex flex-col transition-colors ${
-                  isDraftStarter
-                    ? "rounded-2xl border-2 border-dashed border-neutral-300 dark:border-neutral-700 bg-neutral-50/40 dark:bg-[#111111]/60 focus-within:border-solid focus-within:border-neutral-900 dark:focus-within:border-neutral-200 focus-within:bg-white dark:focus-within:bg-[#0d0d0d]"
-                    : isStarterOnly
-                      ? "rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] focus-within:border-neutral-900 dark:focus-within:border-neutral-300"
-                      : ""
+                  isDraggingOver
+                    ? "rounded-2xl border-2 border-dashed border-neutral-900 dark:border-neutral-200 bg-neutral-50/70 dark:bg-[#131313]"
+                    : isDraftStarter
+                      ? "rounded-2xl border-2 border-dashed border-neutral-300 dark:border-neutral-700 bg-neutral-50/40 dark:bg-[#111111]/60 focus-within:border-solid focus-within:border-neutral-900 dark:focus-within:border-neutral-200 focus-within:bg-white dark:focus-within:bg-[#0d0d0d]"
+                      : isStarterOnly
+                        ? "rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] focus-within:border-neutral-900 dark:focus-within:border-neutral-300"
+                        : ""
                 }`}
               >
                 {showHeadingGhostPrompt && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 px-6 py-6 pr-12 font-mono text-[15px] leading-8 overflow-hidden select-none"
+                    className="pointer-events-none absolute inset-0 px-6 py-6 pr-20 font-mono text-[15px] leading-8 overflow-hidden select-none"
                   >
                     <div className="invisible whitespace-pre-wrap break-words">
                       {draft.trimEnd()}
@@ -390,33 +469,61 @@ export const DocumentPane = ({
                       onConflictNoticeChange(null);
                     }
                   }}
+                  onPaste={(e) => {
+                    const files = extractMediaFilesFromDataTransfer(
+                      e.clipboardData,
+                    );
+                    if (files.length > 0) {
+                      e.preventDefault();
+                      void uploadFiles(files);
+                    }
+                  }}
                   spellCheck={false}
                   className={`relative w-full flex-1 min-h-0 font-mono text-[15px] leading-8 text-neutral-900 dark:text-neutral-100 bg-transparent resize-none focus:outline-none ${
                     showStarterFrame
-                      ? "px-6 py-6 pr-12"
-                      : "px-6 py-8 pr-12"
+                      ? "px-6 py-6 pr-20"
+                      : "px-6 py-8 pr-20"
                   }`}
                   placeholder="# Project Name&#10;&#10;Start writing here — what are you building?&#10;&#10;# Goals&#10;- ...&#10;&#10;# Constraints&#10;- ..."
                 />
-                <VoiceInputButton
-                  key={projectId}
-                  value={draft}
-                  onChange={(next) => {
-                    onDraftChange(next);
-                    if (conflictNotice && !hasConflictMarkers(next)) {
-                      onConflictNoticeChange(null);
-                    }
-                  }}
-                  inputRef={editorTextareaRef}
-                  disabled={committing}
-                  ariaLabel="Dictate into document"
-                  className="absolute right-4 bottom-4 bg-white/80 dark:bg-[#0a0a0a]/80 backdrop-blur-sm"
-                />
+                <div className="absolute right-4 bottom-4 flex items-center gap-1 rounded-full bg-white/80 dark:bg-[#0a0a0a]/80 backdrop-blur-sm">
+                  <MediaAttachButton
+                    onFilesSelected={(files) => void uploadFiles(files)}
+                    disabled={committing}
+                    uploading={isUploading}
+                    ariaLabel="Attach image, video, or audio to document"
+                  />
+                  <VoiceInputButton
+                    key={projectId}
+                    value={draft}
+                    onChange={(next) => {
+                      onDraftChange(next);
+                      if (conflictNotice && !hasConflictMarkers(next)) {
+                        onConflictNoticeChange(null);
+                      }
+                    }}
+                    inputRef={editorTextareaRef}
+                    disabled={committing}
+                    ariaLabel="Dictate into document"
+                  />
+                </div>
               </div>
             </div>
           </div>
           <div className="border-t border-neutral-100 dark:border-neutral-800/80 shrink-0">
-            <div className="max-w-3xl mx-auto px-6 py-3.5 flex items-center justify-end gap-3">
+            <div className="max-w-3xl mx-auto px-6 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0 text-xs">
+                {uploadError ? (
+                  <span className="text-red-600 dark:text-red-400">
+                    {uploadError}
+                  </span>
+                ) : isUploading ? (
+                  <span className="text-neutral-400 dark:text-neutral-500 font-mono">
+                    Uploading media…
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex items-center justify-end gap-3 shrink-0">
               {isDirty && latest && (
                 <button
                   onClick={() => {
@@ -431,15 +538,18 @@ export const DocumentPane = ({
               )}
               <button
                 onClick={handleCommit}
-                disabled={!isDirty || committing || unresolvedConflicts}
+                disabled={!isDirty || committing || unresolvedConflicts || isUploading}
                 className="px-5 py-2 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
               >
                 {committing
                   ? "Saving…"
-                  : hasNewerVersion
-                    ? `Merge & Save v${(latest?.version ?? 0) + 1}`
-                    : `Save v${(latest?.version ?? 0) + 1}`}
+                  : isUploading
+                    ? "Uploading…"
+                    : hasNewerVersion
+                      ? `Merge & Save v${(latest?.version ?? 0) + 1}`
+                      : `Save v${(latest?.version ?? 0) + 1}`}
               </button>
+              </div>
             </div>
           </div>
         </div>

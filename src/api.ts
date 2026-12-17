@@ -11,6 +11,7 @@ import type {
   Project,
   ProjectDetail,
   ProjectLock,
+  ProjectMedia,
   ProjectMember,
   ProjectMemberRole,
   ProjectSchedule,
@@ -198,6 +199,37 @@ export const api = {
     return request<{ logs: VaultAccessLog[] }>(
       `/api/projects/${projectId}/vault/logs${suffix}`,
     );
+  },
+  uploadMedia: async (
+    projectId: string,
+    file: File | Blob,
+    opts?: { filename?: string; alt?: string },
+  ): Promise<{ ok: true; media: ProjectMedia }> => {
+    const form = new FormData();
+    const filename =
+      opts?.filename ||
+      (file instanceof File && file.name ? file.name : "media");
+    form.append("file", file, filename);
+    if (opts?.filename) form.append("filename", opts.filename);
+    if (opts?.alt) form.append("alt", opts.alt);
+    const res = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/media`,
+      {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        body: form,
+      },
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      media?: ProjectMedia;
+      error?: string;
+    };
+    if (!res.ok || !data.media) {
+      throw new Error(data.error || `Upload failed (${res.status})`);
+    }
+    return { ok: true, media: data.media };
   },
   updateSettings: (
     id: string,

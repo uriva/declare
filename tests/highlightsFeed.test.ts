@@ -810,6 +810,9 @@ const createHighlightsMockEnv = async () => {
               event_ids_json: args[12],
               metric_json: args[13],
               created_at: args[14],
+              media_url: args[15] ?? null,
+              media_mime: args[16] ?? null,
+              media_alt: args[17] ?? null,
             });
           } else if (sql.includes("DELETE FROM project_highlights WHERE id = ?")) {
             const id = String(args[0]);

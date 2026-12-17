@@ -3,11 +3,18 @@ import {
   ArrowRight,
   CircleDot,
   CornerDownLeft,
+  FileAudio,
+  Film,
   List,
   Send,
   X,
 } from "lucide-react";
-import type { AgentRun, AssignedIssueSummary, ProjectSummary } from "../types";
+import type {
+  AgentRun,
+  AssignedIssueSummary,
+  ProjectMedia,
+  ProjectSummary,
+} from "../types";
 import {
   buildPaletteOptions,
   findFirstEnabledOptionIndex,
@@ -16,6 +23,9 @@ import {
   stepEnabledOptionIndex,
   type PaletteOption,
 } from "../lib/commandPalette";
+import { extractMediaFilesFromDataTransfer } from "../lib/media";
+import { useMediaUpload } from "../lib/useMediaUpload";
+import { MediaAttachButton } from "./MediaAttachButton";
 import { VoiceInputButton } from "./VoiceInputButton";
 
 interface CommandPaletteModalProps {
@@ -58,8 +68,26 @@ export const CommandPaletteModal = ({
   const [sending, setSending] = useState(false);
   const [confirmingBroadcast, setConfirmingBroadcast] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<ProjectMedia[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const {
+    isUploading,
+    uploadError,
+    isDraggingOver,
+    setIsDraggingOver,
+    uploadFiles,
+  } = useMediaUpload({
+    projectId: currentProject?.id ?? null,
+    onUploaded: (media) => {
+      setAttachments((prev) => [...prev, media]);
+    },
+  });
+
+  useEffect(() => {
+    setAttachments([]);
+  }, [currentProject?.id]);
 
   const isKilled = currentProject?.status === "killed";
   const isPaused = currentProject?.status === "paused";
@@ -89,6 +117,7 @@ export const CommandPaletteModal = ({
         nextAssignedIssue,
         isAssignedIssuesView,
         rawInput: input,
+        hasAttachments: attachments.length > 0,
       }),
     [
       projects,
@@ -98,6 +127,7 @@ export const CommandPaletteModal = ({
       nextAssignedIssue,
       isAssignedIssuesView,
       input,
+      attachments.length,
     ],
   );
 
@@ -157,15 +187,21 @@ export const CommandPaletteModal = ({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [input]);
 
-  const canSendMessage = canSendToClaire && isRequest;
+  const canSendMessage =
+    canSendToClaire && (isRequest || attachments.length > 0) && !isUploading;
   const canBroadcastMessage = canBroadcastAll && isRequest;
 
   const handleSendToClaire = async () => {
     if (sending || !canSendMessage) return;
     setSending(true);
     setError(null);
+    const mediaMarkdown = attachments.map((m) => m.markdown).join("\n");
+    const fullPrompt =
+      trimmed && mediaMarkdown
+        ? `${trimmed}\n\n${mediaMarkdown}`
+        : trimmed || mediaMarkdown;
     try {
-      await onSendToClaire(trimmed);
+      await onSendToClaire(fullPrompt);
       onClose();
     } catch (err) {
       setError(
@@ -279,7 +315,31 @@ export const CommandPaletteModal = ({
             ? "Switch project or ask agent"
             : `Ask agent about ${currentProject?.name ?? "project"}`
         }
-        className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#111111] border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden"
+        onDragOver={(e) => {
+          if (canSendToClaire && e.dataTransfer?.types?.includes("Files")) {
+            e.preventDefault();
+            setIsDraggingOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsDraggingOver(false);
+          }
+        }}
+        onDrop={(e) => {
+          if (!canSendToClaire) return;
+          const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
+          setIsDraggingOver(false);
+          if (files.length > 0) {
+            e.preventDefault();
+            void uploadFiles(files);
+          }
+        }}
+        className={`w-full max-w-xl rounded-2xl bg-white dark:bg-[#111111] border shadow-2xl overflow-hidden transition-colors ${
+          isDraggingOver
+            ? "border-black dark:border-white"
+            : "border-neutral-200 dark:border-neutral-800"
+        }`}
       >
         {/* Unified input */}
         <div className="px-4 py-3 flex items-start gap-2.5">
@@ -287,6 +347,14 @@ export const CommandPaletteModal = ({
             ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => {
+              if (!canSendToClaire) return;
+              const files = extractMediaFilesFromDataTransfer(e.clipboardData);
+              if (files.length > 0) {
+                e.preventDefault();
+                void uploadFiles(files);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (
@@ -345,6 +413,13 @@ export const CommandPaletteModal = ({
           />
 
           <div className="flex items-center gap-1.5 pt-0.5 shrink-0">
+            {canSendToClaire && currentProject && (
+              <MediaAttachButton
+                onFilesSelected={(files) => void uploadFiles(files)}
+                disabled={sending}
+                uploading={isUploading}
+              />
+            )}
             <VoiceInputButton
               value={input}
               onChange={setInput}
@@ -369,6 +444,60 @@ export const CommandPaletteModal = ({
             </button>
           </div>
         </div>
+
+        {(attachments.length > 0 || uploadError) && (
+          <div className="px-4 pb-3 space-y-2">
+            {attachments.length > 0 && (
+              <div className="flex items-center flex-wrap gap-2">
+                {attachments.map((m) => (
+                  <div
+                    key={m.id}
+                    className="group relative inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#161616] overflow-hidden pr-1"
+                  >
+                    {m.mediaKind === "image" ? (
+                      <img
+                        src={m.url}
+                        alt={m.alt || m.filename}
+                        className="w-10 h-10 object-cover"
+                      />
+                    ) : (
+                      <div className="px-2 py-1.5 inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300 max-w-[170px]">
+                        {m.mediaKind === "video" ? (
+                          <Film className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                        ) : (
+                          <FileAudio className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                        )}
+                        <span className="truncate">{m.filename}</span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachments((prev) =>
+                          prev.filter((item) => item.id !== m.id),
+                        )
+                      }
+                      title="Remove attachment"
+                      aria-label="Remove attachment"
+                      className={`${
+                        m.mediaKind === "image"
+                          ? "absolute top-0.5 right-0.5 p-0.5 rounded-full bg-black/65 text-white opacity-90 hover:opacity-100"
+                          : "p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white"
+                      } cursor-pointer transition-opacity`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {uploadError && (
+              <p className="text-xs text-red-600 dark:text-red-400">
+                {uploadError}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Dynamic results & actions */}
         <div className="border-t border-neutral-100 dark:border-neutral-800/80 max-h-[50vh] overflow-y-auto py-1.5 px-2">
@@ -834,11 +963,17 @@ export const CommandPaletteModal = ({
             <button
               type="button"
               onClick={() => void handleSendToClaire()}
-              disabled={sending || !isRequest}
+              disabled={sending || !canSendMessage}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer disabled:cursor-default shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{sending ? "Sending…" : "Send to agent"}</span>
+              <span>
+                {sending
+                  ? "Sending…"
+                  : isUploading
+                    ? "Uploading…"
+                    : "Send to agent"}
+              </span>
             </button>
           )}
 

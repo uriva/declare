@@ -7,6 +7,12 @@ import type {
   ProjectHighlight,
   ProjectMovieHighlights,
 } from "../types";
+import {
+  MAX_MEDIA_ALT_CHARS,
+  normalizeDeclaredMime,
+  parseProjectMediaUrl,
+  sanitizeMediaAlt,
+} from "./media";
 
 export const HIGHLIGHT_KINDS = [
   "highlight",
@@ -49,6 +55,9 @@ export interface SanitizedHighlightInput {
   docVersion: number | null;
   linkUrl: string | null;
   linkLabel: string | null;
+  mediaUrl: string | null;
+  mediaMime: string | null;
+  mediaAlt: string | null;
   eventIds: string[] | null;
   metric: MovieHighlightMetric | null;
 }
@@ -61,7 +70,8 @@ export const stripMarkdownToPlainTweet = (raw: string): string => {
   let s = raw.replace(/\r\n?/g, "\n");
   // Drop fenced code block markers while keeping short inline content on lines
   s = s.replace(/```[^\n]*\n?/g, " ").replace(/```/g, " ");
-  // Convert Markdown links [label](url) to label
+  // Convert Markdown media ![alt](url) before links [label](url) so no dangling '!' remains
+  s = s.replace(/!\[([^\]]*)\]\((?:https?:\/\/|\/)[^)\s]+\)/g, "$1");
   s = s.replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)\s]+\)/g, "$1");
   // Strip heading prefixes, blockquotes, and unordered/ordered list prefixes
   s = s
@@ -244,6 +254,20 @@ export const sanitizeHighlightLinkUrl = (raw: unknown): string | null => {
   }
 };
 
+export const sanitizeHighlightMediaUrl = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500 || /[\s\0]/.test(trimmed)) return null;
+  if (parseProjectMediaUrl(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+};
+
 export const sanitizeHighlightInput = (
   raw: Record<string, unknown>,
 ): { ok: true; value: SanitizedHighlightInput } | { ok: false; error: string } => {
@@ -368,6 +392,42 @@ export const sanitizeHighlightInput = (
     linkLabel = cleanLabel || null;
   }
 
+  let mediaUrl: string | null = null;
+  if (
+    raw.mediaUrl !== undefined &&
+    raw.mediaUrl !== null &&
+    String(raw.mediaUrl).trim() !== ""
+  ) {
+    const cleanMediaUrl = sanitizeHighlightMediaUrl(raw.mediaUrl);
+    if (!cleanMediaUrl) {
+      return {
+        ok: false,
+        error: "mediaUrl must be a valid https:// URL or declare project media path.",
+      };
+    }
+    mediaUrl = cleanMediaUrl;
+  }
+
+  let mediaMime: string | null = null;
+  if (mediaUrl && raw.mediaMime !== undefined && raw.mediaMime !== null) {
+    if (typeof raw.mediaMime !== "string") {
+      return { ok: false, error: "mediaMime must be a string." };
+    }
+    const normMime = normalizeDeclaredMime(raw.mediaMime);
+    mediaMime = normMime ? normMime.slice(0, 80) : null;
+  }
+
+  let mediaAlt: string | null = null;
+  if (mediaUrl && raw.mediaAlt !== undefined && raw.mediaAlt !== null) {
+    if (typeof raw.mediaAlt !== "string") {
+      return { ok: false, error: "mediaAlt must be a string." };
+    }
+    const rawAlt = raw.mediaAlt.trim();
+    mediaAlt = rawAlt
+      ? sanitizeMediaAlt(rawAlt).slice(0, MAX_MEDIA_ALT_CHARS)
+      : null;
+  }
+
   let eventIds: string[] | null = null;
   if (raw.eventIds !== undefined && raw.eventIds !== null) {
     let rawItems: unknown[];
@@ -426,6 +486,9 @@ export const sanitizeHighlightInput = (
       docVersion: docParsed.value,
       linkUrl,
       linkLabel,
+      mediaUrl,
+      mediaMime,
+      mediaAlt,
       eventIds,
       metric,
     },
@@ -669,6 +732,9 @@ export const mapExplicitHighlightToFeedItem = (
     metric: h.metric ?? null,
     linkUrl: h.linkUrl ?? null,
     linkLabel: h.linkLabel ?? null,
+    mediaUrl: h.mediaUrl ?? null,
+    mediaMime: h.mediaMime ?? null,
+    mediaAlt: h.mediaAlt ?? null,
     canDelete,
     highlightId: h.id,
   };

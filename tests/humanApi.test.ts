@@ -103,6 +103,10 @@ describe("human-scoped API tokens & route allow-list", () => {
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/state")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/doc")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/highlights")).toBe(true);
+    expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/media")).toBe(true);
+    expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/media")).toBe(true);
+    expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/media/med_abc123.png")).toBe(true);
+    expect(isAllowedForHumanToken("HEAD", "/api/projects/prj_1/media/med_abc123.png")).toBe(true);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/doc")).toBe(true);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/highlights")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/issues/54")).toBe(true);
@@ -122,6 +126,7 @@ describe("human-scoped API tokens & route allow-list", () => {
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/agent/post_highlight")).toBe(false);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/agent/update_document")).toBe(false);
     expect(isAllowedForHumanToken("DELETE", "/api/projects/prj_1/highlights/hl_1")).toBe(false);
+    expect(isAllowedForHumanToken("DELETE", "/api/projects/prj_1/media/med_abc123.png")).toBe(false);
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/vault")).toBe(false);
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/vault/logs")).toBe(false);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/vault/proxy")).toBe(false);
@@ -383,6 +388,7 @@ describe("broken-down llms.txt & human-ownership rules in SKILL.md", () => {
     expect(human).toContain("/api/projects/:id/issues/:ref/close");
     expect(human).toContain("/api/highlights");
     expect(human).toContain("/api/projects/:id/highlights");
+    expect(human).toContain("/api/projects/:id/media");
     expect(human).toContain("**does not** wake Claire");
 
     expect(agent).toContain("Agent / CLI (`agent`-scoped)");

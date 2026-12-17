@@ -360,6 +360,7 @@ export interface BuildPaletteOptionsInput {
   nextAssignedIssue?: AssignedIssueSummary | null;
   isAssignedIssuesView?: boolean;
   rawInput: string;
+  hasAttachments?: boolean;
 }
 
 /**
@@ -379,11 +380,16 @@ export const buildPaletteOptions = ({
   nextAssignedIssue = null,
   isAssignedIssuesView = false,
   rawInput,
+  hasAttachments = false,
 }: BuildPaletteOptionsInput): PaletteOption[] => {
   const trimmed = rawInput.trim();
   const isMultiline = rawInput.includes("\n");
+  const canSendWithAttachments =
+    hasAttachments && currentProjectId !== null && !currentProjectKilled;
   const canSendToClaire =
-    currentProjectId !== null && !currentProjectKilled && trimmed.length > 0;
+    currentProjectId !== null &&
+    !currentProjectKilled &&
+    (trimmed.length > 0 || canSendWithAttachments);
   const activeProjectsCount = projects.filter((p) => p.status === "active").length;
   const canBroadcastAll =
     isAssignedIssuesView &&
@@ -457,6 +463,9 @@ export const buildPaletteOptions = ({
 
   if (!trimmed) {
     const ordered: PaletteOption[] = [];
+    if (canSendWithAttachments && claireOption) {
+      ordered.push(claireOption);
+    }
     if (nextIssueOption) ordered.push(nextIssueOption);
     if (allAssignedIssuesOption) ordered.push(allAssignedIssuesOption);
     ordered.push(...matchedProjects);
@@ -471,6 +480,9 @@ export const buildPaletteOptions = ({
   matchedIssueCommands.sort((a, b) => b.score - a.score);
 
   const ordered: PaletteOption[] = [];
+  if (canSendWithAttachments && claireOption) {
+    ordered.push(claireOption);
+  }
   if (matchedIssueCommands.length > 0 && matchedProjects.length > 0) {
     if (matchedIssueCommands[0].score >= matchedProjects[0].score) {
       ordered.push(...matchedIssueCommands, ...matchedProjects);
@@ -483,7 +495,7 @@ export const buildPaletteOptions = ({
     ordered.push(...matchedProjects);
   }
 
-  if (claireOption) ordered.push(claireOption);
+  if (!canSendWithAttachments && claireOption) ordered.push(claireOption);
   if (broadcastAllOption) ordered.push(broadcastAllOption);
   return ordered;
 };

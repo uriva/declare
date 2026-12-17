@@ -3788,6 +3788,9 @@ const mapProjectHighlight = (r: Row): ProjectHighlight => {
     docVersion: r.doc_version != null ? Number(r.doc_version) : null,
     linkUrl: r.link_url ? String(r.link_url) : null,
     linkLabel: r.link_label ? String(r.link_label) : null,
+    mediaUrl: r.media_url ? String(r.media_url) : null,
+    mediaMime: r.media_mime ? String(r.media_mime) : null,
+    mediaAlt: r.media_alt ? String(r.media_alt) : null,
     eventId: r.event_id ? String(r.event_id) : null,
     eventIds: parseStringArrayJson(r.event_ids_json),
     metric: parseMetricJson(r.metric_json),
@@ -3809,6 +3812,9 @@ export const createProjectHighlight = async (
     docVersion?: number | null;
     linkUrl?: string | null;
     linkLabel?: string | null;
+    mediaUrl?: string | null;
+    mediaMime?: string | null;
+    mediaAlt?: string | null;
     eventIds?: string[] | null;
     metric?: MovieHighlightMetric | null;
   },
@@ -3827,6 +3833,9 @@ export const createProjectHighlight = async (
   const docVersion = input.docVersion ?? null;
   const linkUrl = input.linkUrl?.trim() || null;
   const linkLabel = linkUrl ? input.linkLabel?.trim() || null : null;
+  const mediaUrl = input.mediaUrl?.trim() || null;
+  const mediaMime = mediaUrl ? input.mediaMime?.trim() || null : null;
+  const mediaAlt = mediaUrl ? input.mediaAlt?.trim() || null : null;
   const eventIds =
     input.eventIds && input.eventIds.length > 0 ? input.eventIds : null;
   const eventIdsJson = eventIds ? JSON.stringify(eventIds) : null;
@@ -3836,8 +3845,8 @@ export const createProjectHighlight = async (
   await db
     .prepare(
       `INSERT INTO project_highlights
-         (id, project_id, kind, badge, title, body, author, issue_number, doc_version, link_url, link_label, event_id, event_ids_json, metric_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, project_id, kind, badge, title, body, author, issue_number, doc_version, link_url, link_label, event_id, event_ids_json, metric_json, created_at, media_url, media_mime, media_alt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -3855,6 +3864,9 @@ export const createProjectHighlight = async (
       eventIdsJson,
       metricJson,
       createdAt,
+      mediaUrl,
+      mediaMime,
+      mediaAlt,
     )
     .run();
 
@@ -3872,6 +3884,7 @@ export const createProjectHighlight = async (
       badge,
       issueNumber,
       docVersion,
+      ...(mediaUrl ? { mediaUrl } : {}),
       ...(metric ? { metric } : {}),
     },
   });
@@ -3890,6 +3903,9 @@ export const createProjectHighlight = async (
       docVersion,
       linkUrl,
       linkLabel,
+      mediaUrl,
+      mediaMime,
+      mediaAlt,
       eventId,
       eventIds,
       metric,

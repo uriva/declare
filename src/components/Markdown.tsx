@@ -9,6 +9,7 @@ import { normalizeAgentMarkdown } from "../lib/markdownNormalize";
 import { buildIssuePath } from "../lib/urls";
 import { DIAGRAM_LANG_RE } from "../lib/diagramSpec";
 import { DiagramBlock } from "./DiagramBlock";
+import { MediaBlock } from "./MediaBlock";
 import { MetricWidget } from "./MetricWidget";
 
 const WIDGET_LANG_RE = /^language-(widget|safescript-widget|metric)$/i;
@@ -26,6 +27,31 @@ const extractNodeText = (node: ReactNode): string => {
 
 const detectNodeDirection = (node: ReactNode): "rtl" | "ltr" | "auto" =>
   detectTextDirection(extractNodeText(node)) ?? "auto";
+
+interface HastChildNode {
+  type?: string;
+  tagName?: string;
+  value?: string;
+}
+
+const countMediaOnlyParagraphImages = (
+  node?: { children?: HastChildNode[] },
+): number => {
+  const rawChildren = node?.children;
+  if (!Array.isArray(rawChildren) || rawChildren.length === 0) return 0;
+  let imgCount = 0;
+  for (const child of rawChildren) {
+    if (child.type === "text" && !(child.value ?? "").trim()) {
+      continue;
+    }
+    if (child.type === "element" && child.tagName === "img") {
+      imgCount += 1;
+      continue;
+    }
+    return 0;
+  }
+  return imgCount;
+};
 
 interface MarkdownProps {
   content: string;
@@ -133,10 +159,36 @@ export const Markdown = ({
           {children}
         </h3>
       ),
-      p: ({ children }) => (
-        <p dir="auto" className="text-start">
-          {children}
-        </p>
+      p: ({ node, children }) => {
+        const mediaCount = countMediaOnlyParagraphImages(
+          node as { children?: HastChildNode[] } | undefined,
+        );
+        if (mediaCount > 0) {
+          return (
+            <div
+              className={
+                mediaCount >= 2
+                  ? "grid grid-cols-1 sm:grid-cols-2 gap-3"
+                  : "space-y-2"
+              }
+            >
+              {children}
+            </div>
+          );
+        }
+        return (
+          <p dir="auto" className="text-start">
+            {children}
+          </p>
+        );
+      },
+      img: ({ src, alt }) => (
+        <MediaBlock
+          src={src}
+          alt={alt}
+          variant={ctxRef.current.isDoc ? "doc" : "compact"}
+          inline
+        />
       ),
       ul: ({ children }) => (
         <ul
