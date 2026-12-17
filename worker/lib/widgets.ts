@@ -8,7 +8,8 @@ import {
 } from "../../src/lib/widgetSpec";
 import { hostMatchesPattern, isBlockedPrivateHost } from "@uriv/vault";
 import { sha256Hex } from "./crypto";
-import { getLatestDocVersion, listDecryptedVaultSecrets } from "./store";
+import { resolveVaultSecretsWithOAuthRefresh } from "./oauth";
+import { getLatestDocVersion } from "./store";
 
 const MAX_HTTP_CALLS = 6;
 const HTTP_TIMEOUT_MS = 8_000;
@@ -279,9 +280,25 @@ export const runProjectDocumentWidget = async (
   }
 
   const masterSecret = env.VAULT_ENCRYPTION_KEY || env.AUTH_SECRET || "";
-  const vaultSecrets = masterSecret
-    ? await listDecryptedVaultSecrets(env.DB, masterSecret, input.projectId)
-    : [];
+  let vaultSecrets: Array<{ name: string; value: string; hosts: string[] }> = [];
+  if (masterSecret) {
+    const referencedNames = new Set(
+      Object.values(directives.secrets).map((n) => n.toLowerCase()),
+    );
+    const resolved = await resolveVaultSecretsWithOAuthRefresh({
+      db: env.DB,
+      masterSecret,
+      projectId: input.projectId,
+      referencedNames,
+      baseFetch,
+    });
+    if (!resolved.ok) {
+      throw new Error(
+        `OAuth token refresh failed for ${resolved.secretName}: ${resolved.error}`,
+      );
+    }
+    vaultSecrets = resolved.vaultSecrets;
+  }
 
   const result = await executeSafescriptWidget({
     code: normalizedCode,

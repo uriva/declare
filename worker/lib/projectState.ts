@@ -676,6 +676,9 @@ export const buildIssueDetailResult = (
     if (media) out.media = media;
     if (c.receipt) out.receipt = c.receipt;
     if (c.actions && c.actions.length > 0) out.actions = c.actions;
+    if (c.vaultRequests && c.vaultRequests.length > 0) {
+      out.vaultRequests = c.vaultRequests;
+    }
     if (c.proposedDocEdit) {
       out.hasProposedDocEdit = true;
       out.proposedDocEditChars = c.proposedDocEdit.length;
@@ -703,6 +706,9 @@ export const buildIssueDetailResult = (
     parentIssueId: issue.parentIssueId,
     docExcerpt: issue.docExcerpt,
     actions: issue.actions,
+    ...(issue.vaultRequests && issue.vaultRequests.length > 0
+      ? { vaultRequests: issue.vaultRequests }
+      : {}),
     closureReceipt: issue.closureReceipt,
     nextWakeAt: issue.nextWakeAt,
     createdAt: issue.createdAt,

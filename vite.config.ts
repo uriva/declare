@@ -107,6 +107,7 @@ export default defineConfig({
     proxy: {
       "/api": "http://localhost:8787",
       "/auth": "http://localhost:8787",
+      "/oauth": "http://localhost:8787",
       "/hooks": "http://localhost:8787",
       "/install.sh": "http://localhost:8787",
       "/install.ps1": "http://localhost:8787",

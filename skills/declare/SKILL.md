@@ -100,7 +100,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Keep issues short (3–6 lines / ~60–150 words)** leading with the bottom line or exact ask. Never dump walls of facts, customer rosters, or raw UUIDs/Stripe IDs into issue comments.
 - **Self-contained human handoffs (CRITICAL):** Whenever handing an issue to a human (`--reassign human`) or replying on a human-assigned thread, assume they will **only read your latest comment** (e.g. on their phone or in a push notification). If earlier comments were omitted from `dcl state`, run `dcl issue read <N>` first. Ground what we're doing and what changed in 1–2 plain sentences before stating the snag/decision and your recommendation.
 - **No back-to-back bot play-by-play chatter:** Only comment on agent-assigned issues when something meaningful happens (milestone/PR shipped, external wait via `--wait-hours`, pivot, or human handoff).
-- **Quick-reply `actions` buttons:** Whenever asking a human for approval, a choice, or confirmation, attach 1–4 plain-English `--actions` buttons (`[{"label": "...", "style": "primary" | "default"}]`, at most one `primary`). **The button `label` IS the exact comment posted verbatim**, so write it as a natural reply.
+- **Quick-reply `actions` buttons & clean handoffs:** Whenever asking a human for approval, a choice, or confirmation, attach 1–4 plain-English `--actions` buttons (`[{"label": "...", "style": "primary" | "default"}]`, at most one `primary`). **The button `label` IS the exact comment posted verbatim**, so write it as a natural reply. Attaching `--actions` or `--vault-requests` on an agent-assigned issue automatically hands the issue back to `human` unless you explicitly pass `--reassign` or `--wait-hours`. Use `dcl issue reassign <N> human|bot` to switch assignees cleanly without posting a filler comment.
 - **Dynamic issue tags:** Optionally pass `--tag "<1-3 words>"` and `--tag-color red|orange|amber|yellow|emerald|teal|cyan|blue|indigo|violet|pink|neutral` whenever helpful.
 - **Hidden audit receipts:** `--receipt` and `--closure-receipt` are internal audit fields **never shown to humans**. Never write "see receipt" or mention the word "receipt" in prose — put links humans should click directly in the comment body.
 - **Close resolved asks instead of morphing them:** When a human finishes what an issue asked for and you verify it works, close that issue with the verification receipt — open a fresh issue if a separate new blocker shows up afterward.
@@ -124,11 +124,18 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Push back on goals that stack too many unverified leaps** by proposing concrete nearer declarative sub-goals.
 - **Kill is a fair outcome:** Proving a premise is unviable fast and cheap is valuable — use `propose_kill_project` (via `POST /api/projects/:id/agent/propose_kill_project`) with concrete receipts if evidence shows the project should stop.
 
-### 8. Vault Secrets, Vault Proxy, Hosted Webhooks, Schedules & Attribution
+### 8. Vault Secrets, OAuth 2.0, Inline Vault Requests, Vault Proxy, Hosted Webhooks, Schedules & Attribution
+- **Verify provider auth docs BEFORE asking humans or writing code:** Before asking a human to configure an API key, app, or OAuth flow — and before building custom auth code — check the provider's live documentation first so you do not send the human down deprecated flows (e.g. OAuth 1.0a disabled on new apps) or ask for wrong credentials.
+- **ALWAYS use inline `--vault-requests` on issues instead of sending humans to the Vault tab:**
+  - When you need API keys, missing host approvals (`vault.proxy_blocked`), or an OAuth 2.0 browser login, pass `--vault-requests '<json>'` (or `--vault-requests-file`) on `dcl issue open` or `dcl issue comment`. Declare renders an interactive card directly inside the issue so the human enters keys, approves host additions in 1 click, or completes OAuth without leaving the issue or waking you mid-batch.
+  - **Static secrets:** `[{"kind":"secret","name":"STRIPE_KEY","hosts":["api.stripe.com"],"description":"Restricted key (Charges Read)"}]`
+  - **Host expansion:** `[{"kind":"hosts","secretName":"X_ADS_BEARER_TOKEN","addHosts":["ads-api.x.com","upload.x.com"],"description":"Needed to create ad campaigns"}]`
+  - **Native OAuth 2.0 connection (`kind: "oauth"`):** `[{"kind":"oauth","provider":"x","name":"X_OAUTH","label":"X Ads","scopes":["ads.read","ads.write","media","offline.access"],"hosts":["ads-api.x.com","api.x.com","upload.x.com"]}]` (presets supported: `x`, `google`, `meta`, `reddit`, `github`, `linkedin`, or `custom` with explicit `authorizeUrl`/`tokenUrl`).
+  - **NEVER ask a human to put a public OAuth Client ID into Vault and then paste it in chat, and NEVER ask them to copy-paste `http://127.0.0.1:...` callback URLs in chat.** Declare hosts `https://<declare-origin>/oauth/callback`, exchanges the code server-side, stores both `access_token` and `refresh_token` encrypted in Vault, and **automatically refreshes expired tokens** whenever you call `dcl vault proxy` with `{{SECRET_NAME}}` (or `dcl vault refresh <SECRET_NAME>`).
 - **Use `dcl vault proxy` instead of asking humans to export Vault secrets locally:**
-  - Vault secrets stay encrypted on `declare` and are never exposed to the local machine. Call `dcl vault list` to see available secret names and allowed hosts, then call `dcl vault proxy <https-url>` with `{{SECRET_NAME}}`, `{{base64:SECRET_NAME:}}` / `{{base64:user:SECRET_NAME}}` for Basic Auth, or `{{oauth1:CONSUMER_KEY:CONSUMER_SECRET:ACCESS_TOKEN:ACCESS_SECRET}}` for OAuth 1.0a HMAC-SHA1 signing in `Authorization` (leave the last two empty for 2-legged OAuth) in request headers, auth query parameters (`key`, `api_key`, `token`, `access_token`, etc.), `/bot{{SECRET_NAME}}/` paths, or top-level auth JSON/form body fields (`token`, `_token`, `api_key`, `apiKey`, `apiToken`, `secret`, `client_secret`, etc.). Non-auth and nested body fields are never substituted and return an error or warning if a known secret placeholder remains.
-  - Supports JSON (`-d`), raw files (`--data-file`), and multipart file uploads (`-F key=val -F file=@path`). The server enforces each secret's allowed `hosts`, scrubs secret values from responses/errors, and records every call in the project's Vault access log (under Vault → Access log) for compliance without cluttering the main Event Log.
-  - Only ask a human to update a secret's allowed hosts in the Vault tab if a needed host is missing (never ask them to copy Vault tokens into local shell env vars).
+  - Vault secrets stay encrypted on `declare` and are never exposed to the local machine. Call `dcl vault list` to see available secret names, OAuth refresh metadata, and allowed hosts, then call `dcl vault proxy <https-url>` with `{{SECRET_NAME}}`, `{{base64:SECRET_NAME:}}` / `{{base64:user:SECRET_NAME}}` for Basic Auth, or `{{oauth1:CONSUMER_KEY:CONSUMER_SECRET:ACCESS_TOKEN:ACCESS_SECRET}}` for OAuth 1.0a HMAC-SHA1 signing in `Authorization` (leave the last two empty for 2-legged OAuth) in request headers, auth query parameters (`key`, `api_key`, `token`, `access_token`, etc.), `/bot{{SECRET_NAME}}/` paths, or top-level auth JSON/form body fields (`token`, `_token`, `api_key`, `apiKey`, `apiToken`, `secret`, `client_secret`, etc.). Non-auth and nested body fields are never substituted and return an error or warning if a known secret placeholder remains.
+  - Supports JSON (`-d`), raw files (`--data-file`), and multipart file uploads (`-F key=val -F file=@path`). The server enforces each secret's allowed `hosts`, auto-refreshes expiring OAuth 2.0 secrets before calling upstream, scrubs secret values from responses/errors, and records every call in the project's Vault access log (under Vault → Access log) for compliance without cluttering the main Event Log.
+  - Never ask a human to copy Vault tokens into local shell env vars.
 - **Specify exact permissions/scopes and allowed hosts whenever asking for a Vault secret** (for Vault proxy, live Safescript widgets, or hosted webhook verification):
   - **GitHub (fine-grained PAT):** target repo(s), hosts `api.github.com` and `github.com`, and exact permissions (Contents, Pull requests, Issues, Actions, Checks, Commit statuses, Workflows, Webhooks, Metadata — Read vs Read & Write).
   - **GitLab:** project/group, host, and exact scopes (`api`, `read_repository`, `write_repository`, `read_api`).
@@ -174,11 +181,12 @@ All commands accept `--project <id>` (or `DECLARE_PROJECT`).
 # Inspect state, document, and issues
 dcl state [--full]
 dcl doc read [--page "Strategy"] [--version N]
-dcl issue read <number-or-id> [--include-proposed]
+dcl issue read <number-or-id> [--offset N] [--limit N] [--include-proposed]
 
-# Host-scoped Vault proxy (secrets stay on declare; never exposed locally)
+# Host-scoped Vault proxy (secrets & OAuth tokens stay on declare; never exposed locally)
 dcl vault list
 dcl vault logs [--limit 50] [--secret MY_API_KEY]
+dcl vault refresh <SECRET_NAME>
 dcl vault proxy https://api.example.com/v1/items -H "Authorization: Bearer {{MY_API_KEY}}"
 dcl vault proxy https://api.example.com/v1/upload -X POST -H "Authorization: Bearer {{MY_API_KEY}}" -F "file=@demo.mp4"
 dcl vault proxy https://api.stripe.com/v1/charges -H "Authorization: Basic {{base64:STRIPE_API_KEY:}}"
@@ -206,17 +214,21 @@ dcl doc update --use-proposed --issue <N> --base-version <N> --summary "..." --r
 dcl issue open --title "..." --body-file - <<'EOF' \
   [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email ...] \
   [--tag "..."] [--tag-color blue] [--wait-hours 24] [--parent <issueId>] \
-  [--proposed-doc-edit <file|->] [--actions '[{"label":"Approve","style":"primary"}]'] [--urgent] [--allow-raw-body]
+  [--proposed-doc-edit <file|->] [--actions '[{"label":"Approve","style":"primary"}]'] \
+  [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
 Markdown body with `inline code` and $50 amounts safely preserved.
 EOF
 # (Alternatives: --body-file <path> or single-quoted --body '...')
 
 dcl issue comment <number-or-id> --body-file - <<'EOF' \
   [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email ...] \
-  [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '[...]'] [--urgent] [--allow-raw-body]
+  [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '[...]'] \
+  [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
 Markdown comment with `inline code` and $50 amounts safely preserved.
 EOF
 # (Alternatives: --body-file <path> or single-quoted --body '...')
+
+dcl issue reassign <number-or-id> <human|bot> [--assignee-email ...] [--wait-hours <N>]
 
 dcl issue close <number-or-id> (--summary-file <path|-> | --summary '...') --closure-receipt "<verifiable proof>" [--allow-raw-body]
 
@@ -255,7 +267,7 @@ dcl movie save --file highlights.json
 dcl finish (--summary-file <path|-> | --summary '...') [--active-issues 3,7] [--allow-raw-body]
 
 # Single-threaded event watcher (watches all active projects by default; 1 persistent thread per project; auto-detects agy, claude, codex, gemini, opencode, or t3)
-dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--worktree main] [--takeover] [--inline-skill] [--cmd "<custom command>"]
+dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree main] [--takeover] [--inline-skill] [--cmd "<custom command>"]
 ```
 
 ---

@@ -107,6 +107,23 @@ import {
 } from "./lib/media";
 import { runProjectDocumentWidget } from "./lib/widgets";
 import {
+  sanitizeReturnPath,
+  buildOAuthAuthorizeUrl,
+  consumeOAuthPendingState,
+  createOAuthPendingState,
+  exchangeOAuthCode,
+  generatePkcePair,
+  getExistingOAuthClientSecret,
+  refreshStoredOAuthSecret,
+  scrubOAuthText,
+  upsertOAuthVaultSecret,
+  validateOAuthHttpsUrl,
+} from "./lib/oauth";
+import {
+  getOAuthProviderPreset,
+  parseOAuthScopes,
+} from "../src/lib/oauthProviders";
+import {
   addIssueComment,
   appendEvent,
   closeIssueByHuman,
@@ -149,6 +166,7 @@ import {
   markAllIssuesRead,
   markIssueRead,
   markIssueUnread,
+  normalizeSecretHosts,
   openIssue,
   overrideIssueByHuman,
   recordUserLogin,
@@ -285,6 +303,168 @@ app.get("/auth/magic", async (c) => {
   }
   await completeSignIn(c, verified.email, "magic-link");
   return c.redirect(sanitizeNextPath(c.req.query("next")));
+});
+
+app.get("/oauth/callback", async (c) => {
+  const state = (c.req.query("state") ?? "").trim();
+  const code = (c.req.query("code") ?? "").trim();
+  const oauthError = (c.req.query("error") ?? "").trim();
+  const oauthErrorDesc = (c.req.query("error_description") ?? "").trim();
+
+  const sessionEmail = await getSessionEmail(
+    c.env.DB,
+    getCookie(c, SESSION_COOKIE),
+  );
+  if (!sessionEmail) {
+    return c.redirect(
+      `/?oauth_error=${encodeURIComponent("Please sign in to Declare before completing OAuth.")}`,
+    );
+  }
+
+  const pending = await consumeOAuthPendingState(
+    c.env.DB,
+    getVaultKey(c.env),
+    state,
+  );
+  if (!pending) {
+    return c.redirect(
+      `/?oauth_error=${encodeURIComponent("OAuth session expired or invalid. Please retry from Declare.")}`,
+    );
+  }
+
+  const redirectWith = (param: "oauth_connected" | "oauth_error", value: string) => {
+    const sep = pending.returnPath.includes("?") ? "&" : "?";
+    return c.redirect(`${pending.returnPath}${sep}${param}=${encodeURIComponent(value)}`);
+  };
+
+  if (normalizeEmail(sessionEmail) !== normalizeEmail(pending.actorEmail)) {
+    return redirectWith(
+      "oauth_error",
+      "Signed-in user does not match the account that started OAuth.",
+    );
+  }
+
+  if (oauthError) {
+    const msg =
+      oauthErrorDesc && oauthErrorDesc !== oauthError
+        ? `${oauthError}: ${oauthErrorDesc}`
+        : oauthError;
+    return redirectWith("oauth_error", msg.slice(0, 240));
+  }
+
+  if (!code) {
+    return redirectWith("oauth_error", "Missing OAuth authorization code.");
+  }
+
+  const project = await getProjectById(c.env.DB, pending.projectId);
+  if (!project || project.status === "killed") {
+    return redirectWith("oauth_error", "Project is unavailable.");
+  }
+
+  const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  const redirectUri = `${baseUrl}/oauth/callback`;
+
+  try {
+    const tokenRes = await exchangeOAuthCode({
+      tokenUrl: pending.tokenUrl,
+      code,
+      redirectUri,
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      codeVerifier: pending.usePkce ? pending.codeVerifier : null,
+      tokenAuthMethod: pending.tokenAuthMethod,
+      provider: pending.provider,
+    });
+
+    const saved = await upsertOAuthVaultSecret(c.env.DB, getVaultKey(c.env), {
+      projectId: project.id,
+      actorEmail: sessionEmail,
+      name: pending.secretName,
+      provider: pending.provider,
+      authorizeUrl: pending.authorizeUrl,
+      tokenUrl: pending.tokenUrl,
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      scopes: pending.scopes,
+      hosts: pending.hosts,
+      tokenAuthMethod: pending.tokenAuthMethod,
+      usePkce: pending.usePkce,
+      accessToken: tokenRes.accessToken,
+      refreshToken: tokenRes.refreshToken,
+      expiresIn: tokenRes.expiresIn,
+    });
+
+    await recordUserPresence(c.env.DB, sessionEmail);
+
+    let wokeFromIssue = false;
+    if (pending.issueId && project.status === "active") {
+      const targetIssue = await resolveIssueByRef(
+        c.env.DB,
+        project.id,
+        pending.issueId,
+      );
+      if (targetIssue && targetIssue.status === "open") {
+        const hostText =
+          saved.secret.hosts.length > 0
+            ? ` (allowed hosts: ${saved.secret.hosts.join(", ")})`
+            : "";
+        const refreshNote = saved.secret.oauth?.hasRefreshToken
+          ? " with automatic token refresh"
+          : "";
+        const commented = await addIssueComment(c.env.DB, {
+          projectId: project.id,
+          issueId: targetIssue.id,
+          author: sessionEmail,
+          body: `Connected OAuth Vault secret \`${saved.secret.name}\`${hostText}${refreshNote}.`,
+          reassignTo: "bot",
+        });
+        wokeFromIssue = true;
+        await wakeProjectAgents(c.env, project, {
+          kind: "issue.human_replied",
+          reason: `${sessionEmail} connected OAuth secret ${saved.secret.name} on #${commented.issue.number}`,
+          actorEmail: sessionEmail,
+          causeEventId: commented.event.id,
+          eventMetadata: {
+            issueId: commented.issue.id,
+            issueNumber: commented.issue.number,
+            commentId: commented.comment.id,
+            secretName: saved.secret.name,
+            hosts: saved.secret.hosts,
+          },
+          taskDescription: `${sessionEmail} connected OAuth Vault secret "${saved.secret.name}"${hostText}${refreshNote} on #${commented.issue.number} ("${commented.issue.title}"). Use \`dcl vault proxy\` with \`{{${saved.secret.name}}}\` to continue.`,
+        });
+      }
+    }
+
+    if (!wokeFromIssue && project.status === "active") {
+      await wakeProjectAgents(c.env, project, {
+        kind: "vault.updated",
+        reason: `OAuth Vault secret "${saved.secret.name}" connected`,
+        actorEmail: sessionEmail,
+        causeEventId: saved.event.id,
+        eventMetadata: {
+          secretName: saved.secret.name,
+          hosts: saved.secret.hosts,
+          kind: "oauth2",
+        },
+        taskDescription: `OAuth Vault secret "${saved.secret.name}"${
+          saved.secret.hosts.length > 0
+            ? ` (hosts: ${saved.secret.hosts.join(", ")})`
+            : ""
+        } was connected. Use \`{{${saved.secret.name}}}\` via \`dcl vault proxy\`; expired tokens auto-refresh server-side.`,
+      });
+    }
+
+    return redirectWith("oauth_connected", saved.secret.name);
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const safeMsg = scrubOAuthText(rawMsg, [
+      code,
+      pending.clientSecret,
+      pending.codeVerifier,
+    ]).slice(0, 240);
+    return redirectWith("oauth_error", safeMsg || "OAuth token exchange failed.");
+  }
 });
 
 app.get("/api/auth/me", async (c) => {
@@ -444,6 +624,7 @@ app.use("/api/*", async (c, next) => {
       return c.json({ error: "Invalid or revoked API token" }, 401);
     }
     c.set("userEmail", normalizeEmail(resolved.userEmail));
+    c.set("authType", "token");
     c.set("tokenProjectId", resolved.projectId);
     c.set("tokenScope", resolved.scope);
     if (
@@ -473,6 +654,7 @@ app.use("/api/*", async (c, next) => {
     return c.json({ error: "Unauthorized" }, 401);
   }
   c.set("userEmail", normalizeEmail(email));
+  c.set("authType", "session");
   c.set("tokenProjectId", null);
   c.set("tokenScope", null);
   await next();
@@ -1506,6 +1688,7 @@ app.post("/api/projects/:id/secrets", async (c) => {
     name?: string;
     value?: string;
     hosts?: string[];
+    wake?: boolean;
   };
   try {
     const res = await upsertVaultSecret(c.env.DB, getVaultKey(c.env), {
@@ -1518,7 +1701,7 @@ app.post("/api/projects/:id/secrets", async (c) => {
 
     await recordUserPresence(c.env.DB, c.get("userEmail"));
 
-    if (project.status === "active") {
+    if (body.wake !== false && project.status === "active") {
       await wakeProjectAgents(c.env, project, {
         kind: "vault.updated",
         reason: `Vault secret "${res.secret.name}" added`,
@@ -1543,6 +1726,353 @@ app.post("/api/projects/:id/secrets", async (c) => {
       400,
     );
   }
+});
+
+app.post("/api/projects/:id/secrets/batch", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot modify secrets on a killed project" }, 400);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    secrets?: Array<{ name?: string; value?: string; hosts?: string[] }>;
+    hostUpdates?: Array<{
+      secretId?: string;
+      secretName?: string;
+      addHosts?: string[];
+      hosts?: string[];
+    }>;
+    issueId?: string;
+    wake?: boolean;
+  };
+
+  const secretInputs = Array.isArray(body.secrets) ? body.secrets : [];
+  const hostUpdateInputs = Array.isArray(body.hostUpdates) ? body.hostUpdates : [];
+  if (secretInputs.length === 0 && hostUpdateInputs.length === 0) {
+    return c.json(
+      { error: "Provide at least one secret or host update" },
+      400,
+    );
+  }
+
+  const vaultKey = getVaultKey(c.env);
+  try {
+    const savedSecrets: Array<Awaited<ReturnType<typeof upsertVaultSecret>>["secret"]> = [];
+    const updatedHostSecrets: Array<Awaited<ReturnType<typeof updateVaultSecretHosts>>["secret"]> = [];
+    const summaryLines: string[] = [];
+    let lastEventId: string | null = null;
+
+    for (const item of secretInputs) {
+      const hosts = Array.isArray(item.hosts) ? item.hosts : [];
+      const res = await upsertVaultSecret(c.env.DB, vaultKey, {
+        projectId: project.id,
+        actorEmail,
+        name: item.name ?? "",
+        value: item.value ?? "",
+        hosts,
+      });
+      savedSecrets.push(res.secret);
+      lastEventId = res.event.id;
+      summaryLines.push(
+        `Saved \`${res.secret.name}\`${
+          res.secret.hosts.length > 0
+            ? ` (allowed hosts: ${res.secret.hosts.join(", ")})`
+            : ""
+        }`,
+      );
+    }
+
+    if (hostUpdateInputs.length > 0) {
+      const currentSecrets = await listVaultSecrets(c.env.DB, project.id);
+      for (const update of hostUpdateInputs) {
+        const match = update.secretId
+          ? currentSecrets.find((s) => s.id === update.secretId)
+          : update.secretName
+            ? currentSecrets.find(
+                (s) =>
+                  s.name.toLowerCase() ===
+                  String(update.secretName).trim().toLowerCase(),
+              )
+            : undefined;
+        if (!match) {
+          return c.json(
+            {
+              error: `Secret "${update.secretName ?? update.secretId ?? ""}" not found`,
+            },
+            404,
+          );
+        }
+
+        const nextHosts = Array.isArray(update.addHosts)
+          ? normalizeSecretHosts([...match.hosts, ...update.addHosts])
+          : Array.isArray(update.hosts)
+            ? normalizeSecretHosts(update.hosts)
+            : null;
+        if (!nextHosts) {
+          return c.json(
+            { error: `Allowed hosts list is required for "${match.name}"` },
+            400,
+          );
+        }
+
+        const updated = await updateVaultSecretHosts(c.env.DB, vaultKey, {
+          projectId: project.id,
+          secretId: match.id,
+          actorEmail,
+          hosts: nextHosts,
+        });
+        updatedHostSecrets.push(updated.secret);
+        if (updated.changed && updated.event) {
+          lastEventId = updated.event.id;
+          summaryLines.push(
+            `Updated allowed hosts on \`${updated.secret.name}\` (${updated.secret.hosts.join(", ")})`,
+          );
+        }
+      }
+    }
+
+    await recordUserPresence(c.env.DB, actorEmail);
+
+    let updatedIssue: Awaited<ReturnType<typeof addIssueComment>>["issue"] | undefined;
+    let addedComment: Awaited<ReturnType<typeof addIssueComment>>["comment"] | undefined;
+
+    if (body.issueId && summaryLines.length > 0) {
+      const targetIssue = await resolveIssueByRef(
+        c.env.DB,
+        project.id,
+        String(body.issueId),
+      );
+      if (targetIssue && targetIssue.status === "open") {
+        const commented = await addIssueComment(c.env.DB, {
+          projectId: project.id,
+          issueId: targetIssue.id,
+          author: actorEmail,
+          body: summaryLines.join("\n"),
+          reassignTo: "bot",
+        });
+        updatedIssue = commented.issue;
+        addedComment = commented.comment;
+
+        if (project.status === "active") {
+          await wakeProjectAgents(c.env, project, {
+            kind: "issue.human_replied",
+            reason: `${actorEmail} updated Vault on #${commented.issue.number}`,
+            actorEmail,
+            causeEventId: commented.event.id,
+            eventMetadata: {
+              issueId: commented.issue.id,
+              issueNumber: commented.issue.number,
+              commentId: commented.comment.id,
+              secretNames: [
+                ...savedSecrets.map((s) => s.name),
+                ...updatedHostSecrets.map((s) => s.name),
+              ],
+            },
+            taskDescription: `${actorEmail} completed Vault updates on #${commented.issue.number} ("${commented.issue.title}"):\n${summaryLines.join("\n")}`,
+          });
+        }
+      }
+    }
+
+    if (
+      !addedComment &&
+      body.wake !== false &&
+      summaryLines.length > 0 &&
+      project.status === "active"
+    ) {
+      const names = [
+        ...savedSecrets.map((s) => s.name),
+        ...updatedHostSecrets.map((s) => s.name),
+      ];
+      await wakeProjectAgents(c.env, project, {
+        kind: "vault.updated",
+        reason: `Vault updated (${names.join(", ")})`,
+        actorEmail,
+        causeEventId: lastEventId,
+        eventMetadata: { secretNames: names },
+        taskDescription: `Vault secrets updated:\n${summaryLines.join("\n")}`,
+      });
+    }
+
+    return c.json({
+      secrets: savedSecrets,
+      updatedHostSecrets,
+      ...(updatedIssue ? { issue: updatedIssue } : {}),
+      ...(addedComment ? { comment: addedComment } : {}),
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.post("/api/projects/:id/oauth/start", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "OAuth login must be started from a browser session" },
+      403,
+    );
+  }
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot connect OAuth on a killed project" }, 400);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    name?: string;
+    provider?: string;
+    authorizeUrl?: string;
+    tokenUrl?: string;
+    clientId?: string;
+    clientSecret?: string;
+    scopes?: string[] | string;
+    hosts?: string[] | string;
+    usePkce?: boolean;
+    tokenAuthMethod?: "auto" | "basic" | "body" | "none";
+    extraAuthParams?: Record<string, string>;
+    issueId?: string;
+    returnPath?: string;
+  };
+
+  try {
+    const preset = getOAuthProviderPreset(body.provider);
+    const secretName = (body.name ?? preset?.defaultSecretName ?? "").trim();
+    if (!secretName) {
+      return c.json({ error: "Secret name is required" }, 400);
+    }
+
+    const authorizeUrl = validateOAuthHttpsUrl(
+      body.authorizeUrl ?? preset?.authorizeUrl ?? "",
+      "Authorize URL",
+    );
+    const tokenUrl = validateOAuthHttpsUrl(
+      body.tokenUrl ?? preset?.tokenUrl ?? "",
+      "Token URL",
+    );
+    const clientId = (body.clientId ?? "").trim();
+    if (!clientId) {
+      return c.json({ error: "OAuth Client ID is required" }, 400);
+    }
+
+    const vaultKey = getVaultKey(c.env);
+    let clientSecret = body.clientSecret?.trim() || null;
+    if (!clientSecret) {
+      clientSecret = await getExistingOAuthClientSecret(
+        c.env.DB,
+        vaultKey,
+        project.id,
+        secretName,
+        tokenUrl,
+      );
+    }
+
+    const scopes = parseOAuthScopes(
+      body.scopes !== undefined ? body.scopes : preset?.defaultScopes ?? [],
+    );
+    const rawHosts =
+      body.hosts !== undefined
+        ? Array.isArray(body.hosts)
+          ? body.hosts
+          : String(body.hosts).split(/[,\s]+/)
+        : preset?.defaultHosts ?? [];
+    const hosts = normalizeSecretHosts(rawHosts);
+
+    const usePkce =
+      typeof body.usePkce === "boolean"
+        ? body.usePkce
+        : preset?.usePkce ?? true;
+    const rawMethod = body.tokenAuthMethod ?? preset?.tokenAuthMethod ?? "auto";
+    const tokenAuthMethod =
+      rawMethod === "basic" || rawMethod === "body" || rawMethod === "none"
+        ? rawMethod
+        : "auto";
+
+    let resolvedIssueId: string | null = null;
+    if (body.issueId) {
+      const targetIssue = await resolveIssueByRef(
+        c.env.DB,
+        project.id,
+        String(body.issueId),
+      );
+      if (targetIssue) resolvedIssueId = targetIssue.id;
+    }
+
+    const pkce = usePkce
+      ? await generatePkcePair()
+      : { codeVerifier: "", codeChallenge: null as string | null };
+
+    const fallbackReturn = resolvedIssueId
+      ? `/projects/${project.slug}/issues`
+      : `/projects/${project.slug}/vault`;
+    const returnPath = sanitizeReturnPath(body.returnPath, fallbackReturn);
+
+    const pending = await createOAuthPendingState(c.env.DB, vaultKey, {
+      projectId: project.id,
+      secretName,
+      actorEmail,
+      issueId: resolvedIssueId,
+      provider: preset?.id ?? (body.provider?.trim().toLowerCase() || null),
+      authorizeUrl,
+      tokenUrl,
+      clientId,
+      clientSecret,
+      scopes,
+      hosts,
+      codeVerifier: pkce.codeVerifier,
+      usePkce,
+      tokenAuthMethod,
+      returnPath,
+    });
+
+    const baseUrl = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+    const redirectUri = `${baseUrl}/oauth/callback`;
+    const extraAuthParams =
+      body.extraAuthParams ?? preset?.extraAuthParams ?? undefined;
+
+    const fullAuthorizeUrl = buildOAuthAuthorizeUrl({
+      authorizeUrl,
+      clientId,
+      redirectUri,
+      state: pending.state,
+      scopes,
+      codeChallenge: pkce.codeChallenge,
+      extraAuthParams,
+    });
+
+    return c.json({
+      authorizeUrl: fullAuthorizeUrl,
+      redirectUri,
+      state: pending.state,
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.post("/api/projects/:id/oauth/:secretId/refresh", async (c) => {
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot refresh tokens on a killed project" }, 400);
+  }
+  const result = await refreshStoredOAuthSecret(c.env.DB, getVaultKey(c.env), {
+    projectId: project.id,
+    secretId: c.req.param("secretId"),
+  });
+  if (!result.ok) {
+    return c.json({ error: result.error }, result.status as 400 | 404 | 502);
+  }
+  await recordUserPresence(c.env.DB, c.get("userEmail"));
+  return c.json({ ok: true, secret: result.secret });
 });
 
 app.patch("/api/projects/:id/secrets/:secretId", async (c) => {

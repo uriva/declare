@@ -15,6 +15,7 @@ import {
   findShellMangledFields,
   formatShellMangledError,
 } from "../../src/lib/shellExpansionGuard";
+import { sanitizeIssueVaultRequests } from "../../src/lib/vaultRequests";
 import type { Env } from "../types";
 import { getVaultKey } from "../types";
 import {
@@ -82,11 +83,18 @@ import {
   listVaultAccessLogs,
   listVaultSecrets,
   openIssue,
+  reassignIssue,
   reconcileWorkerRunsOnFinishCycle,
   saveProjectMovieHighlights,
   touchIssueWorkerRun,
   updateClaireRunStep,
 } from "./store";
+import {
+  extractReferencedSecretNames,
+  refreshStoredOAuthSecret,
+  resolveVaultSecretsWithOAuthRefresh,
+  scrubOAuthText,
+} from "./oauth";
 import {
   getProjectUsageCompact,
   parseUsageTimestamp,
@@ -94,13 +102,16 @@ import {
   recordProjectUsage,
 } from "./usage";
 import {
+  buildVaultRedactionPatterns,
   executeVaultProxyRequest,
+  scrubVaultBytes,
   type VaultProxyRequestInput,
 } from "./vaultProxy";
 import { notifyUserAssignedPush } from "./webPush";
 
 export type WorkerVariables = {
   userEmail: string;
+  authType?: "session" | "token";
   tokenProjectId?: string | null;
   tokenScope?: ApiTokenScope | null;
 };
@@ -388,7 +399,12 @@ export const handleAgentAction = async (
           : urgent
             ? "red"
             : null;
-      const assigneeType = String(params.assigneeType ?? "bot") as AssigneeType;
+      const sanitizedVaultRequests = sanitizeIssueVaultRequests(
+        params.vaultRequests,
+      );
+      const assigneeType = String(
+        params.assigneeType ?? (sanitizedVaultRequests ? "human" : "bot"),
+      ) as AssigneeType;
       const res = await openIssue(c.env.DB, {
         project,
         actor: agentName,
@@ -412,6 +428,7 @@ export const handleAgentAction = async (
           ? normalizeAgentMarkdown(String(params.proposedDocEdit))
           : null,
         actions: params.actions,
+        vaultRequests: sanitizedVaultRequests,
       });
 
       await updateClaireRunStep(
@@ -514,6 +531,7 @@ export const handleAgentAction = async (
             ? normalizeAgentMarkdown(String(params.proposedDocEdit))
             : undefined,
         actions: params.actions,
+        vaultRequests: params.vaultRequests,
         tagLabel:
           params.tagLabel !== undefined
             ? params.tagLabel === null
@@ -599,6 +617,80 @@ export const handleAgentAction = async (
         issue: compactIssueMutationReceipt(res.issue),
         commentId: res.comment.id,
         urgentEmailTriggered: urgent,
+      });
+    }
+
+    if (actionName === "reassign_issue") {
+      const issueRef = String(params.issueId ?? params.issueNumber ?? "").trim();
+      let resolvedIssueId = issueRef;
+      if (/^#?\d+$/.test(issueRef)) {
+        const byNum = await getIssueByNumber(
+          c.env.DB,
+          project.id,
+          Number(issueRef.replace(/^#/, "")),
+        );
+        if (!byNum) return c.json({ error: `Issue #${issueRef} not found` }, 404);
+        resolvedIssueId = byNum.id;
+      }
+      const rawTo = String(params.reassignTo ?? "").trim().toLowerCase();
+      if (rawTo !== "human" && rawTo !== "bot") {
+        throw new Error("reassignTo must be 'human' or 'bot'");
+      }
+      const reassignTo = rawTo as AssigneeType;
+      const reassignEmail = params.assigneeEmail
+        ? String(params.assigneeEmail)
+        : undefined;
+      const waitHours =
+        params.waitHours !== undefined && params.waitHours !== null
+          ? Number(params.waitHours)
+          : undefined;
+      const res = await reassignIssue(c.env.DB, {
+        projectId: project.id,
+        issueId: resolvedIssueId,
+        actor: agentName,
+        reassignTo,
+        reassignLabel:
+          reassignTo === "bot"
+            ? (params.assigneeLabel ? String(params.assigneeLabel) : agentName)
+            : reassignEmail,
+        waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
+      });
+
+      if (res.issue.assigneeType === "bot" && res.issue.nextWakeAt == null) {
+        await touchIssueWorkerRun(c.env.DB, {
+          projectId: project.id,
+          issueId: res.issue.id,
+          issueNumber: res.issue.number,
+          currentStep: "Working on issue",
+          agentName,
+        });
+      } else {
+        await finishAgentRun(c.env.DB, {
+          projectId: project.id,
+          role: "worker",
+          issueId: res.issue.id,
+          status: "done",
+          summary:
+            res.issue.assigneeType === "human"
+              ? "Handed off to owner"
+              : "Scheduled follow-up",
+        });
+      }
+
+      if (res.issue.assigneeType === "human") {
+        deps.runInBackground(
+          c,
+          notifyUserAssignedPush(c.env, {
+            project,
+            issue: res.issue,
+            reason: "reassigned",
+            toEmail: reassignEmail,
+          }),
+        );
+      }
+      return c.json({
+        ok: true,
+        issue: compactIssueMutationReceipt(res.issue),
       });
     }
 
@@ -1848,9 +1940,38 @@ export const registerControlPlaneRoutes = (
         name: s.name,
         hosts: s.hosts,
         hint: s.hint,
+        kind: s.kind ?? "static",
+        oauth: s.oauth ?? null,
         updatedAt: s.updatedAt,
       })),
     });
+  });
+
+  app.post("/api/projects/:id/vault/refresh", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    if (access.project.status !== "active") {
+      return c.json(
+        {
+          error: `Cannot refresh Vault tokens while project is ${access.project.status}`,
+        },
+        400,
+      );
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      secretName?: string;
+      secretId?: string;
+    };
+    const result = await refreshStoredOAuthSecret(c.env.DB, getVaultKey(c.env), {
+      projectId: access.project.id,
+      secretId: body.secretId,
+      secretName: body.name ?? body.secretName,
+    });
+    if (!result.ok) {
+      return c.json({ error: result.error }, result.status as 400 | 404 | 502);
+    }
+    return c.json({ ok: true, secret: result.secret });
   });
 
   app.get("/api/projects/:id/vault/logs", async (c) => {
@@ -1942,16 +2063,59 @@ export const registerControlPlaneRoutes = (
       };
     }
 
-    const vaultSecrets = await listDecryptedVaultSecrets(
-      c.env.DB,
-      getVaultKey(c.env),
-      access.project.id,
-    );
+    let targetHost: string | null = null;
+    try {
+      targetHost = new URL(proxyReq.url).hostname || null;
+    } catch {
+      targetHost = null;
+    }
+    const referencedNames = extractReferencedSecretNames(proxyReq);
+    const resolvedSecrets = await resolveVaultSecretsWithOAuthRefresh({
+      db: c.env.DB,
+      masterSecret: getVaultKey(c.env),
+      projectId: access.project.id,
+      referencedNames,
+      targetHost,
+    });
+    if (!resolvedSecrets.ok) {
+      await appendVaultAccessLog(c.env.DB, {
+        projectId: access.project.id,
+        actor,
+        action: "vault.proxy_blocked",
+        method: proxyReq.method ?? "GET",
+        host: targetHost,
+        path: null,
+        status: null,
+        secretsUsed: [resolvedSecrets.secretName],
+        errorCode: "oauth_refresh_failed",
+        summary: `OAuth refresh failed for ${resolvedSecrets.secretName}`,
+        metadata: {
+          method: proxyReq.method ?? "GET",
+          host: targetHost,
+          secretName: resolvedSecrets.secretName,
+          code: "oauth_refresh_failed",
+        },
+      });
+      return c.json(
+        {
+          error: resolvedSecrets.error,
+          code: "oauth_refresh_failed",
+          secretName: resolvedSecrets.secretName,
+        },
+        502,
+      );
+    }
 
     const result = await executeVaultProxyRequest({
       request: proxyReq,
-      vaultSecrets,
+      vaultSecrets: resolvedSecrets.vaultSecrets,
     });
+    const extraPatterns =
+      resolvedSecrets.extraRedactionValues.length > 0
+        ? buildVaultRedactionPatterns(
+            resolvedSecrets.extraRedactionValues.map((value) => ({ value })),
+          )
+        : [];
 
     if (!result.ok) {
       if (
@@ -1980,7 +2144,13 @@ export const registerControlPlaneRoutes = (
         });
       }
       return c.json(
-        { error: result.error, code: result.code },
+        {
+          error:
+            extraPatterns.length > 0
+              ? scrubOAuthText(result.error, resolvedSecrets.extraRedactionValues)
+              : result.error,
+          code: result.code,
+        },
         result.status as 400 | 403 | 502,
       );
     }
@@ -2008,10 +2178,22 @@ export const registerControlPlaneRoutes = (
       },
     });
 
+    const contentTypeHeader =
+      result.headers.find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? null;
+    const scrubbedBody =
+      extraPatterns.length > 0
+        ? scrubVaultBytes(new Uint8Array(result.body), extraPatterns, contentTypeHeader)
+        : new Uint8Array(result.body);
+
     if (isRawMode) {
       const resHeaders = new Headers();
       for (const [k, v] of result.headers) {
-        resHeaders.append(k, v);
+        resHeaders.append(
+          k,
+          extraPatterns.length > 0
+            ? scrubOAuthText(v, resolvedSecrets.extraRedactionValues)
+            : v,
+        );
       }
       resHeaders.set("x-declare-proxy-upstream-status", String(result.status));
       resHeaders.set(
@@ -2029,27 +2211,28 @@ export const registerControlPlaneRoutes = (
         result.status === 205 ||
         result.status === 304 ||
         result.method === "HEAD";
-      return new Response(
-        emptyBodyStatus ? null : new Uint8Array(result.body),
-        {
-          status: result.status,
-          statusText: result.statusText,
-          headers: resHeaders,
-        },
-      );
+      return new Response(emptyBodyStatus ? null : new Uint8Array(scrubbedBody), {
+        status: result.status,
+        statusText: result.statusText,
+        headers: resHeaders,
+      });
     }
 
     const headerObj: Record<string, string> = {};
     for (const [k, v] of result.headers) {
       const lower = k.toLowerCase();
-      headerObj[lower] = headerObj[lower] ? `${headerObj[lower]}, ${v}` : v;
+      const val =
+        extraPatterns.length > 0
+          ? scrubOAuthText(v, resolvedSecrets.extraRedactionValues)
+          : v;
+      headerObj[lower] = headerObj[lower] ? `${headerObj[lower]}, ${val}` : val;
     }
     return c.json({
       status: result.status,
       statusText: result.statusText,
       ok: result.status >= 200 && result.status < 300,
       headers: headerObj,
-      body: new TextDecoder("utf-8", { fatal: false }).decode(result.body),
+      body: new TextDecoder("utf-8", { fatal: false }).decode(scrubbedBody),
       secretsUsed: result.secretsUsed,
       ...(result.unsubstitutedPlaceholders.length > 0
         ? { unsubstitutedPlaceholders: result.unsubstitutedPlaceholders }

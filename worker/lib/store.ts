@@ -25,9 +25,10 @@ import type {
   VaultAccessLog,
   VaultAccessLogAction,
   VaultSecret,
+  VaultSecretOAuthInfo,
 } from "../../src/types";
 import { computeIssueUnread } from "../../src/lib/unread";
-import { formatUserHandle } from "../../src/lib/format";
+import { formatUserHandle, isAgentAuthor } from "../../src/lib/format";
 import {
   clampTweetText,
   dedupeAndSortHighlightFeedItems,
@@ -43,6 +44,10 @@ import {
   parseStoredIssueActions,
   sanitizeIssueActions,
 } from "../../src/lib/issueActions";
+import {
+  parseStoredIssueVaultRequests,
+  sanitizeIssueVaultRequests,
+} from "../../src/lib/vaultRequests";
 import { normalizeWidgetData } from "../../src/lib/widgetSpec";
 import {
   decryptSecretValue,
@@ -112,6 +117,7 @@ const mapIssue = (r: Row): Issue => ({
   docExcerpt: r.doc_excerpt ? String(r.doc_excerpt) : null,
   proposedDocEdit: r.proposed_doc_edit ? String(r.proposed_doc_edit) : null,
   actions: parseStoredIssueActions(r.actions_json),
+  vaultRequests: parseStoredIssueVaultRequests(r.vault_requests_json),
   closureReceipt: r.closure_receipt ? String(r.closure_receipt) : null,
   lastCheckedAt: r.last_checked_at ? Number(r.last_checked_at) : null,
   nextWakeAt: r.next_wake_at ? Number(r.next_wake_at) : null,
@@ -129,6 +135,7 @@ const mapComment = (r: Row): IssueComment => ({
   receipt: r.receipt ? String(r.receipt) : null,
   proposedDocEdit: r.proposed_doc_edit ? String(r.proposed_doc_edit) : null,
   actions: parseStoredIssueActions(r.actions_json),
+  vaultRequests: parseStoredIssueVaultRequests(r.vault_requests_json),
   createdAt: Number(r.created_at),
 });
 
@@ -1451,6 +1458,7 @@ export const openIssue = async (
     parentIssueId?: string | null;
     proposedDocEdit?: string | null;
     actions?: unknown;
+    vaultRequests?: unknown;
     causeEventId?: string | null;
     bypassWip?: boolean;
   },
@@ -1505,6 +1513,8 @@ export const openIssue = async (
   const tagColor = tagLabel ? sanitizeTagColor(input.tagColor) : null;
   const actions = sanitizeIssueActions(input.actions);
   const actionsJson = actions ? JSON.stringify(actions) : null;
+  const vaultRequests = sanitizeIssueVaultRequests(input.vaultRequests);
+  const vaultRequestsJson = vaultRequests ? JSON.stringify(vaultRequests) : null;
 
   let number = 1;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -1512,11 +1522,11 @@ export const openIssue = async (
       const inserted = (await db
         .prepare(
           `INSERT INTO issues
-           (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at)
+           (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json)
            VALUES (
              ?, ?,
              (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
-             ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?
+             ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
            )
            RETURNING number`,
         )
@@ -1538,6 +1548,7 @@ export const openIssue = async (
           nextWakeAt,
           now,
           now,
+          vaultRequestsJson,
         )
         .first()) as Row | null;
       number = Number(inserted?.number ?? 1);
@@ -1592,6 +1603,7 @@ export const addIssueComment = async (
     waitHours?: number | null;
     proposedDocEdit?: string | null;
     actions?: unknown;
+    vaultRequests?: unknown;
     tagLabel?: string | null;
     tagColor?: string | null;
     causeEventId?: string | null;
@@ -1607,11 +1619,15 @@ export const addIssueComment = async (
   const commentActionsJson = commentActions
     ? JSON.stringify(commentActions)
     : null;
+  const commentVaultRequests = sanitizeIssueVaultRequests(input.vaultRequests);
+  const commentVaultRequestsJson = commentVaultRequests
+    ? JSON.stringify(commentVaultRequests)
+    : null;
 
   await db
     .prepare(
-      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, proposed_doc_edit, actions_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, proposed_doc_edit, actions_json, created_at, vault_requests_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -1623,6 +1639,7 @@ export const addIssueComment = async (
       commentProposedDocEdit,
       commentActionsJson,
       now,
+      commentVaultRequestsJson,
     )
     .run();
 
@@ -1630,8 +1647,16 @@ export const addIssueComment = async (
     input.waitHours != null &&
     Number.isFinite(input.waitHours) &&
     input.waitHours > 0;
+  const shouldAutoHandoffToHuman =
+    input.reassignTo === undefined &&
+    !hasValidWait &&
+    isAgentAuthor(input.author) &&
+    existing.assigneeType === "bot" &&
+    ((commentActions != null && commentActions.length > 0) ||
+      (commentVaultRequests != null && commentVaultRequests.length > 0));
   const effectiveReassign: AssigneeType | undefined =
-    input.reassignTo ?? (hasValidWait ? "bot" : undefined);
+    input.reassignTo ??
+    (hasValidWait ? "bot" : shouldAutoHandoffToHuman ? "human" : undefined);
 
   const nextAssigneeType = effectiveReassign ?? existing.assigneeType;
   let nextAssigneeLabel = existing.assigneeLabel;
@@ -1727,9 +1752,86 @@ export const addIssueComment = async (
     body: input.body.trim(),
     receipt: input.receipt?.trim() || null,
     proposedDocEdit: commentProposedDocEdit,
+    actions: commentActions,
+    vaultRequests: commentVaultRequests,
     createdAt: now,
   };
   return { comment, issue, event };
+};
+
+export const reassignIssue = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    actor: string;
+    reassignTo: AssigneeType;
+    reassignLabel?: string;
+    waitHours?: number | null;
+    causeEventId?: string | null;
+  },
+): Promise<{ issue: Issue; event: LedgerEvent }> => {
+  const existing = await getIssueById(db, input.projectId, input.issueId);
+  if (!existing) throw new Error(`Issue ${input.issueId} not found`);
+
+  const now = Date.now();
+  let nextAssigneeLabel: string;
+  if (input.reassignTo === "bot") {
+    nextAssigneeLabel =
+      input.reassignLabel?.trim() ||
+      (input.actor && !input.actor.includes("@") ? input.actor.trim() : null) ||
+      (existing.assigneeType === "bot" && existing.assigneeLabel
+        ? existing.assigneeLabel
+        : "claire");
+  } else {
+    const proj = await getProjectById(db, input.projectId);
+    nextAssigneeLabel = proj
+      ? await resolveHumanAssigneeEmail(db, proj, input.reassignLabel)
+      : input.reassignLabel?.trim().toLowerCase() || DEFAULT_OWNER_EMAIL;
+  }
+
+  let nextWakeAt: number | null = null;
+  let clampedHours: number | null = null;
+  if (input.reassignTo === "bot" && input.waitHours !== undefined) {
+    const resolved = resolveNextWakeAt("bot", input.waitHours, now);
+    nextWakeAt = resolved.nextWakeAt;
+    clampedHours = resolved.clampedHours;
+  }
+
+  await db
+    .prepare(
+      `UPDATE issues
+       SET assignee_type = ?, assignee_label = ?, next_wake_at = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(
+      input.reassignTo,
+      nextAssigneeLabel,
+      nextWakeAt,
+      now,
+      existing.id,
+    )
+    .run();
+
+  const wakeSuffix =
+    clampedHours != null ? ` in ${formatWaitShort(clampedHours)}` : "";
+  const event = await appendEvent(db, {
+    projectId: input.projectId,
+    actor: input.actor,
+    action: "issue.assigned",
+    summary: `Reassigned #${existing.number} to ${nextAssigneeLabel}${wakeSuffix}`,
+    targetType: "issue",
+    targetId: existing.id,
+    causeEventId: input.causeEventId ?? null,
+    metadata: {
+      issueNumber: existing.number,
+      reassignTo: input.reassignTo,
+      nextWakeAt,
+    },
+  });
+
+  const issue = (await getIssueById(db, input.projectId, existing.id))!;
+  return { issue, event };
 };
 
 const recordIssueClosure = async (
@@ -1920,15 +2022,56 @@ export const listEvents = async (
 
 // --- Encrypted Secrets Vault ---
 
-const mapVaultSecret = (r: Row): VaultSecret => ({
-  id: String(r.id),
-  projectId: String(r.project_id),
-  name: String(r.name),
-  hosts: JSON.parse(String(r.hosts_json || "[]")) as string[],
-  hint: String(r.hint),
-  createdAt: Number(r.created_at),
-  updatedAt: Number(r.updated_at),
-});
+const parseOAuthMetaRow = (raw: unknown): VaultSecretOAuthInfo | null => {
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<VaultSecretOAuthInfo>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const method = parsed.tokenAuthMethod;
+    return {
+      provider: typeof parsed.provider === "string" ? parsed.provider : null,
+      authorizeUrl: String(parsed.authorizeUrl ?? ""),
+      tokenUrl: String(parsed.tokenUrl ?? ""),
+      clientId: String(parsed.clientId ?? ""),
+      scopes: Array.isArray(parsed.scopes) ? parsed.scopes.map(String) : [],
+      tokenAuthMethod:
+        method === "basic" || method === "body" || method === "none" ? method : "auto",
+      usePkce: parsed.usePkce !== false,
+      hasRefreshToken: Boolean(parsed.hasRefreshToken),
+      hasClientSecret: Boolean(parsed.hasClientSecret),
+      expiresAt:
+        typeof parsed.expiresAt === "number" && Number.isFinite(parsed.expiresAt)
+          ? parsed.expiresAt
+          : null,
+      lastRefreshedAt:
+        typeof parsed.lastRefreshedAt === "number" && Number.isFinite(parsed.lastRefreshedAt)
+          ? parsed.lastRefreshedAt
+          : null,
+      lastRefreshError:
+        typeof parsed.lastRefreshError === "string" && parsed.lastRefreshError.trim()
+          ? parsed.lastRefreshError
+          : null,
+    };
+  } catch {
+    return null;
+  }
+};
+
+const mapVaultSecret = (r: Row): VaultSecret => {
+  const kind = String(r.secret_kind ?? "static") === "oauth2" ? "oauth2" : "static";
+  const oauth = kind === "oauth2" ? parseOAuthMetaRow(r.oauth_meta_json) : null;
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    name: String(r.name),
+    hosts: JSON.parse(String(r.hosts_json || "[]")) as string[],
+    hint: String(r.hint),
+    kind,
+    oauth,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+};
 
 export const normalizeSecretName = (raw: string): string =>
   raw
@@ -1943,7 +2086,7 @@ export const listVaultSecrets = async (
 ): Promise<VaultSecret[]> => {
   const { results } = await db
     .prepare(
-      "SELECT id, project_id, name, hosts_json, hint, created_at, updated_at FROM project_secrets WHERE project_id = ? ORDER BY name ASC",
+      "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE project_id = ? ORDER BY name ASC",
     )
     .bind(projectId)
     .all();
@@ -2031,7 +2174,7 @@ export const upsertVaultSecret = async (
     action = "secret.updated";
     await db
       .prepare(
-        "UPDATE project_secrets SET encrypted_value = ?, hosts_json = ?, hint = ?, updated_at = ? WHERE id = ?",
+        "UPDATE project_secrets SET encrypted_value = ?, hosts_json = ?, hint = ?, secret_kind = 'static', oauth_meta_json = NULL, encrypted_oauth_json = NULL, updated_at = ? WHERE id = ?",
       )
       .bind(encrypted, JSON.stringify(hosts), hint, now, id)
       .run();
@@ -2061,7 +2204,7 @@ export const upsertVaultSecret = async (
 
   const row = (await db
     .prepare(
-      "SELECT id, project_id, name, hosts_json, hint, created_at, updated_at FROM project_secrets WHERE id = ?",
+      "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE id = ?",
     )
     .bind(id)
     .first()) as Row;
@@ -2131,7 +2274,7 @@ export const updateVaultSecretHosts = async (
 
   const updatedRow = (await db
     .prepare(
-      "SELECT id, project_id, name, hosts_json, hint, created_at, updated_at FROM project_secrets WHERE id = ?",
+      "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE id = ?",
     )
     .bind(input.secretId)
     .first()) as Row;

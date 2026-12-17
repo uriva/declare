@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowLeft, Check, FileAudio, Film, Link2, X } from "lucide-react";
-import type { AgentRun, DocVersion, Issue, IssueAction } from "../types";
+import type { AgentRun, DocVersion, Issue, IssueAction, VaultSecret } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
 import { detectTextDirection } from "../lib/bidi";
@@ -18,6 +18,8 @@ import {
   type IssueThreadEntry,
 } from "../lib/comments";
 import { findActiveIssueActions } from "../lib/issueActions";
+import { findLatestVaultRequestsTarget } from "../lib/vaultRequests";
+import { IssueVaultRequestCard } from "./IssueVaultRequestCard";
 import {
   formatAssigneeLabel,
   formatAssigneeTitle,
@@ -68,6 +70,7 @@ interface IssuesTabProps {
   latestDoc: string;
   versions?: DocVersion[];
   issues: Issue[];
+  secrets?: VaultSecret[];
   runs?: AgentRun[];
   viewerEmail: string | null;
   selectedIssueNumber: number | null;
@@ -78,6 +81,7 @@ interface IssuesTabProps {
   onCopyLink: (issueNumber: number) => void;
   onCopyCommentLink?: (issueNumber: number) => void;
   onReply: (issueId: string, body: string, reassignToClaire: boolean) => Promise<void>;
+  onVaultRequestCompleted?: (message: string) => Promise<void> | void;
   onMarkRead: (issueId: string) => void;
   onMarkUnread: (issueId: string) => void;
   onMarkAllRead: (issueIds: string[]) => void;
@@ -302,6 +306,7 @@ export const IssuesTab = ({
   latestDoc,
   versions,
   issues,
+  secrets = [],
   runs = [],
   viewerEmail,
   selectedIssueNumber,
@@ -312,6 +317,7 @@ export const IssuesTab = ({
   onCopyLink,
   onCopyCommentLink,
   onReply,
+  onVaultRequestCompleted,
   onMarkRead,
   onMarkUnread,
   onMarkAllRead,
@@ -1239,6 +1245,8 @@ export const IssuesTab = ({
             {selectedThreadEntries.length > 0 && (() => {
               const latestProposalTarget =
                 findLatestProposedEditTarget(selectedIssue);
+              const latestVaultRequestsTarget =
+                findLatestVaultRequestsTarget(selectedIssue);
               const partition = partitionComments(selectedThreadEntries, {
                 expanded: showAllComments,
                 highlightedId: highlightedCommentId,
@@ -1258,6 +1266,9 @@ export const IssuesTab = ({
                 const isLatestProposal = entry.isOpening
                   ? latestProposalTarget === "issue"
                   : latestProposalTarget === entry.id;
+                const isLatestVaultRequest = entry.isOpening
+                  ? latestVaultRequestsTarget === "issue"
+                  : latestVaultRequestsTarget === entry.id;
                 const isActiveActionsTarget = entry.isOpening
                   ? activeActions?.target === "issue"
                   : activeActions?.target === entry.id;
@@ -1350,6 +1361,25 @@ export const IssuesTab = ({
                             isLatestActive={isLatestProposal}
                           />
                         )}
+                      {entry.vaultRequests && entry.vaultRequests.length > 0 && (
+                        <IssueVaultRequestCard
+                          projectId={projectId}
+                          projectSlug={projectSlug}
+                          issueNumber={selectedIssue.number}
+                          issueId={selectedIssue.id}
+                          requests={entry.vaultRequests}
+                          existingSecrets={secrets}
+                          isLatestActive={
+                            selectedIssue.status === "open" &&
+                            isLatestVaultRequest
+                          }
+                          disabled={busy}
+                          onCompleted={async (res) => {
+                            pendingScrollToBottomRef.current = true;
+                            await onVaultRequestCompleted?.(res.message);
+                          }}
+                        />
+                      )}
                       {isActiveActionsTarget && activeActions && (
                         <QuickActionButtons
                           actions={activeActions.actions}

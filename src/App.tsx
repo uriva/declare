@@ -786,17 +786,32 @@ export const App = () => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const billingParam = params.get("billing");
+      const oauthConnected = params.get("oauth_connected");
+      const oauthError = params.get("oauth_error");
+      let dirty = false;
       if (billingParam === "success" || billingParam === "cancelled") {
         params.delete("billing");
+        dirty = true;
+        if (billingParam === "success") {
+          flash("Subscription active");
+        }
+      }
+      if (oauthConnected) {
+        params.delete("oauth_connected");
+        dirty = true;
+        flash(`Connected ${oauthConnected} via OAuth`);
+      } else if (oauthError) {
+        params.delete("oauth_error");
+        dirty = true;
+        flash(oauthError);
+      }
+      if (dirty) {
         const qs = params.toString();
         window.history.replaceState(
           null,
           "",
           `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
         );
-        if (billingParam === "success") {
-          flash("Subscription active");
-        }
       }
     }
   }, [authState, loadBillingStatus, flash]);
@@ -2969,6 +2984,7 @@ export const App = () => {
                 latestDoc={latestDoc}
                 versions={activeDetail.versions}
                 issues={activeDetail.issues}
+                secrets={activeDetail.secrets}
                 runs={activeDetail.runs}
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
@@ -3102,6 +3118,10 @@ export const App = () => {
                 onMarkRead={handleMarkIssueRead}
                 onMarkUnread={handleMarkIssueUnread}
                 onMarkAllRead={handleMarkAllIssuesRead}
+                onVaultRequestCompleted={async (message) => {
+                  await loadDetail(project.id, false);
+                  flash(message);
+                }}
                 onTriggerKill={isProjectAdmin ? openDeleteModal : undefined}
               />
             )}
@@ -3109,6 +3129,7 @@ export const App = () => {
             {activeTab === "vault" && (
               <VaultTab
                 projectId={project.id}
+                projectSlug={project.slug}
                 secrets={activeDetail.secrets}
                 isKilled={project.status === "killed"}
                 onAdd={async (input) => {
@@ -3129,6 +3150,15 @@ export const App = () => {
                   await api.deleteSecret(project.id, secretId);
                   await loadDetail(project.id, false);
                   flash("Removed secret");
+                }}
+                onStartOAuth={async (input) => {
+                  const res = await api.startOAuth(project.id, input);
+                  window.location.assign(res.authorizeUrl);
+                }}
+                onRefreshOAuth={async (secretId) => {
+                  const res = await api.refreshOAuthSecret(project.id, secretId);
+                  await loadDetail(project.id, false);
+                  flash(`Refreshed ${res.secret.name}`);
                 }}
               />
             )}

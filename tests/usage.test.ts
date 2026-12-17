@@ -761,7 +761,7 @@ describe("buildHarnessInvocation model & effort flags", () => {
     expect(agyInv.args).toEqual([
       "--dangerously-skip-permissions",
       "--output-format",
-      "json",
+      "stream-json",
       "--model",
       "gemini-4-flash",
       "--effort",

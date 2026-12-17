@@ -8,6 +8,7 @@ import type {
   HighlightFeedItem,
   Issue,
   IssueComment,
+  OAuthTokenAuthMethod,
   Project,
   ProjectDetail,
   ProjectLock,
@@ -19,6 +20,7 @@ import type {
   ProjectWebhook,
   PublicMoviePayload,
   VaultAccessLog,
+  VaultSecret,
 } from "./types";
 import type { WidgetMetricData } from "./lib/widgetSpec";
 
@@ -172,10 +174,63 @@ export const api = {
     projectId: string,
     input: { name: string; value: string; hosts: string[] },
   ) =>
-    request<{ secret: unknown }>(`/api/projects/${projectId}/secrets`, {
+    request<{ secret: VaultSecret }>(`/api/projects/${projectId}/secrets`, {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  batchSecrets: (
+    projectId: string,
+    input: {
+      secrets?: Array<{ name: string; value: string; hosts?: string[] }>;
+      hostUpdates?: Array<{
+        secretId?: string;
+        secretName?: string;
+        addHosts?: string[];
+        hosts?: string[];
+      }>;
+      issueId?: string;
+      wake?: boolean;
+    },
+  ) =>
+    request<{
+      secrets: VaultSecret[];
+      updatedHostSecrets: VaultSecret[];
+      issue?: Issue;
+      comment?: IssueComment;
+    }>(`/api/projects/${projectId}/secrets/batch`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  startOAuth: (
+    projectId: string,
+    input: {
+      name: string;
+      provider?: string;
+      authorizeUrl?: string;
+      tokenUrl?: string;
+      clientId: string;
+      clientSecret?: string;
+      scopes?: string[] | string;
+      hosts?: string[] | string;
+      usePkce?: boolean;
+      tokenAuthMethod?: OAuthTokenAuthMethod;
+      extraAuthParams?: Record<string, string>;
+      issueId?: string;
+      returnPath?: string;
+    },
+  ) =>
+    request<{ authorizeUrl: string; redirectUri: string; state: string }>(
+      `/api/projects/${projectId}/oauth/start`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+  refreshOAuthSecret: (projectId: string, secretId: string) =>
+    request<{ ok: boolean; secret: VaultSecret }>(
+      `/api/projects/${projectId}/oauth/${encodeURIComponent(secretId)}/refresh`,
+      { method: "POST" },
+    ),
   updateSecretHosts: (projectId: string, secretId: string, hosts: string[]) =>
     request<{ secret: unknown; changed: boolean }>(
       `/api/projects/${projectId}/secrets/${secretId}`,

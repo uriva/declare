@@ -59,6 +59,45 @@ export interface IssueAction {
   reassignToClaire?: boolean;
 }
 
+export interface IssueVaultSecretRequest {
+  kind: "secret";
+  name: string;
+  hosts: string[];
+  description?: string;
+  optional?: boolean;
+}
+
+export interface IssueVaultHostUpdateRequest {
+  kind: "hosts";
+  secretName: string;
+  addHosts: string[];
+  description?: string;
+}
+
+export type OAuthTokenAuthMethod = "auto" | "basic" | "body" | "none";
+
+export interface IssueVaultOAuthRequest {
+  kind: "oauth";
+  name: string;
+  provider?: string;
+  label?: string;
+  authorizeUrl: string;
+  tokenUrl: string;
+  scopes: string[];
+  hosts: string[];
+  clientId?: string;
+  requireClientSecret?: boolean;
+  usePkce?: boolean;
+  tokenAuthMethod?: OAuthTokenAuthMethod;
+  extraAuthParams?: Record<string, string>;
+  description?: string;
+}
+
+export type IssueVaultRequest =
+  | IssueVaultSecretRequest
+  | IssueVaultHostUpdateRequest
+  | IssueVaultOAuthRequest;
+
 export interface IssueComment {
   id: string;
   issueId: string;
@@ -68,6 +107,7 @@ export interface IssueComment {
   receipt: string | null;
   proposedDocEdit: string | null;
   actions?: IssueAction[] | null;
+  vaultRequests?: IssueVaultRequest[] | null;
   createdAt: number;
 }
 
@@ -89,6 +129,7 @@ export interface Issue {
   docExcerpt: string | null;
   proposedDocEdit: string | null;
   actions?: IssueAction[] | null;
+  vaultRequests?: IssueVaultRequest[] | null;
   closureReceipt: string | null;
   lastCheckedAt: number | null;
   nextWakeAt: number | null;
@@ -238,12 +279,29 @@ export interface AssignedIssueSummary {
   isUnread: boolean;
 }
 
+export interface VaultSecretOAuthInfo {
+  provider: string | null;
+  authorizeUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  scopes: string[];
+  tokenAuthMethod: OAuthTokenAuthMethod;
+  usePkce: boolean;
+  hasRefreshToken: boolean;
+  hasClientSecret: boolean;
+  expiresAt: number | null;
+  lastRefreshedAt: number | null;
+  lastRefreshError: string | null;
+}
+
 export interface VaultSecret {
   id: string;
   projectId: string;
   name: string;
   hosts: string[];
   hint: string;
+  kind?: "static" | "oauth2";
+  oauth?: VaultSecretOAuthInfo | null;
   createdAt: number;
   updatedAt: number;
 }

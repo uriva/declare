@@ -1,4 +1,10 @@
-import type { Issue, IssueAction, IssueComment, ProjectDetail } from "../types";
+import type {
+  Issue,
+  IssueAction,
+  IssueComment,
+  IssueVaultRequest,
+  ProjectDetail,
+} from "../types";
 import { isAgentAuthor } from "./format";
 
 export interface IssueThreadEntry {
@@ -8,20 +14,28 @@ export interface IssueThreadEntry {
   body: string;
   proposedDocEdit: string | null;
   actions?: IssueAction[] | null;
+  vaultRequests?: IssueVaultRequest[] | null;
   createdAt: number;
 }
 
 export const buildIssueThreadEntries = (
   issue: Pick<
     Issue,
-    "id" | "body" | "proposedDocEdit" | "actions" | "createdAt" | "comments"
+    | "id"
+    | "body"
+    | "proposedDocEdit"
+    | "actions"
+    | "vaultRequests"
+    | "createdAt"
+    | "comments"
   >,
 ): IssueThreadEntry[] => {
   const entries: IssueThreadEntry[] = [];
   const hasOpeningContent =
     issue.body.trim().length > 0 ||
     Boolean(issue.proposedDocEdit?.trim()) ||
-    Boolean(issue.actions && issue.actions.length > 0);
+    Boolean(issue.actions && issue.actions.length > 0) ||
+    Boolean(issue.vaultRequests && issue.vaultRequests.length > 0);
 
   if (hasOpeningContent) {
     entries.push({
@@ -31,6 +45,9 @@ export const buildIssueThreadEntries = (
       body: issue.body,
       proposedDocEdit: issue.proposedDocEdit,
       actions: issue.actions ?? null,
+      ...(issue.vaultRequests && issue.vaultRequests.length > 0
+        ? { vaultRequests: issue.vaultRequests }
+        : {}),
       createdAt: issue.createdAt,
     });
   }
@@ -43,6 +60,9 @@ export const buildIssueThreadEntries = (
       body: cm.body,
       proposedDocEdit: cm.proposedDocEdit,
       actions: cm.actions ?? null,
+      ...(cm.vaultRequests && cm.vaultRequests.length > 0
+        ? { vaultRequests: cm.vaultRequests }
+        : {}),
       createdAt: cm.createdAt,
     });
   }

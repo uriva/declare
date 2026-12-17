@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Pencil, Trash2 } from "lucide-react";
-import type { VaultAccessLog, VaultSecret } from "../types";
+import { Check, Copy, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import type { OAuthTokenAuthMethod, VaultAccessLog, VaultSecret } from "../types";
 import { api } from "../api";
 import {
   formatFullTimestamp,
@@ -8,8 +8,14 @@ import {
   formatUserHandle,
 } from "../lib/format";
 import {
+  OAUTH_PROVIDER_PRESETS,
+  getOAuthProviderPreset,
+  parseOAuthScopes,
+} from "../lib/oauthProviders";
+import {
   appendSuggestedHost,
-  inferHostsFromSecretValue,
+  inferVaultHostSuggestion,
+  isLikelyWebhookSecretName,
   parseVaultHosts,
 } from "../lib/vaultHosts";
 import {
@@ -19,14 +25,18 @@ import {
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 
 type VaultSubTab = "secrets" | "logs";
+type VaultAddMode = "secret" | "oauth";
 
 interface VaultTabProps {
   projectId: string;
+  projectSlug?: string;
   secrets: VaultSecret[];
   isKilled: boolean;
   onAdd: (input: { name: string; value: string; hosts: string[] }) => Promise<void>;
   onUpdateHosts: (secretId: string, hosts: string[]) => Promise<void>;
   onDelete: (secretId: string) => Promise<void>;
+  onStartOAuth?: (input: Parameters<typeof api.startOAuth>[1]) => Promise<void>;
+  onRefreshOAuth?: (secretId: string) => Promise<void>;
 }
 
 const getStatusBadgeClasses = (status: number): string => {
@@ -44,23 +54,53 @@ const getStatusBadgeClasses = (status: number): string => {
 
 export const VaultTab = ({
   projectId,
+  projectSlug,
   secrets,
   isKilled,
   onAdd,
   onUpdateHosts,
   onDelete,
+  onStartOAuth,
+  onRefreshOAuth,
 }: VaultTabProps) => {
   const [subTab, setSubTab] = useState<VaultSubTab>("secrets");
+  const [addMode, setAddMode] = useState<VaultAddMode>("secret");
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [hostsText, setHostsText] = useState("");
+  const [hostsManuallyEdited, setHostsManuallyEdited] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingHostsText, setEditingHostsText] = useState("");
   const [savingHostsId, setSavingHostsId] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // OAuth 2.0 connection form state
+  const defaultPreset = OAUTH_PROVIDER_PRESETS[0];
+  const [oauthProvider, setOauthProvider] = useState(defaultPreset.id);
+  const [oauthName, setOauthName] = useState(defaultPreset.defaultSecretName);
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthClientSecret, setOauthClientSecret] = useState("");
+  const [oauthScopesText, setOauthScopesText] = useState(
+    defaultPreset.defaultScopes.join(" "),
+  );
+  const [oauthHostsText, setOauthHostsText] = useState(
+    defaultPreset.defaultHosts.join(", "),
+  );
+  const [oauthAuthorizeUrl, setOauthAuthorizeUrl] = useState(
+    defaultPreset.authorizeUrl,
+  );
+  const [oauthTokenUrl, setOauthTokenUrl] = useState(defaultPreset.tokenUrl);
+  const [oauthUsePkce, setOauthUsePkce] = useState(defaultPreset.usePkce);
+  const [oauthTokenAuthMethod, setOauthTokenAuthMethod] =
+    useState<OAuthTokenAuthMethod>(defaultPreset.tokenAuthMethod);
+  const [showOAuthAdvanced, setShowOAuthAdvanced] = useState(false);
+  const [startingOAuth, setStartingOAuth] = useState(false);
+  const [copiedCallback, setCopiedCallback] = useState(false);
+  const formCardRef = useRef<HTMLDivElement | null>(null);
 
   const [logs, setLogs] = useState<VaultAccessLog[]>([]);
   const [logsLoaded, setLogsLoaded] = useState(false);
@@ -74,6 +114,8 @@ export const VaultTab = ({
   useEffect(() => {
     fetchSeqRef.current += 1;
     setSubTab("secrets");
+    setAddMode("secret");
+    setHostsManuallyEdited(false);
     setLogs([]);
     setLogsLoaded(false);
     setLogsError(null);
@@ -151,12 +193,52 @@ export const VaultTab = ({
   );
 
   const hostSuggestion = useMemo(
-    () => inferHostsFromSecretValue(value),
-    [value],
+    () =>
+      inferVaultHostSuggestion({
+        name,
+        value,
+        existingSecrets: secrets,
+      }),
+    [name, value, secrets],
   );
   const currentHostsLower = useMemo(
     () => new Set(parseVaultHosts(hostsText).map((h) => h.toLowerCase())),
     [hostsText],
+  );
+
+  useEffect(() => {
+    if (hostsManuallyEdited) return;
+    setHostsText(hostSuggestion ? hostSuggestion.hosts.join(", ") : "");
+  }, [hostSuggestion, hostsManuallyEdited]);
+
+  const parsedCurrentHosts = useMemo(
+    () => parseVaultHosts(hostsText),
+    [hostsText],
+  );
+  const showEmptyHostsWarning =
+    Boolean(name.trim()) &&
+    Boolean(value.trim()) &&
+    parsedCurrentHosts.length === 0 &&
+    !isLikelyWebhookSecretName(name);
+
+  const editingSecret = useMemo(
+    () => secrets.find((s) => s.id === editingId) ?? null,
+    [secrets, editingId],
+  );
+  const editHostSuggestion = useMemo(
+    () =>
+      editingSecret
+        ? inferVaultHostSuggestion({
+            name: editingSecret.name,
+            existingSecrets: secrets.filter((s) => s.id !== editingSecret.id),
+          })
+        : null,
+    [editingSecret, secrets],
+  );
+  const editingHostsLower = useMemo(
+    () =>
+      new Set(parseVaultHosts(editingHostsText).map((h) => h.toLowerCase())),
+    [editingHostsText],
   );
 
   const handleSubmit = async () => {
@@ -169,12 +251,95 @@ export const VaultTab = ({
       setName("");
       setValue("");
       setHostsText("");
+      setHostsManuallyEdited(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save secret");
     } finally {
       setSaving(false);
     }
   };
+
+  const selectOAuthPreset = (presetId: string) => {
+    const prevPreset = getOAuthProviderPreset(oauthProvider);
+    const nextPreset = getOAuthProviderPreset(presetId);
+    if (!nextPreset) return;
+    setOauthProvider(nextPreset.id);
+    if (!oauthName.trim() || oauthName === prevPreset?.defaultSecretName) {
+      setOauthName(nextPreset.defaultSecretName);
+    }
+    setOauthAuthorizeUrl(nextPreset.authorizeUrl);
+    setOauthTokenUrl(nextPreset.tokenUrl);
+    setOauthScopesText(nextPreset.defaultScopes.join(" "));
+    setOauthHostsText(nextPreset.defaultHosts.join(", "));
+    setOauthUsePkce(nextPreset.usePkce);
+    setOauthTokenAuthMethod(nextPreset.tokenAuthMethod);
+    if (nextPreset.id === "custom") setShowOAuthAdvanced(true);
+    setError(null);
+  };
+
+  const startReconnectOAuth = (sec: VaultSecret) => {
+    if (!sec.oauth) return;
+    setAddMode("oauth");
+    setOauthProvider(sec.oauth.provider || "custom");
+    setOauthName(sec.name);
+    setOauthClientId(sec.oauth.clientId);
+    setOauthClientSecret("");
+    setOauthScopesText(sec.oauth.scopes.join(" "));
+    setOauthHostsText(sec.hosts.join(", "));
+    setOauthAuthorizeUrl(sec.oauth.authorizeUrl);
+    setOauthTokenUrl(sec.oauth.tokenUrl);
+    setOauthUsePkce(sec.oauth.usePkce);
+    setOauthTokenAuthMethod(sec.oauth.tokenAuthMethod);
+    if (!sec.oauth.provider || sec.oauth.provider === "custom") {
+      setShowOAuthAdvanced(true);
+    }
+    setError(null);
+    formCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  const handleStartOAuth = async () => {
+    if (!onStartOAuth || startingOAuth) return;
+    if (!oauthName.trim() || !oauthClientId.trim()) return;
+    setStartingOAuth(true);
+    setError(null);
+    try {
+      const preset = getOAuthProviderPreset(oauthProvider);
+      await onStartOAuth({
+        name: oauthName.trim(),
+        provider: oauthProvider,
+        authorizeUrl: oauthAuthorizeUrl.trim() || undefined,
+        tokenUrl: oauthTokenUrl.trim() || undefined,
+        clientId: oauthClientId.trim(),
+        clientSecret: oauthClientSecret.trim() || undefined,
+        scopes: parseOAuthScopes(oauthScopesText),
+        hosts: parseVaultHosts(oauthHostsText),
+        usePkce: oauthUsePkce,
+        tokenAuthMethod: oauthTokenAuthMethod,
+        extraAuthParams: preset?.extraAuthParams,
+        returnPath: projectSlug ? `/projects/${projectSlug}/vault` : undefined,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to start OAuth flow",
+      );
+      setStartingOAuth(false);
+    }
+  };
+
+  const handleRefreshOAuth = async (secretId: string) => {
+    if (!onRefreshOAuth || refreshingId) return;
+    setRefreshingId(secretId);
+    try {
+      await onRefreshOAuth(secretId);
+    } finally {
+      setRefreshingId(null);
+    }
+  };
+
+  const oauthCallbackUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/oauth/callback`
+      : "/oauth/callback";
 
   const handleFieldKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
@@ -298,122 +463,376 @@ export const VaultTab = ({
           <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-6 space-y-4">
             {!isKilled && (
               <div
+                ref={formCardRef}
                 role="group"
-                aria-label="Add secret"
+                aria-label={addMode === "oauth" ? "Connect OAuth 2.0" : "Add secret"}
                 className="p-4 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] space-y-3"
               >
-                <div className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                  Add secret
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                    {addMode === "oauth" ? "Connect OAuth 2.0" : "Add secret"}
+                  </div>
+                  {onStartOAuth && (
+                    <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddMode("secret");
+                          setError(null);
+                        }}
+                        className={`px-2.5 py-0.5 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                          addMode === "secret"
+                            ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                            : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                        }`}
+                      >
+                        Secret
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddMode("oauth");
+                          setError(null);
+                        }}
+                        className={`px-2.5 py-0.5 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                          addMode === "oauth"
+                            ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                            : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                        }`}
+                      >
+                        OAuth 2.0
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Post-quantum encrypted at rest (HKDF-SHA-256 + AES-256-GCM with
-                  per-secret salt &amp; IV). Plaintext is never shown again; Claire
-                  sees names and host scopes only.
-                </p>
 
-                <input
-                  type="text"
-                  name="vault_key_label"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  onKeyDown={handleFieldKeyDown}
-                  placeholder="Name (e.g. GITHUB_TOKEN, POSTHOG_API_KEY)"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                  className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
-                />
+                {addMode === "secret" ? (
+                  <>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      Post-quantum encrypted at rest (HKDF-SHA-256 + AES-256-GCM with
+                      per-secret salt &amp; IV). Plaintext is never shown again; Claire
+                      sees names and host scopes only.
+                    </p>
 
-                <input
-                  type="text"
-                  name="vault_token_payload"
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                  onKeyDown={handleFieldKeyDown}
-                  placeholder="Secret value"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                  className="vault-secret-mask w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
-                />
+                    <input
+                      type="text"
+                      name="vault_key_label"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      onKeyDown={handleFieldKeyDown}
+                      placeholder="Name (e.g. GITHUB_TOKEN, POSTHOG_API_KEY)"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                      className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                    />
 
-                <input
-                  type="text"
-                  name="vault_allowed_hosts"
-                  value={hostsText}
-                  onChange={(e) => setHostsText(e.target.value)}
-                  onKeyDown={handleFieldKeyDown}
-                  placeholder="Allowed hosts (e.g. api.github.com, github.com)"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                  className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
-                />
+                    <input
+                      type="text"
+                      name="vault_token_payload"
+                      value={value}
+                      onChange={(e) => setValue(e.target.value)}
+                      onKeyDown={handleFieldKeyDown}
+                      placeholder="Secret value"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                      className="vault-secret-mask w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                    />
 
-                {hostSuggestion && (
-                  <div className="flex items-center flex-wrap gap-1.5 text-xs">
-                    <span className="text-neutral-500 dark:text-neutral-400">
-                      Detected {hostSuggestion.provider} ·
-                    </span>
-                    {hostSuggestion.hosts.map((host) => {
-                      const alreadyAdded = currentHostsLower.has(host.toLowerCase());
-                      return (
+                    <input
+                      type="text"
+                      name="vault_allowed_hosts"
+                      value={hostsText}
+                      onChange={(e) => {
+                        setHostsText(e.target.value);
+                        setHostsManuallyEdited(true);
+                      }}
+                      onKeyDown={handleFieldKeyDown}
+                      placeholder="Allowed hosts (e.g. api.github.com, *.x.com)"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                      className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                    />
+
+                    {hostSuggestion && (
+                      <div className="flex items-center flex-wrap gap-1.5 text-xs">
+                        <span className="text-neutral-500 dark:text-neutral-400">
+                          {hostsManuallyEdited
+                            ? `Suggested for ${hostSuggestion.provider}`
+                            : hostSuggestion.source === "sibling"
+                              ? `Matched ${hostSuggestion.provider}`
+                              : `Detected ${hostSuggestion.provider}`}{" "}
+                          ·
+                        </span>
+                        {hostSuggestion.hosts.map((host) => {
+                          const alreadyAdded = currentHostsLower.has(host.toLowerCase());
+                          return (
+                            <button
+                              key={host}
+                              type="button"
+                              disabled={alreadyAdded}
+                              onClick={() => {
+                                setHostsManuallyEdited(true);
+                                setHostsText((curr) => appendSuggestedHost(curr, host));
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[11px] border transition-colors ${
+                                alreadyAdded
+                                  ? "border-neutral-200 dark:border-neutral-800 text-neutral-400 dark:text-neutral-500 cursor-default"
+                                  : "border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-black hover:text-black dark:hover:border-white dark:hover:text-white cursor-pointer"
+                              }`}
+                            >
+                              {alreadyAdded ? (
+                                <>
+                                  <Check className="w-3 h-3" />
+                                  {host}
+                                </>
+                              ) : (
+                                <>+ {host}</>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {showEmptyHostsWarning && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                        No allowed hosts set — Claire cannot call external APIs with this secret until hosts are added.
+                      </p>
+                    )}
+
+                    {error && (
+                      <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+                    )}
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleSubmit()}
+                        disabled={!name.trim() || !value.trim() || saving}
+                        className="px-4 py-1.5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
+                      >
+                        {saving ? "Saving…" : "Save secret"}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      Authorize once in your browser. Declare stores the access and
+                      refresh tokens encrypted in Vault and refreshes expired tokens
+                      automatically.
+                    </p>
+
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      {OAUTH_PROVIDER_PRESETS.map((preset) => (
                         <button
-                          key={host}
+                          key={preset.id}
                           type="button"
-                          disabled={alreadyAdded}
-                          onClick={() =>
-                            setHostsText((curr) => appendSuggestedHost(curr, host))
-                          }
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[11px] border transition-colors ${
-                            alreadyAdded
-                              ? "border-neutral-200 dark:border-neutral-800 text-neutral-400 dark:text-neutral-500 cursor-default"
-                              : "border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-black hover:text-black dark:hover:border-white dark:hover:text-white cursor-pointer"
+                          onClick={() => selectOAuthPreset(preset.id)}
+                          className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                            oauthProvider === preset.id
+                              ? "bg-black text-white border-black dark:bg-white dark:text-[#0a0a0a] dark:border-white"
+                              : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600"
                           }`}
                         >
-                          {alreadyAdded ? (
-                            <>
-                              <Check className="w-3 h-3" />
-                              {host}
-                            </>
-                          ) : (
-                            <>+ {host}</>
-                          )}
+                          {preset.label}
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
+                      ))}
+                    </div>
 
-                {error && (
-                  <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
-                )}
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-neutral-50 dark:bg-[#161616] border border-neutral-200/80 dark:border-neutral-800 text-xs font-mono">
+                      <span className="truncate text-neutral-600 dark:text-neutral-300">
+                        Callback URL: {oauthCallbackUrl}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(oauthCallbackUrl);
+                          }
+                          setCopiedCallback(true);
+                          setTimeout(() => setCopiedCallback(false), 1500);
+                        }}
+                        className="inline-flex items-center gap-1 text-neutral-500 hover:text-black dark:hover:text-white shrink-0 cursor-pointer"
+                      >
+                        {copiedCallback ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+                    </div>
 
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void handleSubmit()}
-                    disabled={!name.trim() || !value.trim() || saving}
-                    className="px-4 py-1.5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
-                  >
-                    {saving ? "Saving…" : "Save secret"}
-                  </button>
-                </div>
+                    <input
+                      type="text"
+                      name="vault_oauth_name"
+                      value={oauthName}
+                      onChange={(e) => setOauthName(e.target.value)}
+                      placeholder="Secret name (e.g. X_OAUTH)"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        name="vault_oauth_client_id"
+                        value={oauthClientId}
+                        onChange={(e) => setOauthClientId(e.target.value)}
+                        placeholder="OAuth Client ID"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                      />
+                      <input
+                        type="text"
+                        name="vault_oauth_client_secret"
+                        value={oauthClientSecret}
+                        onChange={(e) => setOauthClientSecret(e.target.value)}
+                        placeholder="Client Secret (optional for PKCE)"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        data-1p-ignore="true"
+                        data-lpignore="true"
+                        data-bwignore="true"
+                        data-form-type="other"
+                        className="vault-secret-mask w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        name="vault_oauth_hosts"
+                        value={oauthHostsText}
+                        onChange={(e) => setOauthHostsText(e.target.value)}
+                        placeholder="Allowed hosts (e.g. ads-api.x.com, api.x.com)"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                      />
+                      <input
+                        type="text"
+                        name="vault_oauth_scopes"
+                        value={oauthScopesText}
+                        onChange={(e) => setOauthScopesText(e.target.value)}
+                        placeholder="Scopes (space separated)"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        className="w-full px-3.5 py-2 text-sm font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                      />
+                    </div>
+
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setShowOAuthAdvanced((prev) => !prev)}
+                        className="text-xs text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                      >
+                        {showOAuthAdvanced ? "Hide endpoints & PKCE" : "Endpoints & PKCE"}
+                      </button>
+                    </div>
+
+                    {showOAuthAdvanced && (
+                      <div className="space-y-2.5 pt-0.5">
+                        <input
+                          type="text"
+                          name="vault_oauth_authorize_url"
+                          value={oauthAuthorizeUrl}
+                          onChange={(e) => setOauthAuthorizeUrl(e.target.value)}
+                          placeholder="Authorize URL (https://...)"
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          className="w-full px-3.5 py-2 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                        />
+                        <input
+                          type="text"
+                          name="vault_oauth_token_url"
+                          value={oauthTokenUrl}
+                          onChange={(e) => setOauthTokenUrl(e.target.value)}
+                          placeholder="Token URL (https://...)"
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          className="w-full px-3.5 py-2 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white"
+                        />
+                        <label className="inline-flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={oauthUsePkce}
+                            onChange={(e) => setOauthUsePkce(e.target.checked)}
+                            className="rounded border-neutral-300 dark:border-neutral-700"
+                          />
+                          <span>Use PKCE (S256)</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {error && (
+                      <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+                    )}
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleStartOAuth()}
+                        disabled={
+                          !oauthName.trim() ||
+                          !oauthClientId.trim() ||
+                          !oauthAuthorizeUrl.trim() ||
+                          !oauthTokenUrl.trim() ||
+                          startingOAuth
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
+                      >
+                        <span>
+                          {startingOAuth
+                            ? "Redirecting…"
+                            : `Connect ${getOAuthProviderPreset(oauthProvider)?.label ?? "OAuth"}`}
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -438,6 +857,11 @@ export const VaultTab = ({
                             <span className="font-mono text-sm font-medium text-neutral-900 dark:text-neutral-100">
                               {sec.name}
                             </span>
+                            {sec.kind === "oauth2" && (
+                              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-[#1c1c1c] text-neutral-600 dark:text-neutral-300">
+                                OAuth{sec.oauth?.hasRefreshToken ? " · auto-refresh" : ""}
+                              </span>
+                            )}
                             <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
                               {sec.hint}
                             </span>
@@ -455,10 +879,38 @@ export const VaultTab = ({
                                 : "No allowed hosts"}
                             </div>
                           )}
+                          {sec.kind === "oauth2" && sec.oauth?.lastRefreshError && (
+                            <div className="text-xs text-red-600 dark:text-red-400">
+                              Refresh error: {sec.oauth.lastRefreshError}
+                            </div>
+                          )}
                         </div>
 
                         {!isKilled && (
                           <div className="flex items-center gap-1 shrink-0">
+                            {sec.kind === "oauth2" && sec.oauth?.hasRefreshToken && onRefreshOAuth && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRefreshOAuth(sec.id)}
+                                disabled={refreshingId === sec.id || deletingId === sec.id}
+                                className="p-2 rounded-full text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 disabled:opacity-30 cursor-pointer"
+                                title="Refresh OAuth token"
+                                aria-label={`Refresh ${sec.name}`}
+                              >
+                                <RefreshCw
+                                  className={`w-4 h-4 ${refreshingId === sec.id ? "animate-spin" : ""}`}
+                                />
+                              </button>
+                            )}
+                            {sec.kind === "oauth2" && onStartOAuth && (
+                              <button
+                                type="button"
+                                onClick={() => startReconnectOAuth(sec)}
+                                className="px-2.5 py-1 rounded-full text-xs font-medium text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white cursor-pointer"
+                              >
+                                Reconnect
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>
@@ -503,7 +955,7 @@ export const VaultTab = ({
                                 cancelEditingHosts();
                               }
                             }}
-                            placeholder="Allowed hosts (e.g. api.github.com, github.com)"
+                            placeholder="Allowed hosts (e.g. api.github.com, *.x.com)"
                             autoFocus
                             autoComplete="off"
                             autoCorrect="off"
@@ -512,6 +964,44 @@ export const VaultTab = ({
                             disabled={isSavingHosts}
                             className="w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white disabled:opacity-50"
                           />
+                          {editHostSuggestion && (
+                            <div className="flex items-center flex-wrap gap-1.5 text-xs">
+                              <span className="text-neutral-500 dark:text-neutral-400">
+                                Suggested ·
+                              </span>
+                              {editHostSuggestion.hosts.map((host) => {
+                                const alreadyAdded = editingHostsLower.has(
+                                  host.toLowerCase(),
+                                );
+                                return (
+                                  <button
+                                    key={host}
+                                    type="button"
+                                    disabled={alreadyAdded}
+                                    onClick={() =>
+                                      setEditingHostsText((curr) =>
+                                        appendSuggestedHost(curr, host),
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[11px] border transition-colors ${
+                                      alreadyAdded
+                                        ? "border-neutral-200 dark:border-neutral-800 text-neutral-400 dark:text-neutral-500 cursor-default"
+                                        : "border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-black hover:text-black dark:hover:border-white dark:hover:text-white cursor-pointer"
+                                    }`}
+                                  >
+                                    {alreadyAdded ? (
+                                      <>
+                                        <Check className="w-3 h-3" />
+                                        {host}
+                                      </>
+                                    ) : (
+                                      <>+ {host}</>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                           {editError && (
                             <p className="text-xs text-red-600 dark:text-red-400">
                               {editError}
