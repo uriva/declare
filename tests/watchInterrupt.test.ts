@@ -11,9 +11,11 @@ import {
   isHarnessJsonInterrupted,
   isHarnessJsonSuccess,
   isInterruptingWake,
+  parseAvailableModels,
   runHarnessProcess,
   shouldRotateWatchThread,
   supportsMidTurnInterrupt,
+  validateWatchModel,
   WatchWakeQueue,
   type HarnessProcessController,
   type WakeEventMsg,
@@ -490,5 +492,54 @@ describe("runHarnessProcess streaming & interrupt lifecycle", () => {
 
     expect(res.interrupted).toBe(true);
     expect(extractThreadId(res.stdout)).toBe("thr_stubborn");
+  });
+});
+
+describe("watch model validation", () => {
+  it("parses agy and opencode model lists", () => {
+    const agyOut = [
+      "Fetching available models...",
+      "gemini-4-neon-high\tGemini 4 Neon (High)",
+      "gemini-helium-medium\tGemini Helium (Medium)",
+      "gemini-helium-medium\tGemini Helium (Medium)",
+      "",
+    ].join("\n");
+    expect(parseAvailableModels("agy", agyOut)).toEqual([
+      "gemini-4-neon-high",
+      "gemini-helium-medium",
+    ]);
+
+    const opencodeOut = [
+      "anthropic/claude-sonnet-4.6",
+      "google/gemini-3.5-flash",
+      "",
+    ].join("\n");
+    expect(parseAvailableModels("opencode", opencodeOut)).toEqual([
+      "anthropic/claude-sonnet-4.6",
+      "google/gemini-3.5-flash",
+    ]);
+
+    expect(parseAvailableModels("claude", "some-output")).toEqual([]);
+  });
+
+  it("accepts valid models and returns suggestions for unknown ones", () => {
+    const models = [
+      "gemini-4-neon-high",
+      "gemini-4-neon-medium",
+      "gemini-helium-low",
+      "gemini-helium-medium",
+      "gemini-helium-high",
+      "claude-sonnet-5-5-medium",
+    ];
+    expect(validateWatchModel("agy", "gemini-helium-medium", models)).toBeNull();
+    expect(validateWatchModel("agy", "gemini-helium-medium", [])).toBeNull();
+
+    const nonex = validateWatchModel("agy", "gemini-4-nonex", models);
+    expect(nonex).toContain('Unknown model "gemini-4-nonex" for harness "agy".');
+    expect(nonex).toContain("gemini-4-neon-high");
+    expect(nonex).toContain("Run `agy models` to see all available models.");
+
+    const helium = validateWatchModel("agy", "gemini-4-helium", models);
+    expect(helium).toContain("gemini-helium-medium");
   });
 });

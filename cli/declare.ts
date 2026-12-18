@@ -850,6 +850,141 @@ export const buildHarnessInvocation = (opts: {
   }
 };
 
+const MODEL_LIST_HARNESSES = new Set<SupportedHarness>(["agy", "opencode"]);
+
+export const parseAvailableModels = (
+  harness: SupportedHarness,
+  stdout: string,
+): string[] => {
+  if (!MODEL_LIST_HARNESSES.has(harness)) return [];
+  const models: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (harness === "agy") {
+      // `agy models` outputs `<id>\t<Display Name>` (or whitespace-separated columns)
+      if (/^fetching\b/i.test(line)) continue;
+      const id = line.split(/\s+/)[0];
+      if (!id || id.includes(":") || !/^[a-z0-9][a-z0-9._:/-]*$/i.test(id)) continue;
+      if (!seen.has(id)) {
+        seen.add(id);
+        models.push(id);
+      }
+    } else if (harness === "opencode") {
+      const id = line.split(/\s+/)[0];
+      if (!id || !id.includes("/")) continue;
+      if (!seen.has(id)) {
+        seen.add(id);
+        models.push(id);
+      }
+    }
+  }
+  return models;
+};
+
+export const suggestModels = (
+  requested: string,
+  availableModels: string[],
+  limit = 5,
+): string[] => {
+  const target = requested.trim().toLowerCase();
+  if (!target || availableModels.length === 0) return [];
+  const targetTokens = target.split(/[-_./:\s]+/).filter(Boolean);
+  const scored = availableModels
+    .map((candidate) => {
+      const lower = candidate.toLowerCase();
+      let score = 0;
+      if (lower.includes(target) || target.includes(lower)) score += 100;
+      const candidateTokens = new Set(lower.split(/[-_./:\s]+/).filter(Boolean));
+      for (const tok of targetTokens) {
+        if (candidateTokens.has(tok)) {
+          score += tok.length <= 1 ? 1 : 10;
+        } else if (lower.includes(tok) && tok.length >= 3) {
+          score += 6;
+        }
+      }
+      // Common prefix bonus
+      let prefix = 0;
+      while (prefix < target.length && prefix < lower.length && target[prefix] === lower[prefix]) {
+        prefix++;
+      }
+      score += prefix;
+      return { candidate, score };
+    })
+    .filter((entry) => entry.score >= 10)
+    .sort((a, b) => b.score - a.score || a.candidate.localeCompare(b.candidate));
+  return scored.slice(0, limit).map((e) => e.candidate);
+};
+
+export const validateWatchModel = (
+  harness: SupportedHarness,
+  model: string,
+  availableModels: string[],
+): string | null => {
+  const trimmed = model.trim();
+  if (!trimmed || availableModels.length === 0) return null;
+  if (availableModels.includes(trimmed)) return null;
+  const suggestions = suggestModels(trimmed, availableModels);
+  const lines = [`Unknown model "${trimmed}" for harness "${harness}".`];
+  if (suggestions.length > 0) {
+    lines.push("Did you mean:");
+    for (const s of suggestions) {
+      lines.push(`  ${s}`);
+    }
+  }
+  lines.push(`Run \`${harness} models\` to see all available models.`);
+  return lines.join("\n");
+};
+
+const listAvailableModels = async (
+  harness: SupportedHarness,
+  timeoutMs = 8_000,
+): Promise<string[] | null> => {
+  if (!MODEL_LIST_HARNESSES.has(harness)) return null;
+  const resolvedBin = findExecutable(harness) ?? harness;
+  return new Promise((resolvePromise) => {
+    let stdout = "";
+    let settled = false;
+    const finish = (result: string[] | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(result);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(resolvedBin, ["models"], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      finish(null);
+    }, timeoutMs);
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.on("error", () => finish(null));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        finish(null);
+        return;
+      }
+      const parsed = parseAvailableModels(harness, stdout);
+      finish(parsed.length > 0 ? parsed : null);
+    });
+  });
+};
+
 export interface HarnessProcessResult {
   stdout: string;
   stderr: string;
@@ -2489,6 +2624,15 @@ const runWatchLoop = async (
   const takeoverOnConnect = boolFlag(flags, "takeover", "force");
   const interruptEnabled = !boolFlag(flags, "no-interrupt");
   const model = strFlag(flags, "model") || process.env.DECLARE_MODEL;
+  if (harness && model) {
+    const availableModels = await listAvailableModels(harness);
+    if (availableModels) {
+      const modelError = validateWatchModel(harness, model, availableModels);
+      if (modelError) {
+        throw new Error(modelError);
+      }
+    }
+  }
   const effort = strFlag(flags, "effort") || process.env.DECLARE_EFFORT;
   const rawMaxContext =
     strFlag(flags, "max-context") ?? process.env.DECLARE_MAX_CONTEXT;
