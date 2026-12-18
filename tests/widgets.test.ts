@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyClientDateRange,
   computePercentDelta,
   computeYAxisScale,
   detectWidgetPayloadError,
   extractDocumentWidgetCodes,
   formatMetricValue,
   formatUnambiguousDateLabel,
+  getAvailableClientRanges,
   inferLinkLabel,
   normalizeWidgetData,
   parseWidgetBlock,
+  parseWidgetDirectives,
+  resolveWidgetRange,
   wrapChartLabel,
 } from "../src/lib/widgetSpec";
 import {
@@ -566,5 +570,180 @@ main = (ph: string) => {
       title: "Missing Secret",
       error: "Missing Vault secret: POSTHOG_PERSONAL_API_KEY.",
     });
+  });
+
+  it("preserves ISO date, handles partial points, fills missing days, and supports up to 400 daily points", () => {
+    const startMs = Date.UTC(2026, 6, 1);
+    const rawLong = Array.from({ length: 120 }, (_, idx) => {
+      const iso = new Date(startMs + idx * 86_400_000).toISOString().slice(0, 10);
+      return { label: iso, value: idx + 1 };
+    });
+    const longNorm = normalizeWidgetData({
+      title: "Daily Signups",
+      value: "120",
+      chart: "line",
+      series: rawLong,
+    });
+    expect(longNorm.series).toHaveLength(120);
+    expect(longNorm.series?.[0].date).toBe("2026-07-01");
+    expect(longNorm.series?.[0].label).toBe("Jul 1");
+
+    const filled = normalizeWidgetData(
+      {
+        title: "Daily Signups",
+        value: "5",
+        chart: "line",
+        fillMissingDays: true,
+        series: [
+          { label: "2026-12-10", value: 2 },
+          { label: "2026-12-12", value: 5 },
+          { label: "2026-12-13", value: 1, partial: true },
+        ],
+      },
+      {
+        appliedRange: {
+          preset: "7d",
+          from: "2026-12-09",
+          to: "2026-12-13",
+          days: 5,
+        },
+      },
+    );
+    expect(filled.series?.map((p) => [p.date, p.value, p.partial ?? false])).toEqual([
+      ["2026-12-09", 0, false],
+      ["2026-12-10", 2, false],
+      ["2026-12-11", 0, false],
+      ["2026-12-12", 5, false],
+      ["2026-12-13", 1, true],
+    ]);
+    // Auto-delta ignores the trailing partial day and compares Dec 12 (5) vs Dec 11 (0 -> null)
+    // With Dec 11 = 1 instead of 0, it would compare 5 vs 1
+    expect(filled.delta).toBeNull();
+  });
+
+  it("resolves preset and custom ranges with matching previous periods and applies client date zoom across aggregations", () => {
+    const fixedNow = Date.UTC(2026, 11, 18, 12, 0, 0);
+    const r7 = resolveWidgetRange({ preset: "7d" }, fixedNow);
+    expect(r7.from).toBe("2026-12-12");
+    expect(r7.to).toBe("2026-12-18");
+    expect(r7.days).toBe(7);
+    expect(r7.prevFrom).toBe("2026-12-05");
+    expect(r7.prevTo).toBe("2026-12-11");
+    expect(r7.prevToTs).toBe(r7.fromTs - 1);
+
+    const custom = resolveWidgetRange(
+      { from: "2026-12-15", to: "2026-12-01" },
+      fixedNow,
+    );
+    expect(custom.preset).toBe("custom");
+    expect(custom.from).toBe("2026-12-01");
+    expect(custom.to).toBe("2026-12-15");
+    expect(custom.days).toBe(15);
+
+    const baseStart = Date.UTC(2026, 9, 20);
+    const series = Array.from({ length: 60 }, (_, idx) => {
+      const iso = new Date(baseStart + idx * 86_400_000).toISOString().slice(0, 10);
+      return { date: iso, label: iso, value: idx < 53 ? 10 : 20 };
+    });
+
+    const sumData = normalizeWidgetData({
+      title: "Daily Revenue",
+      value: "$670",
+      unit: "$",
+      chart: "bar",
+      aggregation: "sum",
+      series,
+    });
+    expect(getAvailableClientRanges(sumData.series)).toEqual(["7d", "30d", "90d"]);
+
+    const zoomed7d = applyClientDateRange(sumData, { preset: "7d" });
+    expect(zoomed7d.series).toHaveLength(7);
+    expect(zoomed7d.value).toBe("$140");
+    expect(zoomed7d.delta).toBe("+100%");
+
+    const lastData = normalizeWidgetData({
+      title: "Rolling 7d Active Users",
+      value: "20",
+      chart: "line",
+      aggregation: "last",
+      series,
+    });
+    const lastZoomed = applyClientDateRange(lastData, { preset: "7d" });
+    expect(lastZoomed.value).toBe("20");
+    expect(lastZoomed.delta).toBe("+100%");
+
+    const avgData = normalizeWidgetData({
+      title: "Avg Reply Seconds",
+      value: "11.2s",
+      unit: "s",
+      chart: "line",
+      aggregation: "avg",
+      series,
+    });
+    const avgZoomed = applyClientDateRange(avgData, { preset: "7d" });
+    expect(avgZoomed.value).toBe("20s");
+    expect(avgZoomed.delta).toBe("+100%");
+  });
+
+  it("injects non-secret range param into Safescript widgets and respects secret overrides", async () => {
+    const code = `
+// title: Daily Active Users
+// secrets: ph=POSTHOG_KEY
+// ranges: 7d, 30d, 90d
+// defaultRange: 30d
+main = (ph: string, range: any) => {
+  return {
+    value: range.preset + ":" + range.from + ".." + range.to,
+    chart: "line",
+    fillMissingDays: true,
+    series: [{ label: range.to, value: 42 }]
+  };
+}
+`;
+    const directives = parseWidgetDirectives(code);
+    expect(directives.hasRangeParam).toBe(true);
+    expect(directives.ranges).toEqual(["7d", "30d", "90d"]);
+    expect(directives.defaultRange).toBe("30d");
+
+    const fixedNow = Date.UTC(2026, 11, 18, 12, 0, 0);
+    const res7 = await executeSafescriptWidget({
+      code,
+      vaultSecrets: [
+        { name: "POSTHOG_KEY", value: "phx_test", hosts: ["us.posthog.com"] },
+      ],
+      range: { preset: "7d" },
+      nowMs: fixedNow,
+    });
+    expect(res7.supportsServerRange).toBe(true);
+    expect(res7.value).toBe("7d:2026-12-12..2026-12-18");
+    expect(res7.appliedRange).toEqual({
+      preset: "7d",
+      from: "2026-12-12",
+      to: "2026-12-18",
+      days: 7,
+    });
+    expect(res7.series).toHaveLength(7);
+    expect(res7.series?.[0].value).toBe(0);
+    expect(res7.series?.[6].value).toBe(42);
+
+    // Static validation must NOT treat non-secret `range` param as a missing Vault secret
+    const warnings = validateDocumentWidgetsStatic(
+      `# Home\n\n\`\`\`widget\n${code}\n\`\`\``,
+      ["POSTHOG_KEY"],
+    );
+    expect(warnings).toEqual([]);
+
+    // Explicit `// secrets: range=MY_RANGE_SECRET` still resolves as a secret
+    const secretOverrideCode = `
+// secrets: range=MY_RANGE_SECRET
+main = (range: string) => { return { value: "secret:" + range }; }
+`;
+    expect(parseWidgetDirectives(secretOverrideCode).hasRangeParam).toBe(false);
+    const secretRes = await executeSafescriptWidget({
+      code: secretOverrideCode,
+      vaultSecrets: [{ name: "MY_RANGE_SECRET", value: "val123", hosts: [] }],
+    });
+    expect(secretRes.value).toBe("secret:[redacted]");
+    expect(secretRes.supportsServerRange).toBeUndefined();
   });
 });

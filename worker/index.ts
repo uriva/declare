@@ -117,6 +117,7 @@ import {
   runProjectDocumentWidget,
   WidgetExecutionError,
 } from "./lib/widgets";
+import type { WidgetRangeInput } from "../src/lib/widgetSpec";
 import {
   sanitizeReturnPath,
   buildOAuthAuthorizeUrl,
@@ -2432,6 +2433,7 @@ app.post("/api/projects/:id/widgets/run", async (c) => {
   if (!project) return c.json({ error: "Project not found" }, 404);
   const body = (await c.req.json().catch(() => ({}))) as {
     code?: string;
+    range?: WidgetRangeInput;
     forceRefresh?: boolean;
   };
   if (typeof body.code !== "string" || !body.code.trim()) {
@@ -2441,6 +2443,8 @@ app.post("/api/projects/:id/widgets/run", async (c) => {
     const widget = await runProjectDocumentWidget(c.env, {
       projectId: project.id,
       code: body.code,
+      range:
+        body.range && typeof body.range === "object" ? body.range : undefined,
       forceRefresh: Boolean(body.forceRefresh),
     });
     await recordGraphSuccess(c.env.DB, project.id, "widget", body.code);

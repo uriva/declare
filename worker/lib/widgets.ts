@@ -6,7 +6,11 @@ import {
   normalizeWidgetData,
   parseWidgetBlock,
   parseWidgetDirectives,
+  resolveWidgetRange,
+  type WidgetAppliedRange,
   type WidgetMetricData,
+  type WidgetRangeInput,
+  type WidgetResolvedRange,
 } from "../../src/lib/widgetSpec";
 import { hostMatchesPattern, isBlockedPrivateHost } from "@uriv/vault";
 import { sha256Hex } from "./crypto";
@@ -179,6 +183,8 @@ export const createGuardedWidgetFetch = (options: {
 export const executeSafescriptWidget = async (input: {
   code: string;
   vaultSecrets: Array<{ name: string; value: string; hosts: string[] }>;
+  range?: WidgetRangeInput;
+  nowMs?: number;
   baseFetch?: typeof fetch;
 }): Promise<WidgetMetricData> => {
   const normalizedCode = input.code.replace(/\r\n/g, "\n").trim();
@@ -201,8 +207,22 @@ export const executeSafescriptWidget = async (input: {
   const args: Record<string, unknown> = {};
   const usedSecrets: Array<{ name: string; value: string; hosts: string[] }> = [];
   const missingSecrets: string[] = [];
+  let usesServerRange = false;
+  let resolvedRange: WidgetResolvedRange | null = null;
 
   for (const param of entry.params) {
+    if (param.name === "range" && !directives.secrets[param.name]) {
+      resolvedRange = resolveWidgetRange(
+        input.range ??
+          (directives.defaultRange
+            ? { preset: directives.defaultRange }
+            : undefined),
+        input.nowMs,
+      );
+      args[param.name] = resolvedRange;
+      usesServerRange = true;
+      continue;
+    }
     const requestedName = directives.secrets[param.name] ?? param.name;
     const matched = secretByLower.get(requestedName.toLowerCase());
     if (!matched) {
@@ -236,7 +256,25 @@ export const executeSafescriptWidget = async (input: {
     const rawOutput = await interpret(program, "main", args, {
       fetch: guardedFetch,
     });
-    const normalized = normalizeWidgetData(rawOutput, directives);
+    const appliedRange: WidgetAppliedRange | null = resolvedRange
+      ? {
+          preset: resolvedRange.preset,
+          from: resolvedRange.from,
+          to: resolvedRange.to,
+          days: resolvedRange.days,
+        }
+      : null;
+    const normalized = normalizeWidgetData(rawOutput, {
+      ...directives,
+      ...(usesServerRange
+        ? {
+            supportsServerRange: true,
+            appliedRange,
+            ranges: directives.ranges ?? ["7d", "30d", "90d"],
+            defaultRange: directives.defaultRange ?? "30d",
+          }
+        : {}),
+    });
     const scrubbed = scrubWidgetData(normalized, secretValues);
     const payloadError = detectWidgetPayloadError(rawOutput, scrubbed);
     if (payloadError) {
@@ -254,6 +292,7 @@ export const runProjectDocumentWidget = async (
   input: {
     projectId: string;
     code: string;
+    range?: WidgetRangeInput;
     forceRefresh?: boolean;
   },
   baseFetch?: typeof fetch,
@@ -276,11 +315,20 @@ export const runProjectDocumentWidget = async (
   }
 
   const directives = parseWidgetDirectives(normalizedCode);
-  const codeHash = await sha256Hex(normalizedCode);
   const now = Date.now();
+  const defaultPreset = directives.defaultRange ?? "30d";
+  const resolvedRange = directives.hasRangeParam
+    ? resolveWidgetRange(input.range ?? { preset: defaultPreset }, now)
+    : null;
+  const isCustomRange = resolvedRange?.preset === "custom";
+  const cacheSource =
+    resolvedRange && resolvedRange.preset !== defaultPreset
+      ? `${normalizedCode}\n::range=${resolvedRange.preset}`
+      : normalizedCode;
+  const codeHash = await sha256Hex(cacheSource);
   const ttlMs = directives.refreshMinutes * 60 * 1000;
 
-  if (!input.forceRefresh) {
+  if (!input.forceRefresh && !isCustomRange) {
     const cached = await env.DB.prepare(
       "SELECT result_json, fetched_at FROM widget_cache WHERE project_id = ? AND code_hash = ? LIMIT 1",
     )
@@ -329,6 +377,8 @@ export const runProjectDocumentWidget = async (
     result = await executeSafescriptWidget({
       code: normalizedCode,
       vaultSecrets,
+      range: input.range,
+      nowMs: now,
       baseFetch,
     });
   } catch (err) {
@@ -344,16 +394,18 @@ export const runProjectDocumentWidget = async (
     cached: false,
   };
 
-  await env.DB.prepare(
-    `INSERT INTO widget_cache (project_id, code_hash, result_json, fetched_at)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(project_id, code_hash) DO UPDATE SET
-       result_json = excluded.result_json,
-       fetched_at = excluded.fetched_at`,
-  )
-    .bind(input.projectId, codeHash, JSON.stringify(payload), now)
-    .run()
-    .catch(() => undefined);
+  if (!isCustomRange) {
+    await env.DB.prepare(
+      `INSERT INTO widget_cache (project_id, code_hash, result_json, fetched_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(project_id, code_hash) DO UPDATE SET
+         result_json = excluded.result_json,
+         fetched_at = excluded.fetched_at`,
+    )
+      .bind(input.projectId, codeHash, JSON.stringify(payload), now)
+      .run()
+      .catch(() => undefined);
+  }
 
   return payload;
 };
@@ -392,6 +444,9 @@ export const validateDocumentWidgetsStatic = (
       }
       const missing: string[] = [];
       for (const param of entry.params) {
+        if (param.name === "range" && !parsedBlock.directives.secrets[param.name]) {
+          continue;
+        }
         const requested =
           parsedBlock.directives.secrets[param.name] ?? param.name;
         if (!knownLower.has(requested.toLowerCase())) {

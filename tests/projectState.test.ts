@@ -244,6 +244,18 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
       "Constraints",
       "Pricing",
     ]);
+    expect(
+      (doc.pages as Array<{ isHome: boolean; widgetCount: number }>).map((p) => ({
+        isHome: p.isHome,
+        widgetCount: p.widgetCount,
+      })),
+    ).toEqual([
+      { isHome: true, widgetCount: 0 },
+      { isHome: false, widgetCount: 0 },
+      { isHome: false, widgetCount: 0 },
+      { isHome: false, widgetCount: 0 },
+      { isHome: false, widgetCount: 0 },
+    ]);
 
     // Diff collapses unchanged lines instead of dumping the whole 25KB document
     const diff = String(state.diffFromPrevious);

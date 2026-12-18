@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { History, Pencil, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileText, History, Pencil, X } from "lucide-react";
 import type {
   DocVersion,
   Issue,
@@ -11,7 +11,13 @@ import {
   hasConflictMarkers,
   mergeThreeWay,
 } from "../../worker/lib/diff";
-import { isStarterDocContent, parseDocGraph, resolveDocPage } from "../lib/docGraph";
+import {
+  isStarterDocContent,
+  parseDocGraph,
+  resolveDocPage,
+  searchDocGraph,
+  type DocPage,
+} from "../lib/docGraph";
 import {
   formatFullTimestamp,
   formatTimestamp,
@@ -53,9 +59,27 @@ interface DocumentPaneProps {
   onCommit: (content: string) => Promise<"saved" | "conflict">;
   onOpenIssueNumber: (issueNumber: number) => void;
   onWakeClaire: () => void;
+  activePageId?: string | null;
+  onSelectPageId?: (pageId: string | null, push?: boolean) => void;
   focusDocVersion?: number | null;
   onCloseFocusDocVersion?: () => void;
 }
+
+const capturePageSlice = (
+  fullMarkdown: string,
+  targetPageId?: string | null,
+): { prefix: string; suffix: string } | null => {
+  const normalized = fullMarkdown.replace(/\r\n/g, "\n");
+  const g = parseDocGraph(normalized);
+  if (g.pages.length <= 1) return null;
+  const target =
+    (targetPageId ? resolveDocPage(g, targetPageId) : null) ?? g.homePage;
+  if (!target) return null;
+  return {
+    prefix: normalized.slice(0, target.startOffset),
+    suffix: normalized.slice(target.endOffset),
+  };
+};
 
 export const DocumentPane = ({
   projectId,
@@ -77,6 +101,8 @@ export const DocumentPane = ({
   onCommit,
   onOpenIssueNumber,
   onWakeClaire,
+  activePageId = null,
+  onSelectPageId,
   focusDocVersion = null,
   onCloseFocusDocVersion,
 }: DocumentPaneProps) => {
@@ -98,11 +124,19 @@ export const DocumentPane = ({
   const [mode, setMode] = useState<"view" | "edit">(
     isStarterOnly && !isKilled ? "edit" : "view",
   );
+  const [editScope, setEditScope] = useState<"page" | "full">("page");
+  const [pageSlice, setPageSlice] = useState<{
+    prefix: string;
+    suffix: string;
+  } | null>(null);
+  const [showPagesMenu, setShowPagesMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [committing, setCommitting] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [selectedVerIdx, setSelectedVerIdx] = useState(0);
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const viewScrollRef = useRef<HTMLDivElement | null>(null);
+  const pagesMenuRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const placeholderSeqRef = useRef(0);
@@ -115,6 +149,51 @@ export const DocumentPane = ({
       onConflictNoticeChange(null);
     }
   };
+
+  const unresolvedConflicts = hasConflictMarkers(draft);
+  const draftGraph = useMemo(
+    () => parseDocGraph(draft.replace(/\r\n/g, "\n")),
+    [draft],
+  );
+  const normDraft = useMemo(() => draft.replace(/\r\n/g, "\n"), [draft]);
+  const activePage = useMemo(
+    () =>
+      (activePageId ? resolveDocPage(graph, activePageId) : null) ??
+      graph.homePage ??
+      null,
+    [graph, activePageId],
+  );
+  const canUsePageScope =
+    draftGraph.hasMultiplePages && !isStarterOnly && !unresolvedConflicts;
+  const hasValidPageSlice =
+    pageSlice !== null &&
+    normDraft.startsWith(pageSlice.prefix) &&
+    normDraft.endsWith(pageSlice.suffix) &&
+    normDraft.length >= pageSlice.prefix.length + pageSlice.suffix.length;
+  const effectiveEditScope: "page" | "full" =
+    canUsePageScope && editScope === "page" && hasValidPageSlice
+      ? "page"
+      : "full";
+  const editorValue =
+    effectiveEditScope === "page" && pageSlice
+      ? normDraft.slice(
+          pageSlice.prefix.length,
+          normDraft.length - pageSlice.suffix.length,
+        )
+      : draft;
+
+  const editorValueRef = useRef(editorValue);
+  editorValueRef.current = editorValue;
+
+  const applyEditorUpdate = (nextEditorValue: string) => {
+    if (effectiveEditScope === "page" && pageSlice) {
+      applyDraftUpdate(`${pageSlice.prefix}${nextEditorValue}${pageSlice.suffix}`);
+    } else {
+      applyDraftUpdate(nextEditorValue);
+    }
+  };
+  const applyEditorUpdateRef = useRef(applyEditorUpdate);
+  applyEditorUpdateRef.current = applyEditorUpdate;
 
   const {
     isUploading,
@@ -133,26 +212,28 @@ export const DocumentPane = ({
       const selStart = el && document.activeElement === el ? el.selectionStart : undefined;
       const selEnd = el && document.activeElement === el ? el.selectionEnd : undefined;
       const inserted = insertMarkdownAtCursor(
-        draftRef.current,
+        editorValueRef.current,
         placeholder,
         selStart,
         selEnd,
       );
-      applyDraftUpdate(inserted.value);
+      applyEditorUpdateRef.current(inserted.value);
     },
     onUploaded: (media, file) => {
       const placeholder = placeholderByFileRef.current.get(file);
-      const curr = draftRef.current;
+      const curr = editorValueRef.current;
       const next =
         placeholder && curr.includes(placeholder)
           ? replaceFirstExact(curr, placeholder, media.markdown)
           : insertMarkdownAtCursor(curr, media.markdown).value;
-      applyDraftUpdate(next);
+      applyEditorUpdateRef.current(next);
     },
     onFailed: (file) => {
       const placeholder = placeholderByFileRef.current.get(file);
       if (placeholder) {
-        applyDraftUpdate(replaceFirstExact(draftRef.current, placeholder, ""));
+        applyEditorUpdateRef.current(
+          replaceFirstExact(editorValueRef.current, placeholder, ""),
+        );
       }
     },
   });
@@ -171,8 +252,38 @@ export const DocumentPane = ({
 
   useEffect(() => {
     setMode(isStarterOnly && !isKilled ? "edit" : "view");
+    setEditScope("page");
+    setPageSlice(null);
+    setShowPagesMenu(false);
     setSearchQuery("");
   }, [projectId]);
+
+  useEffect(() => {
+    if (viewScrollRef.current) {
+      viewScrollRef.current.scrollTop = 0;
+    }
+  }, [activePage?.id]);
+
+  useEffect(() => {
+    if (!showPagesMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        pagesMenuRef.current &&
+        !pagesMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowPagesMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowPagesMenu(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showPagesMenu]);
 
   const closeHistory = () => {
     setShowHistory(false);
@@ -207,7 +318,26 @@ export const DocumentPane = ({
     Boolean(latest) &&
     draftBaseVersion != null &&
     latest.version > draftBaseVersion;
-  const unresolvedConflicts = hasConflictMarkers(draft);
+
+  const openEditMode = () => {
+    const currentDraft = draftRef.current;
+    const dGraph = parseDocGraph(currentDraft.replace(/\r\n/g, "\n"));
+    if (
+      dGraph.hasMultiplePages &&
+      !isStarterDocContent(currentDraft) &&
+      !hasConflictMarkers(currentDraft)
+    ) {
+      setEditScope("page");
+      setPageSlice(
+        capturePageSlice(currentDraft, activePage?.id ?? activePageId),
+      );
+    } else {
+      setEditScope("full");
+      setPageSlice(null);
+    }
+    setShowPagesMenu(false);
+    setMode("edit");
+  };
 
   const handleMergeNow = () => {
     if (!latest || draftBaseVersion == null) return;
@@ -225,10 +355,17 @@ export const DocumentPane = ({
     onDraftChange(result.merged);
     onDraftBaseVersionChange(latest.version);
     if (result.hasConflicts) {
+      setEditScope("full");
+      setPageSlice(null);
       onConflictNoticeChange(
         `Merged with v${latest.version} (${formatUserHandle(latest.author)}) — resolve ${result.conflictCount} conflict${result.conflictCount === 1 ? "" : "s"} before saving.`,
       );
     } else {
+      if (editScope === "page") {
+        setPageSlice(
+          capturePageSlice(result.merged, activePage?.id ?? activePageId),
+        );
+      }
       onConflictNoticeChange(null);
     }
   };
@@ -239,6 +376,7 @@ export const DocumentPane = ({
     try {
       const outcome = await onCommit(draft);
       if (outcome === "saved") {
+        setPageSlice(null);
         setMode("view");
       }
     } finally {
@@ -246,27 +384,22 @@ export const DocumentPane = ({
     }
   };
 
+  const navigateToPage = (page: DocPage, push = true) => {
+    setSearchQuery("");
+    setShowPagesMenu(false);
+    onSelectPageId?.(page.isHome ? null : page.id, push);
+  };
+
   const handleDocLinkJump = (target: string) => {
     const page = resolveDocPage(graph, target);
     if (!page) return;
-    const el = document.getElementById(`doc-section-${page.id}`);
-    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    navigateToPage(page, true);
   };
 
-  const visiblePages = useMemo(() => {
-    const tokens = searchQuery
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (tokens.length === 0) return graph.pages;
-    return graph.pages.filter((page) => {
-      const haystack = `${page.title} ${page.bodyMarkdown} ${page.issues
-        .map((i) => `#${i.number} ${i.title}`)
-        .join(" ")}`.toLowerCase();
-      return tokens.every((tok) => haystack.includes(tok));
-    });
-  }, [graph.pages, searchQuery]);
+  const searchResults = useMemo(() => {
+    if (!searchQuery.trim()) return null;
+    return searchDocGraph(graph, searchQuery);
+  }, [graph, searchQuery]);
 
   const selectedVersion = versions[selectedVerIdx] ?? latest;
   const previousVersion = versions[selectedVerIdx + 1] ?? null;
@@ -299,6 +432,47 @@ export const DocumentPane = ({
                 className="flex-1 min-w-0 sm:flex-none"
               />
             )}
+            {activeMode === "edit" &&
+              draftGraph.hasMultiplePages &&
+              !isStarterOnly && (
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
+                  <button
+                    type="button"
+                    disabled={unresolvedConflicts}
+                    onClick={() => {
+                      if (unresolvedConflicts) return;
+                      setEditScope("page");
+                      setPageSlice(
+                        capturePageSlice(
+                          draftRef.current,
+                          activePage?.id ?? activePageId,
+                        ),
+                      );
+                    }}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      effectiveEditScope === "page"
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                    }`}
+                  >
+                    This page
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditScope("full");
+                      setPageSlice(null);
+                    }}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                      effectiveEditScope === "full"
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                    }`}
+                  >
+                    Full doc
+                  </button>
+                </div>
+              )}
             {isDirty && (
               <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400 shrink-0">
                 edited
@@ -307,6 +481,64 @@ export const DocumentPane = ({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {activeMode === "view" && graph.hasMultiplePages && (
+              <div ref={pagesMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowPagesMenu((v) => !v)}
+                  aria-expanded={showPagesMenu}
+                  aria-label="Browse wiki pages"
+                  className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 text-xs rounded-full transition-colors cursor-pointer ${
+                    showPagesMenu
+                      ? "bg-neutral-100 text-black dark:bg-[#1c1c1c] dark:text-white"
+                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Pages</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+                {showPagesMenu && (
+                  <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] shadow-xl py-1.5 z-30 max-h-80 overflow-y-auto">
+                    {graph.pages.map((p) => {
+                      const isCurrent = p.id === activePage?.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => navigateToPage(p, true)}
+                          className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white font-medium"
+                              : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
+                          }`}
+                        >
+                          <span className="truncate">
+                            {p.title || "Overview"}
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            {p.isHome && (
+                              <span className="text-[10px] font-mono text-neutral-400 dark:text-neutral-500">
+                                Home
+                              </span>
+                            )}
+                            {p.issues.length > 0 && (
+                              <span
+                                title={`${p.issues.length} open ${p.issues.length === 1 ? "issue" : "issues"}`}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono text-neutral-600 dark:text-neutral-300 tabular-nums"
+                              >
+                                {p.issues.length}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               onClick={() => setShowHistory(true)}
               className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white rounded-full transition-colors cursor-pointer"
@@ -329,7 +561,7 @@ export const DocumentPane = ({
                   View
                 </button>
                 <button
-                  onClick={() => setMode("edit")}
+                  onClick={openEditMode}
                   className={`px-2.5 sm:px-3 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
                     activeMode === "edit"
                       ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
@@ -462,12 +694,9 @@ export const DocumentPane = ({
                 )}
                 <textarea
                   ref={editorTextareaRef}
-                  value={draft}
+                  value={editorValue}
                   onChange={(e) => {
-                    onDraftChange(e.target.value);
-                    if (conflictNotice && !hasConflictMarkers(e.target.value)) {
-                      onConflictNoticeChange(null);
-                    }
+                    applyEditorUpdate(e.target.value);
                   }}
                   onPaste={(e) => {
                     const files = extractMediaFilesFromDataTransfer(
@@ -495,12 +724,9 @@ export const DocumentPane = ({
                   />
                   <VoiceInputButton
                     key={projectId}
-                    value={draft}
+                    value={editorValue}
                     onChange={(next) => {
-                      onDraftChange(next);
-                      if (conflictNotice && !hasConflictMarkers(next)) {
-                        onConflictNoticeChange(null);
-                      }
+                      applyEditorUpdate(next);
                     }}
                     inputRef={editorTextareaRef}
                     disabled={committing}
@@ -530,6 +756,14 @@ export const DocumentPane = ({
                     onDraftChange(latest.content);
                     onDraftBaseVersionChange(latest.version);
                     onConflictNoticeChange(null);
+                    setPageSlice(
+                      editScope === "page"
+                        ? capturePageSlice(
+                            latest.content,
+                            activePage?.id ?? activePageId,
+                          )
+                        : null,
+                    );
                   }}
                   className="px-3 py-1.5 text-sm text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
                 >
@@ -554,7 +788,10 @@ export const DocumentPane = ({
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        <div
+          ref={viewScrollRef}
+          className="flex-1 overflow-y-auto overflow-x-hidden"
+        >
           <div data-tour="doc-canvas" className="max-w-3xl mx-auto px-6 py-6 min-w-0">
             {projectStatus === "active" && !isClaireActive && (
               <div className="md:hidden mb-4 -ml-2">
@@ -568,101 +805,144 @@ export const DocumentPane = ({
                 />
               </div>
             )}
-            <div className="space-y-10 min-w-0">
-              {searchQuery.trim() && visiblePages.length === 0 ? (
-                <div className="py-10 text-center text-sm text-neutral-400 dark:text-neutral-500">
-                  No matches for &ldquo;{searchQuery.trim()}&rdquo;.
-                </div>
-              ) : (
-                visiblePages.map((page, idx) => (
-                  <article
-                    key={page.id}
-                    id={`doc-section-${page.id}`}
-                    className={`min-w-0 scroll-mt-8 space-y-4 ${
-                      idx > 0
-                        ? "pt-8 border-t border-neutral-100 dark:border-neutral-800/80"
-                        : ""
-                    }`}
-                  >
-                    {(page.title || page.issues.length > 0) && (
-                      <div className="flex items-baseline justify-between gap-4">
-                        {page.title && (
-                          <h1
-                            className={
-                              page.isHome
-                                ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
-                                : "text-2xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
-                            }
-                          >
-                            {page.title}
-                          </h1>
-                        )}
-                        {page.issues.length > 0 && (
-                          <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-                            {page.issues.map((issue) => {
-                              const assignedToMe = isAssignedToOwner(
-                                issue,
-                                viewerEmail,
-                              );
-                              const tag = resolveIssueTag(issue);
-                              const pill = getDocPillPresentation(
-                                tag,
-                                assignedToMe,
-                              );
-                              return (
-                                <a
-                                  key={issue.id}
-                                  href={buildIssuePath(
-                                    projectSlug,
-                                    issue.number,
-                                  )}
-                                  onClick={(e) => {
-                                    if (
-                                      !e.metaKey &&
-                                      !e.ctrlKey &&
-                                      !e.shiftKey &&
-                                      !e.altKey
-                                    ) {
-                                      e.preventDefault();
-                                      onOpenIssueNumber(issue.number);
-                                    }
-                                  }}
-                                  title={`#${issue.number}${tag ? ` · ${tag.label}` : ""}${issue.isUnread ? " · unread" : ""} (${assignedToMe ? "assigned to you" : formatUserHandle(issue.assigneeLabel)}): ${issue.title}`}
-                                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-mono rounded-full hover:opacity-80 transition-opacity ${pill.className}`}
-                                  style={pill.style}
-                                >
-                                  {issue.isUnread && (
-                                    <span
-                                      aria-hidden="true"
-                                      className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
-                                    />
-                                  )}
-                                  #{issue.number}
-                                </a>
-                              );
-                            })}
+            <div className="min-w-0">
+              {searchResults ? (
+                searchResults.matchCount === 0 ? (
+                  <div className="py-10 text-center text-sm text-neutral-400 dark:text-neutral-500">
+                    No matches for &ldquo;{searchQuery.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {searchResults.matches.map(({ page, snippet }) => (
+                      <button
+                        key={page.id}
+                        type="button"
+                        onClick={() => navigateToPage(page, true)}
+                        className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] hover:border-neutral-400 dark:hover:border-neutral-600 px-4 py-3.5 space-y-1.5 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-sm font-semibold text-neutral-950 dark:text-white truncate">
+                              {page.title || "Overview"}
+                            </span>
+                            {page.isHome && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 shrink-0">
+                                Home
+                              </span>
+                            )}
                           </div>
+                          {page.issues.length > 0 && (
+                            <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                              {page.issues.map((i) => `#${i.number}`).join(" ")}
+                            </span>
+                          )}
+                        </div>
+                        {snippet && (
+                          <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2 leading-relaxed">
+                            {snippet}
+                          </p>
                         )}
-                      </div>
-                    )}
+                      </button>
+                    ))}
+                  </div>
+                )
+              ) : activePage ? (
+                <article
+                  key={activePage.id}
+                  id={`doc-section-${activePage.id}`}
+                  className="min-w-0 space-y-4"
+                >
+                  {!activePage.isHome && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => onSelectPageId?.(null, true)}
+                        className="inline-flex items-center gap-1.5 text-xs font-mono text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>{graph.homePage?.title || "Home"}</span>
+                      </button>
+                    </div>
+                  )}
 
-                    {page.bodyMarkdown && (
-                      <Markdown
-                        content={page.bodyMarkdown}
-                        size="doc"
-                        projectId={projectId}
-                        projectSlug={projectSlug}
-                        issues={issues}
-                        onOpenIssueNumber={onOpenIssueNumber}
-                        onDocLinkClick={handleDocLinkJump}
-                        canResolveDocLink={(target) =>
-                          Boolean(resolveDocPage(graph, target))
-                        }
-                      />
-                    )}
-                  </article>
-                ))
-              )}
+                  {(activePage.title || activePage.issues.length > 0) && (
+                    <div className="flex items-baseline justify-between gap-4">
+                      {activePage.title && (
+                        <h1
+                          className={
+                            activePage.isHome
+                              ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
+                              : "text-2xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
+                          }
+                        >
+                          {activePage.title}
+                        </h1>
+                      )}
+                      {activePage.issues.length > 0 && (
+                        <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                          {activePage.issues.map((issue) => {
+                            const assignedToMe = isAssignedToOwner(
+                              issue,
+                              viewerEmail,
+                            );
+                            const tag = resolveIssueTag(issue);
+                            const pill = getDocPillPresentation(
+                              tag,
+                              assignedToMe,
+                            );
+                            return (
+                              <a
+                                key={issue.id}
+                                href={buildIssuePath(
+                                  projectSlug,
+                                  issue.number,
+                                )}
+                                onClick={(e) => {
+                                  if (
+                                    !e.metaKey &&
+                                    !e.ctrlKey &&
+                                    !e.shiftKey &&
+                                    !e.altKey
+                                  ) {
+                                    e.preventDefault();
+                                    onOpenIssueNumber(issue.number);
+                                  }
+                                }}
+                                title={`#${issue.number}${tag ? ` · ${tag.label}` : ""}${issue.isUnread ? " · unread" : ""} (${assignedToMe ? "assigned to you" : formatUserHandle(issue.assigneeLabel)}): ${issue.title}`}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-mono rounded-full hover:opacity-80 transition-opacity ${pill.className}`}
+                                style={pill.style}
+                              >
+                                {issue.isUnread && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                                  />
+                                )}
+                                #{issue.number}
+                              </a>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activePage.bodyMarkdown && (
+                    <Markdown
+                      content={activePage.bodyMarkdown}
+                      size="doc"
+                      projectId={projectId}
+                      projectSlug={projectSlug}
+                      issues={issues}
+                      onOpenIssueNumber={onOpenIssueNumber}
+                      onDocLinkClick={handleDocLinkJump}
+                      canResolveDocLink={(target) =>
+                        Boolean(resolveDocPage(graph, target))
+                      }
+                    />
+                  )}
+                </article>
+              ) : null}
             </div>
 
             {!isKilled &&
@@ -680,7 +960,7 @@ export const DocumentPane = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setMode("edit")}
+                    onClick={openEditMode}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
@@ -693,7 +973,7 @@ export const DocumentPane = ({
               <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between text-sm text-neutral-500">
                 <span>Unsaved draft changes.</span>
                 <button
-                  onClick={() => setMode("edit")}
+                  onClick={openEditMode}
                   className="text-neutral-950 dark:text-white underline cursor-pointer"
                 >
                   Open Draft

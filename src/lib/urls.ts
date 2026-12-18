@@ -34,6 +34,7 @@ export interface ParsedRoute {
   projectRef: string | null;
   tab: WorkspaceTab;
   issueNumber: number | null;
+  docPage?: string | null;
   docVersion?: number | null;
   eventId?: string | null;
 }
@@ -55,6 +56,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
       projectRef: decodeURIComponent(issueMatch[1]),
       tab: "issues",
       issueNumber,
+      docPage: null,
       docVersion: null,
       eventId: null,
     };
@@ -71,6 +73,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
         : seg === "state" || seg === "doc"
           ? "doc"
           : (seg as WorkspaceTab);
+    const docPage = tab === "doc" ? params.get("page")?.trim() || null : null;
     const docVersion =
       tab === "doc" ? parsePositiveInt(params.get("version")) : null;
     const rawEventId = tab === "events" ? params.get("event")?.trim() || null : null;
@@ -78,6 +81,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
       projectRef: decodeURIComponent(tabMatch[1]),
       tab,
       issueNumber: null,
+      docPage,
       docVersion,
       eventId: rawEventId,
     };
@@ -90,6 +94,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
       projectRef: decodeURIComponent(legacyChecksMatch[1]),
       tab: "doc",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     };
@@ -101,6 +106,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
       projectRef: decodeURIComponent(projectMatch[1]),
       tab: "highlights",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     };
@@ -112,6 +118,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
     projectRef,
     tab: issueNumber != null ? "issues" : "highlights",
     issueNumber,
+    docPage: null,
     docVersion: null,
     eventId: null,
   };
@@ -120,14 +127,20 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
 export const buildProjectPath = (
   projectSlug: string,
   tab: WorkspaceTab = "highlights",
-  opts?: { docVersion?: number | null; eventId?: string | null },
+  opts?: {
+    docPage?: string | null;
+    docVersion?: number | null;
+    eventId?: string | null;
+  },
 ): string => {
   const base = `/projects/${encodeURIComponent(projectSlug)}`;
   if (tab === "highlights") return base;
   if (tab === "doc") {
-    return opts?.docVersion != null
-      ? `${base}/state?version=${opts.docVersion}`
-      : `${base}/state`;
+    const qs = new URLSearchParams();
+    if (opts?.docPage?.trim()) qs.set("page", opts.docPage.trim());
+    if (opts?.docVersion != null) qs.set("version", String(opts.docVersion));
+    const suffix = qs.toString();
+    return suffix ? `${base}/state?${suffix}` : `${base}/state`;
   }
   if (tab === "events") {
     return opts?.eventId

@@ -1,4 +1,5 @@
 import type { Issue } from "../types";
+import { extractDocumentWidgetCodes } from "./widgetSpec";
 
 export interface DocLinkRef {
   raw: string;
@@ -14,6 +15,9 @@ export interface DocPage {
   rawMarkdown: string;
   summary: string;
   isHome: boolean;
+  widgetCount: number;
+  startOffset: number;
+  endOffset: number;
   links: DocLinkRef[];
   issues: Issue[];
 }
@@ -175,25 +179,31 @@ const makeUniqueSlug = (title: string, used: Set<string>): string => {
   return next;
 };
 
-const stripTrailingPageDivider = (lines: string[]): string[] => {
+interface DocLine {
+  text: string;
+  start: number;
+  end: number;
+}
+
+const stripTrailingPageDivider = (lines: DocLine[]): DocLine[] => {
   const out = [...lines];
-  while (out.length > 0 && out[out.length - 1].trim() === "") {
+  while (out.length > 0 && out[out.length - 1].text.trim() === "") {
     out.pop();
   }
-  if (out.length > 0 && HR_RE.test(out[out.length - 1].trim())) {
+  if (out.length > 0 && HR_RE.test(out[out.length - 1].text.trim())) {
     out.pop();
-    while (out.length > 0 && out[out.length - 1].trim() === "") {
+    while (out.length > 0 && out[out.length - 1].text.trim() === "") {
       out.pop();
     }
   }
   return out;
 };
 
-const trimBlankEdges = (lines: string[]): string[] => {
+const trimBlankEdges = (lines: DocLine[]): DocLine[] => {
   let start = 0;
   let end = lines.length;
-  while (start < end && lines[start].trim() === "") start += 1;
-  while (end > start && lines[end - 1].trim() === "") end -= 1;
+  while (start < end && lines[start].text.trim() === "") start += 1;
+  while (end > start && lines[end - 1].text.trim() === "") end -= 1;
   return lines.slice(start, end);
 };
 
@@ -213,15 +223,33 @@ export const parseDocGraph = (
   markdown: string,
   openIssues: Issue[] = [],
 ): DocGraph => {
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
-  const rawPages: Array<{ title: string; bodyLines: string[] }> = [];
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const rawLines = normalized.split("\n");
+  const lines: DocLine[] = [];
+  let cursor = 0;
+  for (const text of rawLines) {
+    const start = cursor;
+    const end = start + text.length;
+    lines.push({ text, start, end });
+    cursor = end + 1;
+  }
+
+  const rawPages: Array<{
+    title: string;
+    titleLine: DocLine | null;
+    bodyLines: DocLine[];
+  }> = [];
 
   let activeFence: { char: string; len: number } | null = null;
-  let current: { title: string; bodyLines: string[] } | null = null;
-  const preambleLines: string[] = [];
+  let current: {
+    title: string;
+    titleLine: DocLine | null;
+    bodyLines: DocLine[];
+  } | null = null;
+  const preambleLines: DocLine[] = [];
 
   for (const line of lines) {
-    const trimmed = line.trim();
+    const trimmed = line.text.trim();
 
     // Track fenced code blocks so `# comments` inside code never start a page
     const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
@@ -249,10 +277,18 @@ export const parseDocGraph = (
             trimBlankEdges(preambleLines),
           );
           if (cleanPreamble.length > 0) {
-            rawPages.push({ title: "Overview", bodyLines: cleanPreamble });
+            rawPages.push({
+              title: "Overview",
+              titleLine: null,
+              bodyLines: cleanPreamble,
+            });
           }
         }
-        current = { title: h1Match[1].trim(), bodyLines: [] };
+        current = {
+          title: h1Match[1].trim(),
+          titleLine: line,
+          bodyLines: [],
+        };
         continue;
       }
     }
@@ -270,18 +306,28 @@ export const parseDocGraph = (
   } else {
     const cleanPreamble = trimBlankEdges(preambleLines);
     if (cleanPreamble.length > 0) {
-      rawPages.push({ title: "", bodyLines: cleanPreamble });
+      rawPages.push({
+        title: "",
+        titleLine: null,
+        bodyLines: cleanPreamble,
+      });
     }
   }
 
   const usedIds = new Set<string>();
   const pages: DocPage[] = rawPages.map((raw, idx) => {
-    const bodyMarkdown = trimBlankEdges(raw.bodyLines).join("\n");
+    const cleanBodyLines = trimBlankEdges(raw.bodyLines);
+    const bodyMarkdown = cleanBodyLines.map((l) => l.text).join("\n");
     const rawMarkdown = raw.title
       ? bodyMarkdown
         ? `# ${raw.title}\n\n${bodyMarkdown}`
         : `# ${raw.title}`
       : bodyMarkdown;
+    const firstItem = raw.titleLine ?? cleanBodyLines[0] ?? null;
+    const lastItem =
+      cleanBodyLines[cleanBodyLines.length - 1] ?? raw.titleLine ?? null;
+    const startOffset = firstItem ? firstItem.start : 0;
+    const endOffset = lastItem ? lastItem.end : startOffset;
 
     return {
       id: makeUniqueSlug(raw.title || `page-${idx + 1}`, usedIds),
@@ -290,6 +336,9 @@ export const parseDocGraph = (
       rawMarkdown,
       summary: buildSummary(bodyMarkdown),
       isHome: idx === 0,
+      widgetCount: extractDocumentWidgetCodes(bodyMarkdown).length,
+      startOffset,
+      endOffset,
       links: [],
       issues: [],
     };
@@ -353,6 +402,33 @@ export const parseDocGraph = (
     hasMultiplePages: pages.length > 1,
     totalLinks,
   };
+};
+
+/**
+ * Replaces a single page slice in a normalized multi-page document while keeping
+ * surrounding `---` separators and sibling pages intact.
+ */
+export const replaceDocPageMarkdown = (
+  markdown: string,
+  pageIndex: number,
+  nextPageMarkdown: string,
+): string => {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const graph = parseDocGraph(normalized);
+  const page = graph.pages[pageIndex];
+  if (!page) return normalized;
+  const prefix = normalized.slice(0, page.startOffset);
+  const suffix = normalized.slice(page.endOffset);
+  const cleanNext = nextPageMarkdown.replace(/\r\n/g, "\n").trim();
+  if (!cleanNext) {
+    const trimmedSuffix = suffix.replace(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*/, "");
+    if (trimmedSuffix !== suffix) {
+      return `${prefix.replace(/\s+$/, "")}${trimmedSuffix ? `\n\n${trimmedSuffix}` : ""}`.trimStart();
+    }
+    const trimmedPrefix = prefix.replace(/\s*(?:-{3,}|\*{3,}|_{3,})\s*$/, "");
+    return `${trimmedPrefix}${suffix}`.trimStart();
+  }
+  return `${prefix}${cleanNext}${suffix}`;
 };
 
 export const resolveDocPage = (

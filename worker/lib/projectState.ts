@@ -263,7 +263,9 @@ const buildDocSummaryForState = (
     .map((p) => ({
       id: p.id,
       title: p.title || "Overview",
+      isHome: p.isHome,
       chars: p.rawMarkdown.length,
+      widgetCount: p.widgetCount,
     }));
 
   const base: Record<string, unknown> = {
@@ -555,7 +557,9 @@ export const buildDocumentReadResult = (
     .map((p) => ({
       id: p.id,
       title: p.title || "Overview",
+      isHome: p.isHome,
       chars: p.rawMarkdown.length,
+      widgetCount: p.widgetCount,
     }));
 
   const requestedPage = options?.page?.trim();

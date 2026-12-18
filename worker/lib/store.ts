@@ -3736,7 +3736,7 @@ export const buildMovieMaterialDigest = async (
     listProjectHighlights(db, project.id, 100),
     db
       .prepare(
-        "SELECT result_json, fetched_at FROM widget_cache WHERE project_id = ? ORDER BY fetched_at DESC LIMIT 24",
+        "SELECT result_json, fetched_at FROM widget_cache WHERE project_id = ? ORDER BY fetched_at DESC LIMIT 48",
       )
       .bind(project.id)
       .all(),
@@ -3818,10 +3818,16 @@ export const buildMovieMaterialDigest = async (
     series: Array<{ label: string; value: number; delta?: string | null }>;
   }> = [];
 
+  const seenMetricTitles = new Set<string>();
   for (const row of (widgetRows.results ?? []) as Row[]) {
     try {
       const parsed = JSON.parse(String(row.result_json ?? "{}"));
       const norm = normalizeWidgetData(parsed);
+      const dedupeKey = norm.title?.trim().toLowerCase();
+      if (dedupeKey) {
+        if (seenMetricTitles.has(dedupeKey)) continue;
+        seenMetricTitles.add(dedupeKey);
+      }
       cachedMetrics.push({
         title: norm.title ?? null,
         value: norm.value,

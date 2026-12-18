@@ -4,10 +4,40 @@
 
 export type WidgetChartType = "line" | "bar" | "funnel" | "progress" | "none";
 export type WidgetGoodDirection = "up" | "down";
+export type WidgetRangePreset = "7d" | "14d" | "30d" | "90d" | "1y" | "all";
+export type WidgetAggregation = "last" | "sum" | "avg";
+
+export interface WidgetRangeInput {
+  preset?: WidgetRangePreset;
+  from?: string;
+  to?: string;
+}
+
+export interface WidgetResolvedRange {
+  preset: string;
+  days: number;
+  from: string;
+  to: string;
+  fromTs: number;
+  toTs: number;
+  prevFrom: string;
+  prevTo: string;
+  prevFromTs: number;
+  prevToTs: number;
+}
+
+export interface WidgetAppliedRange {
+  preset?: string;
+  from: string;
+  to: string;
+  days: number;
+}
 
 export interface WidgetSeriesPoint {
   label: string;
   value: number;
+  date?: string | null;
+  partial?: boolean;
   previousValue?: number | null;
   delta?: string | null;
 }
@@ -27,6 +57,12 @@ export interface WidgetMetricData {
   target?: number | null;
   targetLabel?: string | null;
   unit?: string | null;
+  aggregation?: WidgetAggregation;
+  defaultRange?: WidgetRangePreset;
+  ranges?: WidgetRangePreset[];
+  fillMissingDays?: boolean;
+  supportsServerRange?: boolean;
+  appliedRange?: WidgetAppliedRange | null;
   fetchedAt?: number;
   cached?: boolean;
 }
@@ -37,6 +73,9 @@ export interface ParsedWidgetDirectives {
   linkLabel: string | null;
   secrets: Record<string, string>; // paramName -> vaultSecretName
   refreshMinutes: number;
+  ranges: WidgetRangePreset[] | null;
+  defaultRange: WidgetRangePreset | null;
+  hasRangeParam: boolean;
 }
 
 export type ParsedWidgetBlock =
@@ -102,8 +141,127 @@ const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 
 const ISO_FULL_DATE_RE =
   /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[T\s].*)?$/;
+const STRICT_ISO_DAY_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const ISO_YEAR_MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const ISO_MONTH_DAY_RE = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+const DAY_MS = 86_400_000;
+const MAX_SERIES_POINTS = 400;
+const VALID_RANGE_PRESETS = new Set<WidgetRangePreset>([
+  "7d",
+  "14d",
+  "30d",
+  "90d",
+  "1y",
+  "all",
+]);
+const PRESET_DAYS: Record<WidgetRangePreset, number> = {
+  "7d": 7,
+  "14d": 14,
+  "30d": 30,
+  "90d": 90,
+  "1y": 365,
+  all: 365,
+};
+
+export const parseIsoDayUtcMs = (raw: string): number | null => {
+  const m = raw.trim().match(STRICT_ISO_DAY_RE);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const ms = Date.UTC(y, mo - 1, d);
+  const dt = new Date(ms);
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== mo - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return ms;
+};
+
+export const formatIsoDayUtc = (ms: number): string =>
+  new Date(ms).toISOString().slice(0, 10);
+
+const extractCanonicalIsoDate = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const m = raw.trim().match(ISO_FULL_DATE_RE);
+  if (!m) return null;
+  const iso = `${m[1]}-${m[2]}-${m[3]}`;
+  return parseIsoDayUtcMs(iso) != null ? iso : null;
+};
+
+export const parseRangePreset = (raw: unknown): WidgetRangePreset | null => {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toLowerCase() as WidgetRangePreset;
+  return VALID_RANGE_PRESETS.has(clean) ? clean : null;
+};
+
+export const resolveWidgetRange = (
+  input?: WidgetRangeInput | null,
+  nowMs = Date.now(),
+): WidgetResolvedRange => {
+  const nowDate = new Date(Number.isFinite(nowMs) ? nowMs : Date.now());
+  const todayMs = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate(),
+  );
+
+  const hasCustom = Boolean(input?.from?.trim() || input?.to?.trim());
+  let fromMs: number;
+  let toMs: number;
+  let preset: string;
+
+  if (hasCustom) {
+    const parsedFrom = input?.from ? parseIsoDayUtcMs(input.from) : null;
+    const parsedTo = input?.to ? parseIsoDayUtcMs(input.to) : null;
+    toMs = parsedTo ?? todayMs;
+    fromMs = parsedFrom ?? toMs - 29 * DAY_MS;
+    if (fromMs > toMs) {
+      [fromMs, toMs] = [toMs, fromMs];
+    }
+    const spanDays = Math.round((toMs - fromMs) / DAY_MS) + 1;
+    if (spanDays > 366) {
+      fromMs = toMs - 365 * DAY_MS;
+    }
+    preset = "custom";
+  } else {
+    const chosen = parseRangePreset(input?.preset) ?? "30d";
+    const spanDays = PRESET_DAYS[chosen] ?? 30;
+    toMs = todayMs;
+    fromMs = todayMs - (spanDays - 1) * DAY_MS;
+    preset = chosen;
+  }
+
+  const days = Math.round((toMs - fromMs) / DAY_MS) + 1;
+  const prevToMs = fromMs - DAY_MS;
+  const prevFromMs = prevToMs - (days - 1) * DAY_MS;
+
+  const from = formatIsoDayUtc(fromMs);
+  const to = formatIsoDayUtc(toMs);
+  const fromTs = Math.floor(fromMs / 1000);
+  const toTs = Math.floor((toMs + DAY_MS) / 1000) - 1;
+  const prevFrom = formatIsoDayUtc(prevFromMs);
+  const prevTo = formatIsoDayUtc(prevToMs);
+  const prevFromTs = Math.floor(prevFromMs / 1000);
+  const prevToTs = fromTs - 1;
+
+  return {
+    preset,
+    days,
+    from,
+    to,
+    fromTs,
+    toTs,
+    prevFrom,
+    prevTo,
+    prevFromTs,
+    prevToTs,
+  };
+};
 
 const isValidMonthDay = (month: number, day: number): boolean =>
   month >= 1 && month <= 12 && day >= 1 && day <= DAYS_IN_MONTH[month - 1];
@@ -220,12 +378,14 @@ export const findHeadlineSeriesIndex = (
   if (series.length === 0) return -1;
   const lastIdx = series.length - 1;
   const parsed = parseNumericFromMetricText(value);
-  if (parsed == null) return lastIdx;
+  if (parsed == null) {
+    return series[lastIdx].partial && series.length >= 2 ? lastIdx - 1 : lastIdx;
+  }
   if (Math.abs(series[lastIdx].value - parsed) < 1e-6) return lastIdx;
   if (series.length >= 3 && Math.abs(series[lastIdx - 1].value - parsed) < 1e-6) {
     return lastIdx - 1;
   }
-  return lastIdx;
+  return series[lastIdx].partial && series.length >= 2 ? lastIdx - 1 : lastIdx;
 };
 
 export const computePercentDelta = (
@@ -380,9 +540,51 @@ const looksLikeFunnel = (
   return FUNNEL_HINT_RE.test(combinedText);
 };
 
+const fillMissingSeriesDays = (
+  points: WidgetSeriesPoint[],
+  appliedRange?: WidgetAppliedRange | null,
+): WidgetSeriesPoint[] => {
+  const byDate = new Map<string, WidgetSeriesPoint>();
+  const datedMs: number[] = [];
+
+  for (const pt of points) {
+    const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+    if (ms == null || !pt.date) continue;
+    byDate.set(pt.date, pt);
+    datedMs.push(ms);
+  }
+  if (byDate.size === 0 && !appliedRange) return points;
+
+  const rangeStartMs = appliedRange ? parseIsoDayUtcMs(appliedRange.from) : null;
+  const rangeEndMs = appliedRange ? parseIsoDayUtcMs(appliedRange.to) : null;
+  const startMs =
+    rangeStartMs ?? (datedMs.length > 0 ? Math.min(...datedMs) : null);
+  const endMs =
+    rangeEndMs ?? (datedMs.length > 0 ? Math.max(...datedMs) : null);
+  if (startMs == null || endMs == null || endMs < startMs) return points;
+
+  const spanDays = Math.round((endMs - startMs) / DAY_MS) + 1;
+  if (spanDays > MAX_SERIES_POINTS) return points;
+
+  const out: WidgetSeriesPoint[] = [];
+  for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
+    const iso = formatIsoDayUtc(ms);
+    const existing = byDate.get(iso);
+    if (existing) {
+      out.push(existing);
+    } else {
+      out.push({ label: iso, date: iso, value: 0 });
+    }
+  }
+  return out;
+};
+
 export const normalizeWidgetData = (
   raw: unknown,
-  fallback?: Partial<ParsedWidgetDirectives>,
+  fallback?: Partial<ParsedWidgetDirectives> & {
+    appliedRange?: WidgetAppliedRange | null;
+    supportsServerRange?: boolean;
+  },
 ): WidgetMetricData => {
   const obj =
     raw && typeof raw === "object" && !Array.isArray(raw)
@@ -418,6 +620,35 @@ export const normalizeWidgetData = (
     typeof obj.unit === "string" && obj.unit.trim()
       ? obj.unit.trim().slice(0, 16)
       : null;
+
+  const rawAgg =
+    typeof obj.aggregation === "string"
+      ? obj.aggregation.trim().toLowerCase()
+      : "";
+  const aggregation: WidgetAggregation | undefined =
+    rawAgg === "last" || rawAgg === "sum" || rawAgg === "avg"
+      ? rawAgg
+      : undefined;
+
+  const defaultRange =
+    parseRangePreset(obj.defaultRange) ?? fallback?.defaultRange ?? undefined;
+
+  const rawRanges = Array.isArray(obj.ranges)
+    ? (obj.ranges
+        .map((r) => parseRangePreset(r))
+        .filter((r): r is WidgetRangePreset => r != null) as WidgetRangePreset[])
+    : fallback?.ranges ?? undefined;
+  const ranges =
+    rawRanges && rawRanges.length > 0 ? Array.from(new Set(rawRanges)) : undefined;
+
+  const fillMissingDays = obj.fillMissingDays === true;
+  const appliedRange =
+    fallback?.appliedRange ??
+    (obj.appliedRange && typeof obj.appliedRange === "object"
+      ? (obj.appliedRange as WidgetAppliedRange)
+      : null);
+  const supportsServerRange =
+    fallback?.supportsServerRange ?? (obj.supportsServerRange === true || undefined);
 
   const rawCurrent =
     obj.current !== undefined && obj.current !== null ? Number(obj.current) : NaN;
@@ -468,7 +699,7 @@ export const normalizeWidgetData = (
 
   if (rawSeries && rawSeries.length > 0) {
     const parsedPoints: WidgetSeriesPoint[] = [];
-    for (let i = 0; i < Math.min(rawSeries.length, 90); i++) {
+    for (let i = 0; i < Math.min(rawSeries.length, MAX_SERIES_POINTS); i++) {
       const pt = rawSeries[i];
       if (typeof pt === "number" && Number.isFinite(pt)) {
         parsedPoints.push({ label: String(i + 1), value: pt });
@@ -476,7 +707,13 @@ export const normalizeWidgetData = (
         const rec = pt as Record<string, unknown>;
         const num = Number(rec.value ?? rec.y ?? rec.count);
         if (Number.isFinite(num)) {
-          const label = String(rec.label ?? rec.x ?? rec.date ?? rec.stage ?? i + 1)
+          const canonicalDate =
+            extractCanonicalIsoDate(rec.date) ??
+            extractCanonicalIsoDate(rec.label) ??
+            extractCanonicalIsoDate(rec.x);
+          const rawLbl = String(
+            rec.label ?? rec.x ?? rec.date ?? rec.stage ?? i + 1,
+          )
             .trim()
             .slice(0, 28);
           const rawPtPrev =
@@ -496,17 +733,29 @@ export const normalizeWidgetData = (
             explicitPtDelta ??
             (ptPrev != null ? computePercentDelta(num, ptPrev) : null);
           const entry: WidgetSeriesPoint = {
-            label: label || String(i + 1),
+            label: rawLbl || canonicalDate || String(i + 1),
             value: num,
           };
+          if (canonicalDate) entry.date = canonicalDate;
+          if (rec.partial === true) entry.partial = true;
           if (ptPrev != null) entry.previousValue = ptPrev;
           if (ptDelta) entry.delta = ptDelta;
           parsedPoints.push(entry);
         }
       }
     }
-    if (parsedPoints.length > 0) {
-      series = normalizeSeriesDateLabels(parsedPoints);
+    if (parsedPoints.length > 0 || (fillMissingDays && appliedRange)) {
+      const filled = fillMissingDays
+        ? fillMissingSeriesDays(parsedPoints, appliedRange)
+        : parsedPoints;
+      if (filled.length > 0) {
+        series = normalizeSeriesDateLabels(filled);
+      }
+    }
+  } else if (fillMissingDays && appliedRange) {
+    const filled = fillMissingSeriesDays([], appliedRange);
+    if (filled.length > 0) {
+      series = normalizeSeriesDateLabels(filled);
     }
   }
 
@@ -588,7 +837,240 @@ export const normalizeWidgetData = (
     target,
     targetLabel,
     unit,
+    ...(aggregation ? { aggregation } : {}),
+    ...(defaultRange ? { defaultRange } : {}),
+    ...(ranges ? { ranges } : {}),
+    ...(fillMissingDays ? { fillMissingDays } : {}),
+    ...(supportsServerRange ? { supportsServerRange } : {}),
+    ...(appliedRange ? { appliedRange } : {}),
   };
+};
+
+const inferAggregation = (data: WidgetMetricData): WidgetAggregation => {
+  if (data.aggregation) return data.aggregation;
+  const series = data.series ?? [];
+  if (series.length === 0) return "last";
+  const headlineNum = parseNumericFromMetricText(data.value);
+  if (headlineNum == null) return "last";
+
+  const lastComplete =
+    series.length >= 2 && series[series.length - 1].partial
+      ? series[series.length - 2].value
+      : series[series.length - 1].value;
+  if (
+    Math.abs(headlineNum - lastComplete) <=
+    Math.max(0.01, Math.abs(lastComplete) * 0.005)
+  ) {
+    return "last";
+  }
+
+  const totalSum = series.reduce((acc, p) => acc + p.value, 0);
+  if (
+    Math.abs(headlineNum - totalSum) <=
+    Math.max(0.01, Math.abs(totalSum) * 0.005)
+  ) {
+    return "sum";
+  }
+
+  const mean = totalSum / series.length;
+  if (Math.abs(headlineNum - mean) <= Math.max(0.01, Math.abs(mean) * 0.005)) {
+    return "avg";
+  }
+  return "last";
+};
+
+const inferDisplayUnit = (data: WidgetMetricData): string | null => {
+  if (data.unit) return data.unit;
+  const trimmed = data.value.trim();
+  if (trimmed.startsWith("$") || trimmed.startsWith("€") || trimmed.startsWith("£")) {
+    return trimmed[0];
+  }
+  if (trimmed.endsWith("%")) return "%";
+  return null;
+};
+
+export const getAvailableClientRanges = (
+  series?: WidgetSeriesPoint[],
+  explicitRanges?: WidgetRangePreset[],
+): WidgetRangePreset[] => {
+  const dated = (series ?? [])
+    .map((pt) => (pt.date ? parseIsoDayUtcMs(pt.date) : null))
+    .filter((ms): ms is number => ms != null);
+  if (dated.length < 8) return [];
+  const spanDays = Math.round((Math.max(...dated) - Math.min(...dated)) / DAY_MS) + 1;
+  if (spanDays <= 7) return [];
+
+  if (explicitRanges && explicitRanges.length >= 2) {
+    return Array.from(new Set(explicitRanges));
+  }
+
+  const out: WidgetRangePreset[] = ["7d"];
+  const include30 = spanDays >= 20;
+  const include90 = spanDays >= 60;
+  if (include30) out.push("30d");
+  if (include90) out.push("90d");
+  const maxPresetCovered = include90 ? 95 : include30 ? 35 : 7;
+  if (spanDays > maxPresetCovered) {
+    out.push("all");
+  }
+  return out;
+};
+
+export const applyClientDateRange = (
+  data: WidgetMetricData,
+  selection: WidgetRangeInput,
+): WidgetMetricData => {
+  const fullSeries = data.series ?? [];
+  if (fullSeries.length === 0) return data;
+
+  const dated = fullSeries
+    .map((pt, idx) => ({
+      pt,
+      idx,
+      ms: pt.date ? parseIsoDayUtcMs(pt.date) : null,
+    }))
+    .filter(
+      (x): x is { pt: WidgetSeriesPoint; idx: number; ms: number } =>
+        x.ms != null,
+    );
+  if (dated.length === 0) return data;
+
+  const minMs = Math.min(...dated.map((d) => d.ms));
+  const maxMs = Math.max(...dated.map((d) => d.ms));
+  const isCustom = Boolean(selection.from?.trim() || selection.to?.trim());
+
+  let startMs: number;
+  let endMs: number;
+  let presetLabel: string;
+  if (isCustom) {
+    startMs = (selection.from ? parseIsoDayUtcMs(selection.from) : null) ?? minMs;
+    endMs = (selection.to ? parseIsoDayUtcMs(selection.to) : null) ?? maxMs;
+    if (startMs > endMs) [startMs, endMs] = [endMs, startMs];
+    presetLabel = "custom";
+  } else if (!selection.preset || selection.preset === "all") {
+    startMs = minMs;
+    endMs = maxMs;
+    presetLabel = "all";
+  } else {
+    const days = PRESET_DAYS[selection.preset] ?? 30;
+    endMs = maxMs;
+    startMs = maxMs - (days - 1) * DAY_MS;
+    presetLabel = selection.preset;
+  }
+
+  const filteredItems = dated.filter((d) => d.ms >= startMs && d.ms <= endMs);
+  const filteredSeries = filteredItems.map((d) => d.pt);
+  const appliedRange: WidgetAppliedRange = {
+    preset: presetLabel,
+    from: formatIsoDayUtc(startMs),
+    to: formatIsoDayUtc(endMs),
+    days: Math.round((endMs - startMs) / DAY_MS) + 1,
+  };
+
+  if (!isCustom && filteredSeries.length === fullSeries.length) {
+    return { ...data, appliedRange };
+  }
+
+  if (filteredSeries.length === 0) {
+    return {
+      ...data,
+      value: "0",
+      delta: null,
+      series: [],
+      appliedRange,
+    };
+  }
+
+  const agg = inferAggregation(data);
+  const displayUnit = inferDisplayUnit(data);
+  const spanDays = Math.round((endMs - startMs) / DAY_MS) + 1;
+  const prevEndMs = startMs - DAY_MS;
+  const prevStartMs = prevEndMs - (spanDays - 1) * DAY_MS;
+  const prevItems = dated.filter((d) => d.ms >= prevStartMs && d.ms <= prevEndMs);
+
+  let nextValueNum: number;
+  let nextDelta: string | null = null;
+
+  if (agg === "sum") {
+    nextValueNum = filteredSeries.reduce((acc, p) => acc + p.value, 0);
+    if (prevItems.length > 0 && prevStartMs >= minMs) {
+      const prevSum = prevItems.reduce((acc, d) => acc + d.pt.value, 0);
+      nextDelta = computePercentDelta(nextValueNum, prevSum);
+    }
+  } else if (agg === "avg") {
+    const nonPartial = filteredSeries.filter((p) => !p.partial);
+    const targetPts = nonPartial.length > 0 ? nonPartial : filteredSeries;
+    nextValueNum =
+      targetPts.reduce((acc, p) => acc + p.value, 0) / targetPts.length;
+    if (prevItems.length > 0 && prevStartMs >= minMs) {
+      const prevNonPartial = prevItems
+        .map((d) => d.pt)
+        .filter((p) => !p.partial);
+      const prevTarget =
+        prevNonPartial.length > 0
+          ? prevNonPartial
+          : prevItems.map((d) => d.pt);
+      const prevAvg =
+        prevTarget.reduce((acc, p) => acc + p.value, 0) / prevTarget.length;
+      nextDelta = computePercentDelta(nextValueNum, prevAvg);
+    }
+  } else {
+    const latestComplete =
+      filteredSeries.length >= 2 &&
+      filteredSeries[filteredSeries.length - 1].partial
+        ? filteredSeries[filteredSeries.length - 2]
+        : filteredSeries[filteredSeries.length - 1];
+    nextValueNum = latestComplete.value;
+    const beforeRange = dated.filter((d) => d.ms < startMs);
+    const baseline =
+      beforeRange.length > 0
+        ? beforeRange[beforeRange.length - 1].pt
+        : filteredSeries.length > 1
+          ? filteredSeries[0]
+          : null;
+    if (baseline && baseline !== latestComplete) {
+      nextDelta = computePercentDelta(nextValueNum, baseline.value);
+    }
+  }
+
+  return {
+    ...data,
+    value: formatMetricValue(nextValueNum, displayUnit),
+    delta: nextDelta,
+    series: filteredSeries,
+    appliedRange,
+  };
+};
+
+const detectHasRangeParam = (
+  code: string,
+  secrets: Record<string, string>,
+): boolean => {
+  if (secrets.range) return false;
+  const match = code.match(/\bmain\s*=\s*\(([^)]*)\)/);
+  if (!match) return false;
+  const paramsRaw = match[1];
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let current = "";
+  const parts: string[] = [];
+  for (const ch of paramsRaw) {
+    if (ch === "{") braceDepth += 1;
+    else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === "," && braceDepth === 0 && bracketDepth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current);
+  return parts.some((part) => {
+    const nameMatch = part.trim().match(/^([a-zA-Z_][a-zA-Z0-9_]*)/);
+    return nameMatch?.[1] === "range";
+  });
 };
 
 export const parseWidgetDirectives = (code: string): ParsedWidgetDirectives => {
@@ -598,6 +1080,9 @@ export const parseWidgetDirectives = (code: string): ParsedWidgetDirectives => {
     linkLabel: null,
     secrets: {},
     refreshMinutes: 10,
+    ranges: null,
+    defaultRange: null,
+    hasRangeParam: false,
   };
 
   for (const line of code.replace(/\r\n/g, "\n").split("\n")) {
@@ -632,9 +1117,25 @@ export const parseWidgetDirectives = (code: string): ParsedWidgetDirectives => {
       if (m) {
         directives.refreshMinutes = Math.max(1, Math.min(60, Number(m[1])));
       }
+    } else if (key === "ranges") {
+      const parsedRanges = Array.from(
+        new Set(
+          val
+            .split(/[,\s]+/)
+            .map((part) => parseRangePreset(part))
+            .filter((r): r is WidgetRangePreset => r != null),
+        ),
+      ).slice(0, 6);
+      if (parsedRanges.length > 0) {
+        directives.ranges = parsedRanges;
+      }
+    } else if (key === "defaultrange" || key === "default-range") {
+      const preset = parseRangePreset(val);
+      if (preset) directives.defaultRange = preset;
     }
   }
 
+  directives.hasRangeParam = detectHasRangeParam(code, directives.secrets);
   return directives;
 };
 

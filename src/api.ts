@@ -22,7 +22,7 @@ import type {
   VaultAccessLog,
   VaultSecret,
 } from "./types";
-import type { WidgetMetricData } from "./lib/widgetSpec";
+import type { WidgetMetricData, WidgetRangeInput } from "./lib/widgetSpec";
 
 export type CommitDocResult =
   | {
@@ -349,7 +349,11 @@ export const api = {
 
   runWidget: (
     projectId: string,
-    input: { code: string; forceRefresh?: boolean },
+    input: {
+      code: string;
+      range?: WidgetRangeInput;
+      forceRefresh?: boolean;
+    },
   ) =>
     request<{ widget: WidgetMetricData }>(
       `/api/projects/${projectId}/widgets/run`,

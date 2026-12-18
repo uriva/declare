@@ -169,6 +169,7 @@ export const App = () => {
           projectRef: null,
           tab: "highlights" as WorkspaceTab,
           issueNumber: null,
+          docPage: null,
           docVersion: null,
           eventId: null,
         };
@@ -225,6 +226,9 @@ export const App = () => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialRoute.tab);
   const [selectedIssueNumber, setSelectedIssueNumber] = useState<number | null>(
     initialRoute.issueNumber,
+  );
+  const [selectedDocPage, setSelectedDocPage] = useState<string | null>(
+    initialRoute.docPage ?? null,
   );
   const [selectedDocVersion, setSelectedDocVersion] = useState<number | null>(
     initialRoute.docVersion ?? null,
@@ -401,7 +405,11 @@ export const App = () => {
       tab: WorkspaceTab,
       issueNumber: number | null,
       mode: "push" | "replace" = "push",
-      extra?: { docVersion?: number | null; eventId?: string | null },
+      extra?: {
+        docPage?: string | null;
+        docVersion?: number | null;
+        eventId?: string | null;
+      },
     ) => {
       if (typeof window === "undefined" || !projectSlug) return;
       const target =
@@ -517,6 +525,7 @@ export const App = () => {
       }
       setActiveTab(route.tab);
       setSelectedIssueNumber(route.issueNumber);
+      setSelectedDocPage(route.docPage ?? null);
       setSelectedDocVersion(route.docVersion ?? null);
       setSelectedEventId(route.eventId ?? null);
     };
@@ -537,6 +546,7 @@ export const App = () => {
       return;
     }
     syncUrl(detail.project.slug, activeTab, selectedIssueNumber, "replace", {
+      docPage: activeTab === "doc" ? selectedDocPage : null,
       docVersion: activeTab === "doc" ? selectedDocVersion : null,
       eventId: activeTab === "events" ? selectedEventId : null,
     });
@@ -549,6 +559,7 @@ export const App = () => {
     selectedId,
     activeTab,
     selectedIssueNumber,
+    selectedDocPage,
     selectedDocVersion,
     selectedEventId,
     syncUrl,
@@ -1275,7 +1286,11 @@ export const App = () => {
           : authState === "authed" && detail?.project
             ? activeTab === "issues" && selectedIssueNumber != null
               ? buildIssuePath(detail.project.slug, selectedIssueNumber)
-              : buildProjectPath(detail.project.slug, activeTab)
+              : buildProjectPath(detail.project.slug, activeTab, {
+                  docPage: activeTab === "doc" ? selectedDocPage : null,
+                  docVersion: activeTab === "doc" ? selectedDocVersion : null,
+                  eventId: activeTab === "events" ? selectedEventId : null,
+                })
             : "/";
       window.history.pushState(null, "", target);
       window.scrollTo(0, 0);
@@ -1460,6 +1475,7 @@ export const App = () => {
   const navigateTab = (tab: WorkspaceTab) => {
     setActiveTab(tab);
     setSelectedIssueNumber(null);
+    setSelectedDocPage(null);
     setSelectedDocVersion(null);
     setSelectedEventId(null);
     if (project) {
@@ -1609,6 +1625,7 @@ export const App = () => {
   const openCrossProjectView = (tab: CrossProjectTab = "highlights") => {
     setShowMobileMenu(false);
     setShowCommandPalette(false);
+    setSelectedDocPage(null);
     setSelectedDocVersion(null);
     setSelectedEventId(null);
     setIsCrossProjectView(true);
@@ -1660,6 +1677,7 @@ export const App = () => {
     setSelectedId(nextId);
     setActiveTab(targetTab);
     setSelectedIssueNumber(null);
+    setSelectedDocPage(null);
     setSelectedDocVersion(null);
     setSelectedEventId(null);
     setScrollIssueToBottomTarget(null);
@@ -1679,6 +1697,7 @@ export const App = () => {
     setIsCrossProjectView(false);
     setDetailError(null);
     setScrollIssueToBottomTarget(null);
+    setSelectedDocPage(null);
     setSelectedDocVersion(null);
     setSelectedEventId(null);
     const isSameProject = projectId === selectedId;
@@ -1721,6 +1740,7 @@ export const App = () => {
     }
 
     if (target.kind === "doc_version") {
+      setSelectedDocPage(null);
       setSelectedDocVersion(target.docVersion);
       setSelectedEventId(null);
       setActiveTab("doc");
@@ -1728,6 +1748,7 @@ export const App = () => {
         docVersion: target.docVersion,
       });
     } else if (target.kind === "event") {
+      setSelectedDocPage(null);
       setSelectedDocVersion(null);
       setSelectedEventId(target.eventId);
       setActiveTab("events");
@@ -1735,6 +1756,7 @@ export const App = () => {
         eventId: target.eventId,
       });
     } else {
+      setSelectedDocPage(null);
       setSelectedDocVersion(null);
       setSelectedEventId(null);
       setActiveTab("doc");
@@ -1752,6 +1774,7 @@ export const App = () => {
       target.projectSlug;
     setIsCrossProjectView(false);
     setDetailError(null);
+    setSelectedDocPage(null);
     setSelectedDocVersion(null);
     setSelectedEventId(null);
     setScrollIssueToBottomTarget({
@@ -1854,6 +1877,9 @@ export const App = () => {
     setDraft("");
     setActiveTab("highlights");
     setSelectedIssueNumber(null);
+    setSelectedDocPage(null);
+    setSelectedDocVersion(null);
+    setSelectedEventId(null);
     setIsCrossProjectView(false);
     setCrossProjectTab("highlights");
     setUnifiedFeedItems([]);
@@ -2950,10 +2976,26 @@ export const App = () => {
                       refreshActiveProject(project.id);
                     }}
                     onWakeClaire={() => setShowCommandPalette(true)}
+                    activePageId={selectedDocPage}
+                    onSelectPageId={(pageId, push = true) => {
+                      const nextPage = pageId || null;
+                      setSelectedDocPage(nextPage);
+                      syncUrl(
+                        project.slug,
+                        "doc",
+                        null,
+                        push ? "push" : "replace",
+                        {
+                          docPage: nextPage,
+                          docVersion: selectedDocVersion,
+                        },
+                      );
+                    }}
                     focusDocVersion={selectedDocVersion}
                     onCloseFocusDocVersion={() => {
                       setSelectedDocVersion(null);
                       syncUrl(project.slug, "doc", null, "replace", {
+                        docPage: selectedDocPage,
                         docVersion: null,
                       });
                     }}
@@ -3185,6 +3227,7 @@ export const App = () => {
             setIsCrossProjectView(false);
             setActiveTab("doc");
             setSelectedIssueNumber(null);
+            setSelectedDocPage(null);
             setSelectedDocVersion(null);
             setSelectedEventId(null);
             selectedIdRef.current = id;

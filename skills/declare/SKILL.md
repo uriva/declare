@@ -43,8 +43,13 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
 ## 2. Operating Philosophy (STRICT)
 
 ### 1. Everything Lives in the Document — Goals, Constraints, Strategy, Metrics & Diagrams
-A project's single Markdown document is composed of wiki pages separated by `---` on its own line, where each page's first `# Heading` is its page name:
-- **Home page (`# Project Name`):** Crisp 1-line plain-English essence + short `[[Page Name]]` links so the Home screen fits cleanly on a laptop screen.
+A project's single Markdown document is composed of wiki pages separated by `---` on its own line, where each page's first `# Heading` is its page name. **`State` displays ONLY ONE wiki page at a time — starting on the Home page (`# Project Name`) — so the human should get the entire picture without needing to click past page 1:**
+- **Home page (`# Project Name` — MUST stay crisp, scannable, and metric-first):**
+  1. **1-line plain-English essence** of what the project is.
+  2. **`## Focus`** — the **1–3 current focus goals / priorities right now** (short bullets linking to `[[Goals]]` / `[[Strategy]]`, never walls of prose).
+  3. **`## Key Metrics`** — the **2–4 north-star live metric widgets** measuring those focus goals (daily resolution; never bury primary metrics off the Home page).
+  4. **Short `[[Page Name]]` links** at the bottom pointing to deeper pages (`[[Goals]]`, `[[Strategy]]`, `[[Constraints]]`, `[[Basics]]`, etc.) where verbose facts, Mermaid diagrams, full rules, and secondary diagnostic widgets live.
+- **Keep Home lean (check `latestDocument.pages`):** `dcl state` reports `isHome` and `widgetCount` on each page in `latestDocument.pages`. Whenever the Home page has `widgetCount: 0` or bloats into a wall of reference details, curate it back to `## Focus` + `## Key Metrics` + links to sub-pages.
 - **Layman-friendly page titles (1–3 everyday words):** e.g. `# Basics`, `# Goals`, `# Constraints`, `# Strategy`, `# Pricing`. Never use stiff corporate titles or a catch-all `# Metrics` page. Link between pages with `[[Page Name]]` (or `[[Page Name|label]]`) instead of repeating context.
 - **`# Goals` & Goal-Driven Metric Trees:** Never leave unmet Goals idle while only chasing isolated constraint violations. For EVERY declared Goal, open a top-level Goal issue and decompose it into parallel sub-issues (`--parent`) representing subordinate metrics and causal levers that will genuinely cause the parent Goal to resolve.
 - **`# Constraints`:** Invariants that must always hold — enforce them continuously with hosted webhooks (`dcl webhook create`) and recurring schedules (`dcl schedule create`). Use `--kind rule_violation` when an explicit constraint is broken.
@@ -53,25 +58,49 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Clean prose only:** Any wording you propose or commit must be ready-to-save, opinionated prose in the document's natural voice — **never** checklists, task lists, step-by-step procedures, evaluation rubrics, or `<fill-in-the-blank>` placeholders.
 
 ### 2. Contextual Monochrome Metric Widgets (`widget`) & Diagrams (`mermaid`)
-- Actively choose **2–5 metrics** that truly measure whether each Goal and `# Strategy` bet is working, and embed fenced ```` ```widget ```` blocks **right beneath the specific Goal, Strategy lever, or Constraint they measure** (never on a standalone `# Metrics` page; if one Goal grows to need several graphs, give that topic its own natural page with prose, diagrams, and graphs together).
+- Put the **2–4 north-star widgets** right on the **Home page** under `## Key Metrics`, and embed supporting/diagnostic ```` ```widget ```` blocks directly beneath the specific `# Goals`, `# Strategy`, or `# Constraints` section they measure (never on a standalone `# Metrics` page or duplicated identically across multiple pages).
 - Pick the right `chart` motif (never use a generic 2-bar chart for a funnel or goal progress bar):
   - `chart: "funnel"` — conversion funnels (`series: [{ label, value, previousValue }]`)
   - `chart: "progress"` — current vs. target (`{ value, current, target, targetLabel, unit, chart: "progress" }`)
-  - `chart: "line"` — time-series trends over days/weeks/months (Y-axis starts at 0)
-  - `chart: "bar"` — categorical comparisons across channels or cohorts
+  - `chart: "line"` — time-series trends over days (Y-axis starts at 0)
+  - `chart: "bar"` — categorical comparisons across channels or cohorts (or daily counts)
   - `chart: "none"` — standalone KPI number when no visual adds clarity
-- **Previous-period `±%` badges, polarity & unambiguous dates:** For point-in-time metrics (including time-windowed funnels and period bars), always query the previous period too and pass `previousValue` (or `delta`) at top level and on each stage/point. Set `goodDirection: "down"` whenever lower is better (errors, latency, churn, cost). **Always format dates with month names** (`"Nov 8"`, `"Dec 6"`, `"Nov 8, 2026"` — NEVER numeric `11-08` or `11/08`).
-- **Live Safescript widgets** (preferred when the metric lives in Stripe, PostHog, GitHub, etc. and a Vault secret exists — executes server-side on `declare`, cached 10m with manual refresh):
-  ```js
-  // title: Weekly Signups
-  // link: https://us.posthog.com/project/123
-  // secrets: posthog=POSTHOG_API_KEY
-  // refresh: 10m
-  main = (posthog: string) => {
-    // read-only GET/POST to the secret's allowed hosts
-    return { value: "142", previousValue: 118, chart: "line", series: [...] };
-  }
-  ```
+- **Day-by-day metrics by default (NEVER wait for a weekly cutoff):**
+  - Always plot **1 point per calendar day** with canonical ISO dates (`date: "2026-12-17"` or `label: "2026-12-17"` — the UI automatically formats labels cleanly with month names like `"Dec 17"` while preserving ISO dates for interactive zooming!).
+  - For daily event counts (signups, visits, revenue, orders), set `fillMissingDays: true` so quiet days fill cleanly with `0`.
+  - For inherently multi-day metrics (7-day active users, 30-day active users, 7-day conversion rate), plot **daily rolling windows** — each day `D` shows the trailing 7-day (or 30-day) value ending on `D` (`aggregation: "last"`), so the graph updates every day instead of sitting frozen or dropping off mid-week:
+    ```sql
+    SELECT toString(day) AS d, count(DISTINCT person_id) AS u
+    FROM (
+      SELECT DISTINCT person_id, addDays(d0, offset) AS day
+      FROM (
+        SELECT DISTINCT person_id, toDate(timestamp) AS d0
+        FROM events
+        WHERE event = '$pageview' AND timestamp >= toDate('${range.from}') - INTERVAL 6 DAY
+      ) ARRAY JOIN range(0, 7) AS offset
+    )
+    WHERE day >= toDate('${range.from}') AND day <= toDate('${range.to}')
+    GROUP BY day ORDER BY day ASC
+    ```
+  - When including today's in-progress day in a non-rolling daily count or rolling window, mark the final point `{ label: today, date: today, value: ..., partial: true }` so the chart draws a dashed tail and excludes the partial day from period-over-period `±%` deltas.
+- **Interactive date ranges on graphs (two complementary modes):**
+  - **Client-side zoom (zero-latency for static or fixed-fetch daily series):** Return up to 90–365 daily points with ISO `date`s, optional `defaultRange: "30d"`, and `aggregation: "last" | "sum" | "avg"`. The UI automatically adds `7d · 30d · 90d` + custom calendar range controls and recalculates headline value and period `±%` deltas.
+  - **Server-side `range` param (preferred for live daily series, funnels, and channel breakdowns):** Declare `range` as a parameter of `main` (and optional `// ranges: 7d, 30d, 90d` and `// defaultRange: 30d` directives). `declare` injects `{ preset, days, from, to, fromTs, toTs, prevFrom, prevTo, prevFromTs, prevToTs }` (UTC bounds + matching previous period, solving Safescript's lack of `new Date()`):
+    ```js
+    // title: Daily Active Users (7d Rolling)
+    // link: https://us.posthog.com/project/123
+    // secrets: posthog=POSTHOG_API_KEY
+    // ranges: 7d, 30d, 90d
+    // defaultRange: 30d
+    // refresh: 15m
+    main = (posthog: string, range: any) => {
+      // For dynamic URLs/query strings with range, use static `host` + dynamic `path`:
+      // httpRequest({ host: "api.stripe.com", path: `/v1/charges?created[gte]=${range.fromTs}&created[lte]=${range.toTs}`, ... })
+      return { value: "142", chart: "line", aggregation: "last", fillMissingDays: true, series: [...] };
+    }
+    ```
+- **Previous-period `±%` badges, polarity & unambiguous dates:** For point-in-time metrics (including time-windowed funnels and period bars), always query `range.prevFrom..range.prevTo` (or `range.prevFromTs..range.prevToTs`) too and pass `previousValue` (or `delta`) at top level and on each stage/point. Set `goodDirection: "down"` whenever lower is better (errors, latency, churn, cost). **Always format dates with month names or ISO `YYYY-MM-DD`** (`"Nov 8"`, `"Dec 6"`, `"2026-12-06"` — NEVER ambiguous `11-08` or `11/08`).
+- **Live Safescript widgets** (preferred when the metric lives in Stripe, PostHog, GitHub, etc. and a Vault secret exists — executes server-side on `declare`, cached per preset with manual refresh). Note: `httpRequest` requires a static string literal for `url` or `host`, so when interpolating `range` into query parameters always pass `host: "api.example.com"` and `path: \`...\`` instead of a dynamic `url`.
 - **Static JSON widgets** work whenever no live secret exists yet (and ask for the exact read-only Vault secret needed to make them live).
 - **Visual diagrams (`mermaid`):** Use fenced ```` ```mermaid ```` blocks in `# Strategy` and whenever a picture explains a flow faster than paragraphs. Optional line 1 `%% title: ...`, 5–12 plain-English nodes, wrap labels containing punctuation/parentheses in double quotes, never hardcode garish inline colors.
 - **Broken graph auto-alerts & live verification:** Broken live widgets and Mermaid diagrams automatically queue a `graph.broken` wake (deduplicated per graph and project cooldown) and surface under `brokenGraphs` in `dcl state`. Whenever you add or edit a widget, verify it via `POST /api/projects/:id/widgets/run` (`{"code":"...","forceRefresh":true}`), and in Safescript widgets include the upstream HTTP status or error directly so failures are immediately diagnosable rather than swallowed.
@@ -112,6 +141,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 ### 6. Autonomous Document Upkeep vs. Owner Approval
 - **Commit directly via `dcl doc update` (NO approval issue needed):**
   - All Safescript `widget` code edits and static metric charts
+  - Keeping the Home page focused (curating `## Focus` bullets + `## Key Metrics` and moving reference prose or secondary detail into linked wiki sub-pages without changing the underlying Goals or Constraints)
   - Visual Mermaid diagrams, verified project facts, baselines, links, and routine hygiene/typos
   - Always pass `--base-version <N>` (for automatic 3-way merge protection), `--summary`, and `--reason`.
   - When `latestDocument.widgetsCollapsed` or `latestDocument.truncated` is true, always read the full raw doc with `dcl doc read` before editing so you never overwrite widgets with collapsed placeholders.

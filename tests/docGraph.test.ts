@@ -3,6 +3,7 @@ import {
   extractWikiLinks,
   isStarterDocContent,
   parseDocGraph,
+  replaceDocPageMarkdown,
   resolveDocPage,
   rewriteWikiLinks,
   searchDocGraph,
@@ -277,5 +278,54 @@ Loops back to [[Alpha]].
     expect(isStarterDocContent("# My Project\n\nBuild an app.")).toBe(false);
     expect(isStarterDocContent("Build an app.")).toBe(false);
     expect(isStarterDocContent("# My Project\n# Goals")).toBe(false);
+  });
+
+  it("tracks accurate page offsets, widgetCount, and splices single-page edits cleanly", () => {
+    const doc = [
+      "# Acme",
+      "",
+      "Short summary.",
+      "",
+      "```widget",
+      '{"title":"Daily Active Users","value":"42"}',
+      "```",
+      "",
+      "---",
+      "",
+      "# Goals",
+      "",
+      "- Grow daily users.",
+      "",
+      "---",
+      "",
+      "# Basics",
+      "",
+      "- URL: https://acme.example.com",
+    ].join("\n");
+
+    const graph = parseDocGraph(doc);
+    expect(graph.pages[0].widgetCount).toBe(1);
+    expect(graph.pages[1].widgetCount).toBe(0);
+    expect(doc.slice(graph.pages[0].startOffset, graph.pages[0].endOffset)).toBe(
+      graph.pages[0].rawMarkdown,
+    );
+    expect(doc.slice(graph.pages[1].startOffset, graph.pages[1].endOffset)).toBe(
+      "# Goals\n\n- Grow daily users.",
+    );
+
+    const updated = replaceDocPageMarkdown(
+      doc,
+      1,
+      "# Goals\n\n- Reach 100 daily users.\n- Stay profitable.",
+    );
+    const nextGraph = parseDocGraph(updated);
+    expect(nextGraph.pages.map((p) => p.title)).toEqual([
+      "Acme",
+      "Goals",
+      "Basics",
+    ]);
+    expect(nextGraph.pages[0].rawMarkdown).toBe(graph.pages[0].rawMarkdown);
+    expect(nextGraph.pages[1].bodyMarkdown).toContain("Reach 100 daily users.");
+    expect(nextGraph.pages[2].rawMarkdown).toBe(graph.pages[2].rawMarkdown);
   });
 });

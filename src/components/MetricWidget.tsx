@@ -1,18 +1,24 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, Code2, RefreshCw } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Calendar, Code2, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import {
+  applyClientDateRange,
   computePercentDelta,
   computeYAxisScale,
   findHeadlineSeriesIndex,
   formatMetricValue,
+  formatUnambiguousDateLabel,
+  getAvailableClientRanges,
   inferLinkLabel,
   looksLikeTimeSeries,
   normalizeWidgetData,
+  parseIsoDayUtcMs,
   parseWidgetBlock,
   wrapChartLabel,
   type WidgetGoodDirection,
   type WidgetMetricData,
+  type WidgetRangeInput,
+  type WidgetRangePreset,
   type WidgetSeriesPoint,
 } from "../lib/widgetSpec";
 
@@ -31,8 +37,19 @@ interface CachedWidgetEntry {
 const widgetMemoryCache = new Map<string, CachedWidgetEntry>();
 const inFlightWidgetRequests = new Map<string, Promise<WidgetMetricData>>();
 
-const widgetCacheKey = (projectId: string | undefined, code: string): string =>
-  `${projectId ?? ""}::${code}`;
+const serializeRangeKey = (range?: WidgetRangeInput | null): string => {
+  if (!range) return "";
+  if (range.from || range.to) {
+    return `custom:${range.from ?? ""}..${range.to ?? ""}`;
+  }
+  return range.preset ?? "";
+};
+
+const widgetCacheKey = (
+  projectId: string | undefined,
+  code: string,
+  range?: WidgetRangeInput | null,
+): string => `${projectId ?? ""}::${code}::${serializeRangeKey(range)}`;
 
 const formatRelativeFetch = (ms: number): string => {
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
@@ -348,6 +365,11 @@ const MonochromeSvgChart = ({
         <span className="text-[11px] font-mono font-semibold text-neutral-950 dark:text-white tabular-nums">
           {formatWithUnit(hovered.value, unit)}
         </span>
+        {hovered.partial && (
+          <span className="text-[10px] font-mono text-neutral-400 dark:text-neutral-500">
+            so far
+          </span>
+        )}
         {hoverDelta && (
           <span
             className={`px-1 py-0.5 rounded text-[10px] font-mono leading-none tabular-nums ${deltaToneClass(hoverDelta, goodDirection)}`}
@@ -362,7 +384,7 @@ const MonochromeSvgChart = ({
   if (chart === "bar") {
     // Distribute bars evenly across the full plot width so category labels never collide
     const slotW = innerW / Math.max(series.length, 1);
-    const barW = Math.min(44, Math.max(10, slotW * 0.44));
+    const barW = Math.min(44, Math.max(2, Math.min(slotW * 0.68, slotW - 1.5)));
     const barCenterX = (i: number) => padLeft + (i + 0.5) * slotW;
 
     const maxCharsPerLine = Math.max(6, Math.floor((slotW - 10) / 6.3));
@@ -462,11 +484,15 @@ const MonochromeSvgChart = ({
                   y={by}
                   width={barW}
                   height={bh}
-                  rx={3.5}
+                  rx={Math.min(3.5, barW / 2)}
                   className={
-                    isHover
-                      ? "fill-neutral-950 dark:fill-white transition-colors"
-                      : "fill-neutral-800/80 dark:fill-neutral-200/80 transition-colors"
+                    pt.partial
+                      ? isHover
+                        ? "fill-neutral-500 dark:fill-neutral-400 transition-colors"
+                        : "fill-neutral-400/75 dark:fill-neutral-500/75 transition-colors"
+                      : isHover
+                        ? "fill-neutral-950 dark:fill-white transition-colors"
+                        : "fill-neutral-800/80 dark:fill-neutral-200/80 transition-colors"
                   }
                 />
                 {series.length <= 6 && (
@@ -515,10 +541,15 @@ const MonochromeSvgChart = ({
       ? padLeft + innerW / 2
       : padLeft + (i / (series.length - 1)) * innerW;
 
-  const pointsAttr = series.map((pt, i) => `${xFor(i)},${yFor(pt.value)}`).join(" ");
-  const areaPath = `M ${xFor(0)},${baselineY} L ${series
+  const hasPartialTail =
+    series.length >= 2 && series[series.length - 1].partial === true;
+  const solidSeries = hasPartialTail ? series.slice(0, -1) : series;
+  const pointsAttr = solidSeries
     .map((pt, i) => `${xFor(i)},${yFor(pt.value)}`)
-    .join(" L ")} L ${xFor(series.length - 1)},${baselineY} Z`;
+    .join(" ");
+  const areaPath = `M ${xFor(0)},${baselineY} L ${solidSeries
+    .map((pt, i) => `${xFor(i)},${yFor(pt.value)}`)
+    .join(" L ")} L ${xFor(solidSeries.length - 1)},${baselineY} Z`;
 
   const maxLabelChars = Math.max(...series.map((s) => s.label.length), 1);
   const minLabelSpacing = Math.max(44, maxLabelChars * 6.5 + 14);
@@ -562,6 +593,18 @@ const MonochromeSvgChart = ({
           strokeLinecap="round"
           strokeLinejoin="round"
         />
+        {hasPartialTail && (
+          <line
+            x1={xFor(series.length - 2)}
+            y1={yFor(series[series.length - 2].value)}
+            x2={xFor(series.length - 1)}
+            y2={yFor(series[series.length - 1].value)}
+            className="stroke-neutral-400 dark:stroke-neutral-500"
+            strokeWidth="2"
+            strokeDasharray="3 3"
+            strokeLinecap="round"
+          />
+        )}
         {hoverIdx != null && series[hoverIdx] && (
           <line
             x1={xFor(hoverIdx)}
@@ -598,13 +641,15 @@ const MonochromeSvgChart = ({
                 <circle
                   cx={cx}
                   cy={cy}
-                  r={isHover ? 4.5 : isHeadline ? 3.5 : 2.5}
+                  r={isHover ? 4.5 : pt.partial ? 3 : isHeadline ? 3.5 : 2.5}
                   className={
-                    isHover || isHeadline
-                      ? "fill-neutral-950 dark:fill-white stroke-white dark:stroke-[#111111]"
-                      : "fill-neutral-950 dark:fill-white"
+                    pt.partial
+                      ? "fill-white dark:fill-[#111111] stroke-neutral-950 dark:stroke-white"
+                      : isHover || isHeadline
+                        ? "fill-neutral-950 dark:fill-white stroke-white dark:stroke-[#111111]"
+                        : "fill-neutral-950 dark:fill-white"
                   }
-                  strokeWidth={isHover ? 2 : isHeadline ? 1.5 : 0}
+                  strokeWidth={pt.partial ? 1.5 : isHover ? 2 : isHeadline ? 1.5 : 0}
                 />
               )}
               {shouldShowXLabel(i) && (
@@ -647,8 +692,22 @@ const MonochromeSvgChart = ({
 
 export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => {
   const parsed = useMemo(() => parseWidgetBlock(rawCode), [rawCode]);
+  const [selectedRange, setSelectedRange] = useState<WidgetRangeInput | null>(
+    null,
+  );
+  const [showCustomRange, setShowCustomRange] = useState(false);
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const customPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const hasDirectiveServerRange =
+    parsed.kind === "safescript" && parsed.directives.hasRangeParam;
+  const activeServerRange = hasDirectiveServerRange ? selectedRange : null;
+
   const cacheKey =
-    parsed.kind === "safescript" ? widgetCacheKey(projectId, parsed.code) : "";
+    parsed.kind === "safescript"
+      ? widgetCacheKey(projectId, parsed.code, activeServerRange)
+      : "";
   const initialCached =
     parsed.kind === "safescript"
       ? widgetMemoryCache.get(cacheKey) ?? null
@@ -663,8 +722,35 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
   const [error, setError] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
 
+  // Reset per-widget date selection when widget code itself changes
+  useEffect(() => {
+    setSelectedRange(null);
+    setShowCustomRange(false);
+  }, [rawCode, projectId]);
+
+  useEffect(() => {
+    if (!showCustomRange) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        customPopoverRef.current &&
+        !customPopoverRef.current.contains(e.target as Node)
+      ) {
+        setShowCustomRange(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowCustomRange(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showCustomRange]);
+
   const runLive = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false, rangeOverride?: WidgetRangeInput | null) => {
       if (parsed.kind !== "safescript") return;
       if (!projectId) {
         setLoading(false);
@@ -672,7 +758,9 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
         return;
       }
 
-      const key = widgetCacheKey(projectId, parsed.code);
+      const effectiveRange =
+        rangeOverride !== undefined ? rangeOverride : activeServerRange;
+      const key = widgetCacheKey(projectId, parsed.code, effectiveRange);
       const ttlMs = parsed.directives.refreshMinutes * 60 * 1000;
       const existing = widgetMemoryCache.get(key);
       if (!forceRefresh && existing) {
@@ -692,6 +780,7 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
           pending = api
             .runWidget(projectId, {
               code: parsed.code,
+              ...(effectiveRange ? { range: effectiveRange } : {}),
               forceRefresh,
             })
             .then((res) => {
@@ -714,25 +803,25 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
         setLoading(false);
       }
     },
-    [parsed, projectId],
+    [parsed, projectId, activeServerRange],
   );
 
   useEffect(() => {
     if (parsed.kind === "safescript") {
       const existing = widgetMemoryCache.get(
-        widgetCacheKey(projectId, parsed.code),
+        widgetCacheKey(projectId, parsed.code, activeServerRange),
       );
       if (existing) {
         setLiveData(existing.data);
       }
-      void runLive(false);
+      void runLive(false, activeServerRange);
     }
-  }, [parsed, projectId, runLive]);
+  }, [parsed, projectId, activeServerRange, runLive]);
 
   const rawData: WidgetMetricData | null =
     parsed.kind === "static" ? parsed.data : liveData;
   // Re-normalize live/cached payloads so smart chart motifs apply even to cached server entries
-  const data: WidgetMetricData | null = useMemo(() => {
+  const baseData: WidgetMetricData | null = useMemo(() => {
     if (!rawData) return null;
     if (parsed.kind === "static") return rawData;
     return {
@@ -741,6 +830,109 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
       cached: rawData.cached,
     };
   }, [rawData, parsed]);
+
+  const isServerRange = Boolean(
+    hasDirectiveServerRange || baseData?.supportsServerRange,
+  );
+  const clientPresets = useMemo(
+    () =>
+      isServerRange
+        ? []
+        : getAvailableClientRanges(baseData?.series, baseData?.ranges),
+    [isServerRange, baseData?.series, baseData?.ranges],
+  );
+  const serverPresets = useMemo<WidgetRangePreset[]>(() => {
+    if (!isServerRange) return [];
+    const list =
+      baseData?.ranges ??
+      (parsed.kind === "safescript" ? parsed.directives.ranges : null) ??
+      (["7d", "30d", "90d"] as WidgetRangePreset[]);
+    return list;
+  }, [isServerRange, baseData?.ranges, parsed]);
+
+  const rangePresets = isServerRange ? serverPresets : clientPresets;
+  const showRangeControls =
+    isServerRange ||
+    (clientPresets.length > 1 &&
+      (baseData?.chart === "line" || baseData?.chart === "bar"));
+
+  const clientDateBounds = useMemo(() => {
+    const dated = (baseData?.series ?? [])
+      .map((pt) => pt.date)
+      .filter((d): d is string => Boolean(d && parseIsoDayUtcMs(d) != null));
+    if (dated.length === 0) return null;
+    const sorted = [...dated].sort();
+    return { min: sorted[0], max: sorted[sorted.length - 1] };
+  }, [baseData?.series]);
+
+  const defaultClientSelection = useMemo<WidgetRangeInput | null>(() => {
+    if (isServerRange || clientPresets.length === 0) return null;
+    const preferred =
+      baseData?.defaultRange ??
+      (parsed.kind === "safescript" ? parsed.directives.defaultRange : null);
+    if (preferred && clientPresets.includes(preferred)) {
+      return { preset: preferred };
+    }
+    if (clientDateBounds) {
+      const minMs = parseIsoDayUtcMs(clientDateBounds.min);
+      const maxMs = parseIsoDayUtcMs(clientDateBounds.max);
+      if (minMs != null && maxMs != null) {
+        const span = Math.round((maxMs - minMs) / 86_400_000) + 1;
+        if (span >= 35 && clientPresets.includes("30d")) {
+          return { preset: "30d" };
+        }
+      }
+    }
+    return { preset: clientPresets[clientPresets.length - 1] };
+  }, [isServerRange, clientPresets, baseData?.defaultRange, parsed, clientDateBounds]);
+
+  const data: WidgetMetricData | null = useMemo(() => {
+    if (!baseData) return null;
+    if (isServerRange) return baseData;
+    const eff = selectedRange ?? defaultClientSelection;
+    if (!eff || clientPresets.length === 0) return baseData;
+    return applyClientDateRange(baseData, eff);
+  }, [baseData, isServerRange, selectedRange, defaultClientSelection, clientPresets.length]);
+
+  const activeRangePreset = useMemo(() => {
+    if (selectedRange?.from || selectedRange?.to) return "custom";
+    if (isServerRange) {
+      return (
+        selectedRange?.preset ??
+        data?.appliedRange?.preset ??
+        data?.defaultRange ??
+        (parsed.kind === "safescript" ? parsed.directives.defaultRange : null) ??
+        "30d"
+      );
+    }
+    return selectedRange?.preset ?? defaultClientSelection?.preset ?? "all";
+  }, [selectedRange, isServerRange, data?.appliedRange?.preset, data?.defaultRange, parsed, defaultClientSelection]);
+
+  const customRangeLabel = useMemo(() => {
+    if (activeRangePreset !== "custom") return null;
+    const f = selectedRange?.from || data?.appliedRange?.from;
+    const t = selectedRange?.to || data?.appliedRange?.to;
+    if (f && t) {
+      return `${formatUnambiguousDateLabel(f)} – ${formatUnambiguousDateLabel(t)}`;
+    }
+    return "Custom";
+  }, [activeRangePreset, selectedRange, data?.appliedRange]);
+
+  const openCustomPopover = () => {
+    setCustomFrom(
+      selectedRange?.from ??
+        data?.appliedRange?.from ??
+        clientDateBounds?.min ??
+        "",
+    );
+    setCustomTo(
+      selectedRange?.to ??
+        data?.appliedRange?.to ??
+        clientDateBounds?.max ??
+        "",
+    );
+    setShowCustomRange((v) => !v);
+  };
 
   const title =
     data?.title ??
@@ -757,7 +949,7 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
   return (
     <div className="my-1 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] p-4 sm:p-5 space-y-3.5">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-500 dark:text-neutral-400 truncate">
             {title}
@@ -778,7 +970,110 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {showRangeControls && rangePresets.length > 0 && (
+            <div ref={customPopoverRef} className="relative flex items-center gap-1">
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-200/70 dark:bg-[#181818]">
+                {rangePresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={isServerRange && loading}
+                    onClick={() => {
+                      setShowCustomRange(false);
+                      setSelectedRange({ preset });
+                    }}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono transition-colors cursor-pointer disabled:opacity-60 ${
+                      activeRangePreset === preset
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={isServerRange && loading}
+                  onClick={openCustomPopover}
+                  title="Custom date range"
+                  aria-label="Custom date range"
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono transition-colors cursor-pointer disabled:opacity-60 ${
+                    activeRangePreset === "custom" || showCustomRange
+                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                  }`}
+                >
+                  <Calendar className="w-2.5 h-2.5" />
+                  {customRangeLabel && <span>{customRangeLabel}</span>}
+                </button>
+              </div>
+
+              {showCustomRange && (
+                <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#141414] shadow-xl p-3 space-y-2.5 z-30">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                        From
+                      </span>
+                      <input
+                        type="date"
+                        value={customFrom}
+                        min={!isServerRange ? clientDateBounds?.min : undefined}
+                        max={customTo || (!isServerRange ? clientDateBounds?.max : undefined)}
+                        onChange={(e) => setCustomFrom(e.target.value)}
+                        className="w-full px-2 py-1 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0d0d0d] text-[11px] font-mono text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="block text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                        To
+                      </span>
+                      <input
+                        type="date"
+                        value={customTo}
+                        min={customFrom || (!isServerRange ? clientDateBounds?.min : undefined)}
+                        max={!isServerRange ? clientDateBounds?.max : undefined}
+                        onChange={(e) => setCustomTo(e.target.value)}
+                        className="w-full px-2 py-1 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#0d0d0d] text-[11px] font-mono text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-neutral-400 dark:focus:border-neutral-600"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {activeRangePreset === "custom" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedRange(null);
+                          setShowCustomRange(false);
+                        }}
+                        className="text-[11px] font-mono text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      disabled={!customFrom && !customTo}
+                      onClick={() => {
+                        if (!customFrom && !customTo) return;
+                        setSelectedRange({
+                          ...(customFrom ? { from: customFrom } : {}),
+                          ...(customTo ? { to: customTo } : {}),
+                        });
+                        setShowCustomRange(false);
+                      }}
+                      className="px-3 py-1 rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] text-[11px] font-medium hover:opacity-90 disabled:opacity-35 cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {link && (
             <a
               href={link}
@@ -794,7 +1089,7 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
             <>
               <button
                 type="button"
-                onClick={() => void runLive(true)}
+                onClick={() => void runLive(true, activeServerRange)}
                 disabled={loading}
                 title={
                   data?.fetchedAt
@@ -840,7 +1135,7 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
           {projectId && (
             <button
               type="button"
-              onClick={() => void runLive(true)}
+              onClick={() => void runLive(true, activeServerRange)}
               className="px-2.5 py-1 rounded-full border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white shrink-0 cursor-pointer"
             >
               Retry

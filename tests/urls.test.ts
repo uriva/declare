@@ -25,6 +25,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "issues",
       issueNumber: 12,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -34,6 +35,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "highlights",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -45,6 +47,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "highlights",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -56,7 +59,32 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
+      eventId: null,
+    });
+    expect(
+      buildProjectPath("acme-app", "doc", { docPage: "goals" }),
+    ).toBe("/projects/acme-app/state?page=goals");
+    expect(
+      buildProjectPath("acme-app", "doc", { docPage: "goals", docVersion: 14 }),
+    ).toBe("/projects/acme-app/state?page=goals&version=14");
+    expect(parseRoute("/projects/acme-app/state", "?page=goals")).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+      docPage: "goals",
+      docVersion: null,
+      eventId: null,
+    });
+    expect(
+      parseRoute("/projects/acme-app/state", "?page=goals&version=14"),
+    ).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+      docPage: "goals",
+      docVersion: 14,
       eventId: null,
     });
     expect(
@@ -66,6 +94,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docPage: null,
       docVersion: 14,
       eventId: null,
     });
@@ -73,6 +102,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -80,6 +110,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -91,6 +122,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "issues",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -102,6 +134,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "events",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -112,6 +145,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "events",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: "evt_abc",
     });
@@ -120,6 +154,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "doc",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -149,6 +184,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "prj_123",
       tab: "issues",
       issueNumber: 7,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -156,6 +192,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "prj_123",
       tab: "highlights",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
@@ -163,6 +200,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       projectRef: "acme-app",
       tab: "issues",
       issueNumber: null,
+      docPage: null,
       docVersion: null,
       eventId: null,
     });
