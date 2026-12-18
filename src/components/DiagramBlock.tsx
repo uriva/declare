@@ -1,14 +1,17 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import { Code2 } from "lucide-react";
+import { api } from "../api";
 import { parseDiagramBlock } from "../lib/diagramSpec";
 
 interface DiagramBlockProps {
   rawCode: string;
+  projectId?: string;
 }
 
 type ThemeMode = "light" | "dark";
 
 const svgMemoryCache = new Map<string, string>();
+const reportedDiagramErrors = new Set<string>();
 let renderQueue: Promise<unknown> = Promise.resolve();
 let renderSeq = 0;
 
@@ -119,7 +122,7 @@ const renderMermaidSvg = (code: string, theme: ThemeMode): Promise<string> => {
   return task;
 };
 
-export const DiagramBlock = memo(({ rawCode }: DiagramBlockProps) => {
+export const DiagramBlock = memo(({ rawCode, projectId }: DiagramBlockProps) => {
   const parsed = useMemo(() => parseDiagramBlock(rawCode), [rawCode]);
   const [theme, setTheme] = useState<ThemeMode>(getCurrentTheme);
   const cacheKey = `${theme}::${parsed.code}`;
@@ -162,16 +165,30 @@ export const DiagramBlock = memo(({ rawCode }: DiagramBlockProps) => {
       })
       .catch((err) => {
         if (cancelled) return;
+        const errMsg =
+          err instanceof Error ? err.message : "Could not render diagram.";
         setSvg(null);
-        setError(
-          err instanceof Error ? err.message : "Could not render diagram.",
-        );
+        setError(errMsg);
+        if (projectId) {
+          const normalizedRaw = rawCode.replace(/\r\n/g, "\n").trim();
+          const reportKey = `${projectId}::${normalizedRaw}`;
+          if (!reportedDiagramErrors.has(reportKey)) {
+            reportedDiagramErrors.add(reportKey);
+            void api
+              .reportGraphError(projectId, {
+                kind: "mermaid",
+                code: normalizedRaw,
+                error: errMsg,
+              })
+              .catch(() => undefined);
+          }
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [cacheKey, parsed.code, theme]);
+  }, [cacheKey, parsed.code, projectId, rawCode, theme]);
 
   return (
     <div className="my-1 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] p-4 sm:p-5 space-y-3">

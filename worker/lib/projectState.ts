@@ -2,6 +2,7 @@ import { parseDocGraph } from "../../src/lib/docGraph";
 import { extractDeclareMediaRefsFromMarkdown } from "../../src/lib/media";
 import { collapseDocumentWidgets } from "../../src/lib/widgetSpec";
 import type {
+  BrokenGraphSummary,
   DocVersion,
   Issue,
   IssueComment,
@@ -314,6 +315,7 @@ export interface BuildProjectStateInput {
   webhooks?: ProjectWebhook[];
   schedules?: ProjectSchedule[];
   wakeEvents?: WakeEvent[];
+  brokenGraphs?: BrokenGraphSummary[];
   usage?: ProjectUsageCompact | null;
   options?: ReadProjectStateOptions;
 }
@@ -435,6 +437,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
           }
         : {}),
       ...(input.wakeEvents ? { recentWakeEvents: input.wakeEvents } : {}),
+      ...(input.brokenGraphs && input.brokenGraphs.length > 0
+        ? { brokenGraphs: input.brokenGraphs }
+        : {}),
       ...(input.usage ? { usage: compactUsageForState(input.usage) } : {}),
       openIssueCount: openIssuesRaw.length,
       openIssues,

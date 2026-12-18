@@ -543,6 +543,9 @@ export const buildWakePrompt = (
   const hasStorm = [...interrupted, ...events].some(
     (e) => e.kind === "wake.storm_detected",
   );
+  const hasBrokenGraph = [...interrupted, ...events].some(
+    (e) => e.kind === "graph.broken",
+  );
   const hasMedia = [...interrupted, ...events].some((e) => {
     if (e.summary.includes("/media/med_")) return true;
     if (!e.payload) return false;
@@ -568,6 +571,12 @@ export const buildWakePrompt = (
     ...(hasStorm
       ? [
           `PRIORITY (token efficiency): A noisy webhook or external event source was auto-throttled for waking too frequently. Immediately tighten its filter (\`dcl webhook update <id> --filter-file ...\`), switch informational events to \`{ log: true, notify: false }\`, or delete/block the noisy source (\`dcl webhook delete <id>\`) before doing other work.`,
+          "",
+        ]
+      : []),
+    ...(hasBrokenGraph
+      ? [
+          `BROKEN GRAPH: One or more live metric widgets or Mermaid diagrams failed to render/run on the State page. Inspect \`brokenGraphs\` in \`dcl state --project ${projectId}\` and \`dcl doc read --project ${projectId}\`, fix the broken widget or Mermaid block via \`dcl doc update\`, and verify live widgets with \`POST /api/projects/${projectId}/widgets/run\` (or open a short human-assigned issue if a Vault secret is missing or needs re-auth).`,
           "",
         ]
       : []),

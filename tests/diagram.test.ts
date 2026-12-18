@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DIAGRAM_LANG_RE, parseDiagramBlock } from "../src/lib/diagramSpec";
+import {
+  DIAGRAM_LANG_RE,
+  extractDocumentDiagramCodes,
+  parseDiagramBlock,
+} from "../src/lib/diagramSpec";
 import { stripMarkdownForMovie } from "../src/lib/movieTimeline";
 
 describe("diagramSpec", () => {
@@ -45,5 +49,32 @@ flowchart LR
     expect(stripped).toContain("[diagram]");
     expect(stripped).toContain("Focused on conversion.");
     expect(stripped).not.toContain("flowchart");
+  });
+
+  it("extracts mermaid and diagram blocks while ignoring other fences", () => {
+    const md = [
+      "# Strategy",
+      "",
+      "```mermaid",
+      "%% title: Revenue Loop",
+      "flowchart LR",
+      "  A --> B",
+      "```",
+      "",
+      "```widget",
+      '{"title":"MRR","value":"$410"}',
+      "```",
+      "",
+      "```diagram",
+      "sequenceDiagram",
+      "  User->>App: Sign up",
+      "```",
+    ].join("\n");
+
+    const blocks = extractDocumentDiagramCodes(md);
+    expect(blocks).toEqual([
+      "%% title: Revenue Loop\nflowchart LR\n  A --> B",
+      "sequenceDiagram\n  User->>App: Sign up",
+    ]);
   });
 });

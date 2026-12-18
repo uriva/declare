@@ -613,3 +613,15 @@ export interface ProjectDetail {
   latestWakeEventId?: number;
   usage?: ProjectUsageSummary;
 }
+
+export type BrokenGraphKind = "widget" | "mermaid";
+
+export interface BrokenGraphSummary {
+  kind: BrokenGraphKind;
+  title: string | null;
+  error: string;
+  transient: boolean;
+  consecutiveFailures: number;
+  firstFailedAt: number;
+  lastFailedAt: number;
+}

@@ -16,6 +16,7 @@ import {
   formatShellMangledError,
 } from "../../src/lib/shellExpansionGuard";
 import { sanitizeIssueVaultRequests } from "../../src/lib/vaultRequests";
+import { extractDocumentWidgetCodes } from "../../src/lib/widgetSpec";
 import type { Env } from "../types";
 import { getVaultKey } from "../types";
 import {
@@ -101,6 +102,7 @@ import {
   queryProjectUsage,
   recordProjectUsage,
 } from "./usage";
+import { listActiveGraphFailures } from "./graphHealth";
 import {
   buildVaultRedactionPatterns,
   executeVaultProxyRequest,
@@ -108,6 +110,7 @@ import {
   type VaultProxyRequestInput,
 } from "./vaultProxy";
 import { notifyUserAssignedPush } from "./webPush";
+import { validateDocumentWidgetsStatic } from "./widgets";
 
 export type WorkerVariables = {
   userEmail: string;
@@ -223,6 +226,11 @@ export const handleAgentAction = async (
 
       const latest = versions[0] ?? null;
       const previous = versions[1] ?? null;
+      const brokenGraphs = await listActiveGraphFailures(
+        c.env.DB,
+        project.id,
+        latest?.content ?? null,
+      );
       return c.json(
         buildCompactProjectState({
           project,
@@ -236,6 +244,7 @@ export const handleAgentAction = async (
           webhooks,
           schedules,
           wakeEvents,
+          brokenGraphs,
           usage,
           options: {
             includeDocument:
@@ -824,6 +833,18 @@ export const handleAgentAction = async (
         null,
         agentName,
       );
+      let widgetWarnings: Array<{ title: string | null; error: string }> = [];
+      if (extractDocumentWidgetCodes(contentToCommit).length > 0) {
+        try {
+          const secrets = await listVaultSecrets(c.env.DB, project.id);
+          widgetWarnings = validateDocumentWidgetsStatic(
+            contentToCommit,
+            secrets.map((s) => s.name),
+          );
+        } catch {
+          // Best-effort static check; never block document update
+        }
+      }
       return c.json({
         ok: true,
         version,
@@ -831,6 +852,7 @@ export const handleAgentAction = async (
         ...(usedProposedDocEditSource
           ? { source: usedProposedDocEditSource }
           : {}),
+        ...(widgetWarnings.length > 0 ? { widgetWarnings } : {}),
       });
     }
 

@@ -335,7 +335,14 @@ export const Markdown = ({
               const rawCode = Array.isArray(props.children)
                 ? props.children.join("")
                 : String(props.children ?? "");
-              return <DiagramBlock rawCode={rawCode} />;
+              return (
+                <DiagramBlock
+                  rawCode={rawCode}
+                  projectId={
+                    ctxRef.current.isDoc ? ctxRef.current.projectId : undefined
+                  }
+                />
+              );
             }
           }
           return (

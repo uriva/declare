@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   computePercentDelta,
   computeYAxisScale,
+  detectWidgetPayloadError,
   extractDocumentWidgetCodes,
   formatMetricValue,
   formatUnambiguousDateLabel,
@@ -10,7 +11,10 @@ import {
   parseWidgetBlock,
   wrapChartLabel,
 } from "../src/lib/widgetSpec";
-import { executeSafescriptWidget } from "../worker/lib/widgets";
+import {
+  executeSafescriptWidget,
+  validateDocumentWidgetsStatic,
+} from "../worker/lib/widgets";
 
 describe("widgetSpec", () => {
   it("parses static JSON funnel widgets and selects the funnel motif", () => {
@@ -448,5 +452,119 @@ main = (stripe: string) => {
         vaultSecrets: [],
       }),
     ).rejects.toThrow(/Missing Vault secret: POSTHOG_TOKEN/i);
+  });
+
+  it("detects soft and explicit error payloads without false positives on healthy widgets", () => {
+    expect(
+      detectWidgetPayloadError({
+        value: "Error",
+        subtitle: "PostHog HTTP 500",
+        chart: "none",
+      }),
+    ).toBe("Error: PostHog HTTP 500");
+
+    expect(
+      detectWidgetPayloadError({
+        value: "Err",
+        subtitle: "PostHog 400",
+        chart: "none",
+      }),
+    ).toBe("Err: PostHog 400");
+
+    expect(
+      detectWidgetPayloadError({
+        error: 500,
+        body: "Internal Server Error",
+      }),
+    ).toBe("Widget error 500: Internal Server Error");
+
+    expect(
+      detectWidgetPayloadError({
+        value: "0 errors",
+        subtitle: "Last 24h",
+        chart: "none",
+      }),
+    ).toBeNull();
+
+    expect(
+      detectWidgetPayloadError({
+        value: "51",
+        subtitle: "Production errors this week",
+        chart: "line",
+        series: [{ label: "Dec 14", value: 51 }],
+      }),
+    ).toBeNull();
+
+    expect(
+      detectWidgetPayloadError({
+        value: "—",
+        chart: "none",
+      }),
+    ).toBeNull();
+  });
+
+  it("throws and scrubs secrets when a Safescript widget returns a soft error payload", async () => {
+    const code = `
+// secrets: ph=POSTHOG_PERSONAL_API_KEY
+main = (ph: string) => {
+  return { value: "Error", subtitle: "PostHog HTTP 403 for " + ph, chart: "none" };
+}
+`;
+    await expect(
+      executeSafescriptWidget({
+        code,
+        vaultSecrets: [
+          {
+            name: "POSTHOG_PERSONAL_API_KEY",
+            value: "phx_super_secret_token",
+            hosts: ["us.posthog.com"],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Error: PostHog HTTP 403 for [redacted]");
+  });
+
+  it("statically validates widget syntax, main entry, and Vault secret names without HTTP calls", () => {
+    const md = [
+      "# Goals",
+      "",
+      "```widget",
+      '{"title":"Static MRR","value":"$410"}',
+      "```",
+      "",
+      "```widget",
+      "// title: Bad Syntax",
+      "main = () => { return { value: ",
+      "```",
+      "",
+      "```widget",
+      "// title: Missing Main",
+      "helper = () => 1",
+      "```",
+      "",
+      "```widget",
+      "// title: Missing Secret",
+      "// secrets: ph=POSTHOG_PERSONAL_API_KEY",
+      'main = (ph: string) => { return { value: "10" }; }',
+      "```",
+      "",
+      "```widget",
+      "// title: Valid Live Widget",
+      "// secrets: stripe=STRIPE_API_KEY",
+      'main = (stripe: string) => { return { value: "$410" }; }',
+      "```",
+    ].join("\n");
+
+    const warnings = validateDocumentWidgetsStatic(md, ["STRIPE_API_KEY"]);
+    expect(warnings).toHaveLength(3);
+    expect(warnings[0]?.title).toBe("Bad Syntax");
+    expect(warnings[1]).toEqual({
+      title: "Missing Main",
+      error: 'Widget script must define a "main" function.',
+    });
+    expect(warnings[2]).toEqual({
+      title: "Missing Secret",
+      error: "Missing Vault secret: POSTHOG_PERSONAL_API_KEY.",
+    });
   });
 });

@@ -75,6 +75,7 @@ const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/(wake|claire\/wake)$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/widgets\/run$/ },
+  { method: "POST", match: /^\/api\/projects\/[^/]+\/graphs\/report-error$/ },
 ];
 
 export const isAllowedForHumanToken = (

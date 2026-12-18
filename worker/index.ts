@@ -105,7 +105,18 @@ import {
   parseHttpByteRange,
   saveProjectMedia,
 } from "./lib/media";
-import { runProjectDocumentWidget } from "./lib/widgets";
+import {
+  extractDocumentDiagramCodes,
+  parseDiagramBlock,
+} from "../src/lib/diagramSpec";
+import {
+  recordGraphFailureAndMaybeWake,
+  recordGraphSuccess,
+} from "./lib/graphHealth";
+import {
+  runProjectDocumentWidget,
+  WidgetExecutionError,
+} from "./lib/widgets";
 import {
   sanitizeReturnPath,
   buildOAuthAuthorizeUrl,
@@ -2432,13 +2443,70 @@ app.post("/api/projects/:id/widgets/run", async (c) => {
       code: body.code,
       forceRefresh: Boolean(body.forceRefresh),
     });
+    await recordGraphSuccess(c.env.DB, project.id, "widget", body.code);
     return c.json({ widget });
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof WidgetExecutionError) {
+      await recordGraphFailureAndMaybeWake(c.env, {
+        project,
+        kind: "widget",
+        code: body.code,
+        title: err.widgetTitle,
+        errorMessage: message,
+        actorEmail: c.get("userEmail"),
+        suppressWake: c.get("tokenScope") === "agent",
+      }).catch(() => undefined);
+    }
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.post("/api/projects/:id/graphs/report-error", async (c) => {
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    kind?: string;
+    code?: string;
+    error?: string;
+  };
+  if (
+    body.kind !== "mermaid" ||
+    typeof body.code !== "string" ||
+    !body.code.trim() ||
+    typeof body.error !== "string" ||
+    !body.error.trim()
+  ) {
     return c.json(
-      { error: err instanceof Error ? err.message : String(err) },
+      { error: "kind ('mermaid'), code, and error are required." },
       400,
     );
   }
+
+  const normalizedCode = body.code.replace(/\r\n/g, "\n").trim();
+  const latestDoc = await getLatestDocVersion(c.env.DB, project.id);
+  if (
+    !latestDoc ||
+    !extractDocumentDiagramCodes(latestDoc.content).includes(normalizedCode)
+  ) {
+    return c.json({
+      recorded: false,
+      woke: false,
+      reason: "not_in_latest_doc",
+    });
+  }
+
+  const { title } = parseDiagramBlock(normalizedCode);
+  const result = await recordGraphFailureAndMaybeWake(c.env, {
+    project,
+    kind: "mermaid",
+    code: normalizedCode,
+    title,
+    errorMessage: body.error,
+    actorEmail: c.get("userEmail"),
+    suppressWake: c.get("tokenScope") === "agent",
+  });
+  return c.json(result);
 });
 
 const handleManualWake = async (c: AppContext) => {

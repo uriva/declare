@@ -697,3 +697,53 @@ export const collapseDocumentWidgets = (
   );
   return { content, widgetCount };
 };
+
+const SOFT_ERROR_VALUE_RE =
+  /^(?:(?:api|http|query|fetch|request)\s+)?(?:err|error|failed)$/i;
+
+// Detect soft or explicit error payloads returned by Safescript widgets
+// (e.g. `{ value: "Error", subtitle: "PostHog HTTP 500" }` or `{ error: 500, body: ... }`)
+// so they are treated as failures instead of poisoning widget_cache.
+export const detectWidgetPayloadError = (
+  raw: unknown,
+  normalized?: WidgetMetricData,
+): string | null => {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>;
+    if (
+      rec.error !== undefined &&
+      rec.error !== null &&
+      rec.error !== false &&
+      String(rec.error).trim() !== "" &&
+      rec.value === undefined &&
+      rec.metric === undefined &&
+      rec.total === undefined &&
+      rec.count === undefined
+    ) {
+      const errStr = String(rec.error).trim().slice(0, 80);
+      const rawDetail = rec.message ?? rec.subtitle ?? rec.body;
+      const detail =
+        typeof rawDetail === "string" ? rawDetail.trim().slice(0, 160) : "";
+      const combined = detail
+        ? `Widget error ${errStr}: ${detail}`
+        : `Widget error: ${errStr}`;
+      return combined.slice(0, 240);
+    }
+  }
+
+  const data = normalized ?? normalizeWidgetData(raw);
+  const trimmedVal = data.value.trim();
+  if (
+    SOFT_ERROR_VALUE_RE.test(trimmedVal) &&
+    (!data.series || data.series.length === 0) &&
+    data.current == null &&
+    data.target == null
+  ) {
+    return (data.subtitle ? `${trimmedVal}: ${data.subtitle}` : trimmedVal).slice(
+      0,
+      240,
+    );
+  }
+
+  return null;
+};

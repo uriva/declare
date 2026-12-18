@@ -358,6 +358,17 @@ export const api = {
         body: JSON.stringify(input),
       },
     ),
+  reportGraphError: (
+    projectId: string,
+    input: { kind: "mermaid"; code: string; error: string },
+  ) =>
+    request<{ recorded: boolean; woke: boolean; reason: string }>(
+      `/api/projects/${projectId}/graphs/report-error`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
   wakeClaire: (projectId: string, prompt?: string) =>
     request<{ woken: boolean; message?: string; run?: AgentRun | null }>(
       `/api/projects/${projectId}/wake`,

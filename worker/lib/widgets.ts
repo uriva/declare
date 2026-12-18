@@ -1,8 +1,10 @@
 import { builtinUnaryFields, interpret, parse, tokenize } from "@uri/safescript";
 import type { Env } from "../types";
 import {
+  detectWidgetPayloadError,
   extractDocumentWidgetCodes,
   normalizeWidgetData,
+  parseWidgetBlock,
   parseWidgetDirectives,
   type WidgetMetricData,
 } from "../../src/lib/widgetSpec";
@@ -12,8 +14,23 @@ import { resolveVaultSecretsWithOAuthRefresh } from "./oauth";
 import { getLatestDocVersion } from "./store";
 
 const MAX_HTTP_CALLS = 6;
-const HTTP_TIMEOUT_MS = 8_000;
+const HTTP_TIMEOUT_MS = 15_000;
 const ALLOWED_METHODS = new Set(["GET", "POST"]);
+
+export class WidgetExecutionError extends Error {
+  readonly codeHash: string;
+  readonly widgetTitle: string | null;
+
+  constructor(
+    message: string,
+    meta: { codeHash: string; widgetTitle: string | null },
+  ) {
+    super(message);
+    this.name = "WidgetExecutionError";
+    this.codeHash = meta.codeHash;
+    this.widgetTitle = meta.widgetTitle;
+  }
+}
 
 export const scrubSecretsFromString = (
   text: string,
@@ -220,7 +237,12 @@ export const executeSafescriptWidget = async (input: {
       fetch: guardedFetch,
     });
     const normalized = normalizeWidgetData(rawOutput, directives);
-    return scrubWidgetData(normalized, secretValues);
+    const scrubbed = scrubWidgetData(normalized, secretValues);
+    const payloadError = detectWidgetPayloadError(rawOutput, scrubbed);
+    if (payloadError) {
+      throw new Error(scrubSecretsFromString(payloadError, secretValues));
+    }
+    return scrubbed;
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
     throw new Error(scrubSecretsFromString(rawMsg, secretValues));
@@ -271,7 +293,9 @@ export const runProjectDocumentWidget = async (
           const parsed = JSON.parse(
             String((cached as Record<string, unknown>).result_json),
           ) as WidgetMetricData;
-          return { ...parsed, fetchedAt, cached: true };
+          if (!detectWidgetPayloadError(parsed, parsed)) {
+            return { ...parsed, fetchedAt, cached: true };
+          }
         } catch {
           // fall through to re-run
         }
@@ -280,31 +304,39 @@ export const runProjectDocumentWidget = async (
   }
 
   const masterSecret = env.VAULT_ENCRYPTION_KEY || env.AUTH_SECRET || "";
-  let vaultSecrets: Array<{ name: string; value: string; hosts: string[] }> = [];
-  if (masterSecret) {
-    const referencedNames = new Set(
-      Object.values(directives.secrets).map((n) => n.toLowerCase()),
-    );
-    const resolved = await resolveVaultSecretsWithOAuthRefresh({
-      db: env.DB,
-      masterSecret,
-      projectId: input.projectId,
-      referencedNames,
+  let result: WidgetMetricData;
+  try {
+    let vaultSecrets: Array<{ name: string; value: string; hosts: string[] }> = [];
+    if (masterSecret) {
+      const referencedNames = new Set(
+        Object.values(directives.secrets).map((n) => n.toLowerCase()),
+      );
+      const resolved = await resolveVaultSecretsWithOAuthRefresh({
+        db: env.DB,
+        masterSecret,
+        projectId: input.projectId,
+        referencedNames,
+        baseFetch,
+      });
+      if (!resolved.ok) {
+        throw new Error(
+          `OAuth token refresh failed for ${resolved.secretName}: ${resolved.error}`,
+        );
+      }
+      vaultSecrets = resolved.vaultSecrets;
+    }
+
+    result = await executeSafescriptWidget({
+      code: normalizedCode,
+      vaultSecrets,
       baseFetch,
     });
-    if (!resolved.ok) {
-      throw new Error(
-        `OAuth token refresh failed for ${resolved.secretName}: ${resolved.error}`,
-      );
-    }
-    vaultSecrets = resolved.vaultSecrets;
+  } catch (err) {
+    throw new WidgetExecutionError(
+      err instanceof Error ? err.message : String(err),
+      { codeHash, widgetTitle: directives.title },
+    );
   }
-
-  const result = await executeSafescriptWidget({
-    code: normalizedCode,
-    vaultSecrets,
-    baseFetch,
-  });
 
   const payload: WidgetMetricData = {
     ...result,
@@ -324,4 +356,61 @@ export const runProjectDocumentWidget = async (
     .catch(() => undefined);
 
   return payload;
+};
+
+/** Synchronously validate Safescript widget syntax and Vault secret references without executing HTTP calls. */
+export const validateDocumentWidgetsStatic = (
+  markdown: string,
+  availableVaultSecretNames: string[],
+): Array<{ title: string | null; error: string }> => {
+  const knownLower = new Set(
+    availableVaultSecretNames.map((n) => n.toLowerCase()),
+  );
+  const warnings: Array<{ title: string | null; error: string }> = [];
+
+  for (const code of extractDocumentWidgetCodes(markdown)) {
+    const parsedBlock = parseWidgetBlock(code);
+    if (parsedBlock.kind === "static") continue;
+    const title = parsedBlock.directives.title;
+    try {
+      const tokens = tokenize(parsedBlock.code);
+      if (tokens.some((t) => t.kind === "import")) {
+        warnings.push({
+          title,
+          error: "Widget scripts cannot use import statements.",
+        });
+        continue;
+      }
+      const program = parse(tokens, builtinUnaryFields);
+      const entry = program.functions.find((f) => f.name === "main");
+      if (!entry) {
+        warnings.push({
+          title,
+          error: 'Widget script must define a "main" function.',
+        });
+        continue;
+      }
+      const missing: string[] = [];
+      for (const param of entry.params) {
+        const requested =
+          parsedBlock.directives.secrets[param.name] ?? param.name;
+        if (!knownLower.has(requested.toLowerCase())) {
+          missing.push(requested);
+        }
+      }
+      if (missing.length > 0) {
+        warnings.push({
+          title,
+          error: `Missing Vault secret${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}.`,
+        });
+      }
+    } catch (err) {
+      warnings.push({
+        title,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return warnings;
 };

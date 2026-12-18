@@ -39,3 +39,20 @@ export const parseDiagramBlock = (rawCode: string): ParsedDiagramBlock => {
     code: kept.join("\n").trim(),
   };
 };
+
+const createDiagramBlockRegex = () =>
+  /```(?:mermaid|diagram)\s*\n([\s\S]*?)```/gi;
+
+// Extract all normalized ```mermaid / ```diagram blocks from a Markdown document
+// so the Worker only records client-reported diagram failures committed to the latest doc.
+export const extractDocumentDiagramCodes = (markdown: string): string[] => {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const blocks: string[] = [];
+  const re = createDiagramBlockRegex();
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(normalized)) !== null) {
+    const body = match[1].trim();
+    if (body) blocks.push(body);
+  }
+  return blocks;
+};
