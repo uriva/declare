@@ -3129,7 +3129,6 @@ export const App = () => {
                       projectId,
                       (cached) => applyServerReplyToDetail(cached, serverInput),
                     );
-                    flash("Replied");
                     void loadDetail(projectId, false).catch(() => {});
                     void loadProjects().catch(() => {});
                   } catch (err) {
