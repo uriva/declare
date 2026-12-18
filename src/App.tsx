@@ -265,6 +265,9 @@ export const App = () => {
   const [deletingProject, setDeletingProject] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [togglingPause, setTogglingPause] = useState(false);
+  const [reconnectingWatcherProjectId, setReconnectingWatcherProjectId] =
+    useState<string | null>(null);
+  const reconnectingWatcherTimerRef = useRef<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showTour, setShowTour] = useState(false);
@@ -718,6 +721,39 @@ export const App = () => {
   const hasRunningAgents =
     detail?.runs.some((r) => isRunActive(r, clockNow)) ?? false;
 
+  const isWaitingForWatcher = Boolean(
+    selectedId &&
+      !isCrossProjectView &&
+      reconnectingWatcherProjectId === selectedId &&
+      detail?.project.id === selectedId &&
+      detail.project.status === "active" &&
+      (detail.connectedWatchers?.length ?? 0) === 0,
+  );
+
+  useEffect(() => {
+    if (!reconnectingWatcherProjectId) return;
+    if (
+      detail?.project.id === reconnectingWatcherProjectId &&
+      ((detail.connectedWatchers?.length ?? 0) > 0 ||
+        detail.project.status !== "active")
+    ) {
+      if (reconnectingWatcherTimerRef.current != null) {
+        window.clearTimeout(reconnectingWatcherTimerRef.current);
+        reconnectingWatcherTimerRef.current = null;
+      }
+      setReconnectingWatcherProjectId(null);
+    }
+  }, [reconnectingWatcherProjectId, detail]);
+
+  useEffect(() => {
+    return () => {
+      if (reconnectingWatcherTimerRef.current != null) {
+        window.clearTimeout(reconnectingWatcherTimerRef.current);
+        reconnectingWatcherTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const upcomingWakeups = useMemo(
     () =>
       detail
@@ -915,7 +951,11 @@ export const App = () => {
     }
 
     if (!selectedId) return;
-    const intervalMs = hasRunningAgents ? 2000 : 4000;
+    const intervalMs = isWaitingForWatcher
+      ? 1000
+      : hasRunningAgents
+        ? 2000
+        : 4000;
     const timer = setInterval(() => {
       if (document.visibilityState === "hidden") return;
       refreshActiveProject(selectedId);
@@ -941,6 +981,7 @@ export const App = () => {
     selectedId,
     isCrossProjectView,
     hasRunningAgents,
+    isWaitingForWatcher,
     refreshActiveProject,
     loadProjects,
     loadUnifiedFeed,
@@ -1522,6 +1563,23 @@ export const App = () => {
     setTogglingPause(true);
     try {
       await api.updateSettings(targetProjectId, { status: nextStatus });
+      if (reconnectingWatcherTimerRef.current != null) {
+        window.clearTimeout(reconnectingWatcherTimerRef.current);
+        reconnectingWatcherTimerRef.current = null;
+      }
+      if (nextStatus === "active") {
+        setReconnectingWatcherProjectId(targetProjectId);
+        reconnectingWatcherTimerRef.current = window.setTimeout(() => {
+          reconnectingWatcherTimerRef.current = null;
+          setReconnectingWatcherProjectId((cur) =>
+            cur === targetProjectId ? null : cur,
+          );
+        }, 10_000);
+      } else {
+        setReconnectingWatcherProjectId((cur) =>
+          cur === targetProjectId ? null : cur,
+        );
+      }
       await Promise.all([
         loadProjects(),
         selectedId === targetProjectId
@@ -2065,7 +2123,9 @@ export const App = () => {
                 title={
                   (activeDetail?.connectedWatchers?.length ?? 0) > 0
                     ? `Agent connected (${activeDetail!.connectedWatchers!.map((w) => w.label).join(", ")})`
-                    : "No agent connected — click to connect"
+                    : isWaitingForWatcher
+                      ? "Checking for connected agent…"
+                      : "No agent connected — click to connect"
                 }
                 aria-label="Connect agent"
               >
@@ -2076,7 +2136,9 @@ export const App = () => {
                     className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
                       (activeDetail.connectedWatchers?.length ?? 0) > 0
                         ? "bg-emerald-500"
-                        : "bg-amber-500"
+                        : isWaitingForWatcher
+                          ? "bg-neutral-400 animate-pulse"
+                          : "bg-amber-500"
                     }`}
                   />
                 )}
@@ -2615,7 +2677,24 @@ export const App = () => {
       {project &&
         activeDetail &&
         project.status === "active" &&
-        (activeDetail.connectedWatchers?.length ?? 0) === 0 && (
+        (activeDetail.connectedWatchers?.length ?? 0) === 0 &&
+        (isWaitingForWatcher ? (
+          <div
+            className={`px-4 bg-neutral-50/90 dark:bg-neutral-900/60 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0 transition-[max-height,opacity,padding] duration-200 motion-reduce:transition-none sm:max-h-none sm:py-2 sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-200/80 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+              isMobileChromeCollapsed
+                ? "max-h-0 py-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
+                : "max-h-28 py-2 opacity-100 border-b border-neutral-200/80 dark:border-neutral-800/80"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
+              <Loader2
+                className="w-3.5 h-3.5 animate-spin text-neutral-500 dark:text-neutral-400 shrink-0"
+                aria-hidden="true"
+              />
+              Checking for a connected agent…
+            </span>
+          </div>
+        ) : (
           <div
             className={`px-4 bg-amber-50/70 dark:bg-amber-950/20 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0 transition-[max-height,opacity,padding] duration-200 motion-reduce:transition-none sm:max-h-none sm:py-2 sm:opacity-100 sm:overflow-visible sm:border-b sm:border-amber-200/80 sm:dark:border-amber-900/50 sm:pointer-events-auto ${
               isMobileChromeCollapsed
@@ -2635,7 +2714,7 @@ export const App = () => {
               Connect agent
             </button>
           </div>
-        )}
+        ))}
 
       {/* Floating minimal toast */}
       {statusNotice && (
@@ -3365,6 +3444,7 @@ export const App = () => {
           viewerRole={detail?.viewerRole ?? "admin"}
           locks={detail?.locks ?? []}
           connectedWatchers={detail?.connectedWatchers ?? []}
+          checkingConnection={isWaitingForWatcher}
           webhooks={detail?.webhooks ?? []}
           schedules={detail?.schedules ?? []}
           onClose={() => setShowConnectAgentModal(false)}

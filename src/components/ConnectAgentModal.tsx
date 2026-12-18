@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Loader2,
   Lock,
   Plus,
   Terminal,
@@ -35,6 +36,7 @@ interface ConnectAgentModalProps {
   viewerRole?: ProjectMemberRole;
   locks: ProjectLock[];
   connectedWatchers: AgentWatcher[];
+  checkingConnection?: boolean;
   webhooks: ProjectWebhook[];
   schedules: ProjectSchedule[];
   onClose: () => void;
@@ -107,6 +109,7 @@ export const ConnectAgentModal = ({
   viewerRole = "admin",
   locks,
   connectedWatchers,
+  checkingConnection = false,
   webhooks,
   schedules,
   onClose,
@@ -355,20 +358,27 @@ export const ConnectAgentModal = ({
                   Connect agent &amp; API
                 </h2>
                 <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      connectedWatchers.length > 0
-                        ? "bg-emerald-500"
-                        : "bg-amber-500"
-                    }`}
-                  />
                   {connectedWatchers.length > 0 ? (
-                    <span className="truncate text-emerald-700 dark:text-emerald-300">
-                      Claire connected (
-                      {connectedWatchers.map((w) => w.label).join(", ")})
-                    </span>
+                    <>
+                      <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-emerald-500" />
+                      <span className="truncate text-emerald-700 dark:text-emerald-300">
+                        Claire connected (
+                        {connectedWatchers.map((w) => w.label).join(", ")})
+                      </span>
+                    </>
+                  ) : checkingConnection ? (
+                    <>
+                      <Loader2
+                        className="w-3 h-3 animate-spin text-neutral-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Checking for connected agent…</span>
+                    </>
                   ) : (
-                    <span>No orchestrator connected</span>
+                    <>
+                      <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-500" />
+                      <span>No orchestrator connected</span>
+                    </>
                   )}
                 </div>
               </div>
