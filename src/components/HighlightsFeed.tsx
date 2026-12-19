@@ -96,7 +96,7 @@ export const HighlightsFeed = ({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenProject?.(item.projectId, "highlights");
+                    onOpenProject?.(item.projectId, "doc");
                   }}
                   className="font-medium text-neutral-900 dark:text-neutral-100 hover:underline cursor-pointer truncate max-w-[160px]"
                 >
@@ -224,7 +224,7 @@ export const HighlightsFeed = ({
                                   onClick={() =>
                                     onOpenProject?.(
                                       cluster.projectId,
-                                      "highlights",
+                                      "doc",
                                     )
                                   }
                                   className="font-medium text-neutral-900 dark:text-neutral-100 hover:underline cursor-pointer truncate max-w-[180px]"

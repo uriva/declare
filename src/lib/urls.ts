@@ -1,4 +1,4 @@
-export type WorkspaceTab = "highlights" | "doc" | "issues" | "vault" | "events";
+export type WorkspaceTab = "doc" | "issues" | "vault" | "events";
 
 export const HIGHLIGHTS_FEED_PATH = "/highlights";
 
@@ -70,7 +70,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
     const tab: WorkspaceTab =
       seg === "log"
         ? "events"
-        : seg === "state" || seg === "doc"
+        : seg === "highlights" || seg === "state" || seg === "doc"
           ? "doc"
           : (seg as WorkspaceTab);
     const docPage = tab === "doc" ? params.get("page")?.trim() || null : null;
@@ -104,7 +104,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
   if (projectMatch) {
     return {
       projectRef: decodeURIComponent(projectMatch[1]),
-      tab: "highlights",
+      tab: "doc",
       issueNumber: null,
       docPage: null,
       docVersion: null,
@@ -116,7 +116,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
   const issueNumber = parsePositiveInt(params.get("issue"));
   return {
     projectRef,
-    tab: issueNumber != null ? "issues" : "highlights",
+    tab: issueNumber != null ? "issues" : "doc",
     issueNumber,
     docPage: null,
     docVersion: null,
@@ -126,7 +126,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
 
 export const buildProjectPath = (
   projectSlug: string,
-  tab: WorkspaceTab = "highlights",
+  tab: WorkspaceTab = "doc",
   opts?: {
     docPage?: string | null;
     docVersion?: number | null;
@@ -134,7 +134,6 @@ export const buildProjectPath = (
   },
 ): string => {
   const base = `/projects/${encodeURIComponent(projectSlug)}`;
-  if (tab === "highlights") return base;
   if (tab === "doc") {
     const qs = new URLSearchParams();
     if (opts?.docPage?.trim()) qs.set("page", opts.docPage.trim());

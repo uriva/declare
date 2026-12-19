@@ -79,9 +79,8 @@ import {
   AssignedIssuesPage,
   type CrossProjectTab,
 } from "./components/AssignedIssuesPage";
-import { HighlightsFeed } from "./components/HighlightsFeed";
 import { DocumentPane } from "./components/DocumentPane";
-import { DocumentSideLog } from "./components/DocumentSideLog";
+import { DocumentSideHighlights } from "./components/DocumentSideHighlights";
 import { NextWakeupBadge } from "./components/NextWakeupBadge";
 import { IssuesTab } from "./components/IssuesTab";
 import { VaultTab } from "./components/VaultTab";
@@ -167,7 +166,7 @@ export const App = () => {
       ? parseRoute(window.location.pathname, window.location.search)
       : {
           projectRef: null,
-          tab: "highlights" as WorkspaceTab,
+          tab: "doc" as WorkspaceTab,
           issueNumber: null,
           docPage: null,
           docVersion: null,
@@ -1652,7 +1651,7 @@ export const App = () => {
       setDetail(null);
       setDetailError(null);
       setDraft("");
-      setActiveTab("highlights");
+      setActiveTab("doc");
       setSelectedIssueNumber(null);
       const res = await api.listProjects();
       setProjects(res.projects);
@@ -1666,7 +1665,7 @@ export const App = () => {
       }
       setSelectedId(next?.id ?? null);
       if (next) {
-        syncUrl(next.slug, "highlights", null, "replace");
+        syncUrl(next.slug, "doc", null, "replace");
       } else if (typeof window !== "undefined") {
         window.history.replaceState(null, "", "/");
       }
@@ -1724,7 +1723,7 @@ export const App = () => {
 
   const handleSelectProject = (
     nextId: string | null,
-    targetTab: WorkspaceTab = "highlights",
+    targetTab: WorkspaceTab = "doc",
   ) => {
     setIsCrossProjectView(false);
     setDetailError(null);
@@ -1933,7 +1932,7 @@ export const App = () => {
     setDetail(null);
     setDetailError(null);
     setDraft("");
-    setActiveTab("highlights");
+    setActiveTab("doc");
     setSelectedIssueNumber(null);
     setSelectedDocPage(null);
     setSelectedDocVersion(null);
@@ -2761,7 +2760,7 @@ export const App = () => {
             void loadUnifiedFeed(nextLimit, { loadingMore: true });
           }}
           onOpenFeedProject={(targetProjectId, tab) =>
-            handleSelectProject(targetProjectId, tab ?? "highlights")
+            handleSelectProject(targetProjectId, tab ?? "doc")
           }
           onOpenFeedItem={handleOpenHighlightItem}
           onPrefetchFeedItem={(item) =>
@@ -2825,15 +2824,6 @@ export const App = () => {
               <div className="flex items-center gap-0.5 sm:gap-1 flex-nowrap overflow-x-auto no-scrollbar min-w-0">
                 {(
                   [
-                    {
-                      id: "highlights" as const,
-                      label: "Highlights",
-                      badge: null,
-                      emphasizeBadge: false,
-                      hasNotificationDot: false,
-                      hasActiveDot: false,
-                      title: undefined as string | undefined,
-                    },
                     {
                       id: "doc" as const,
                       label: "State",
@@ -3012,21 +3002,6 @@ export const App = () => {
 
           {/* Single active view */}
           <main className="flex-1 min-h-0">
-            {activeTab === "highlights" && (
-              <HighlightsFeed
-                mode="project"
-                items={projectFeedItems}
-                onOpenItem={handleOpenHighlightItem}
-                onOpenProject={(targetProjectId, tab) => {
-                  if (targetProjectId === project.id && tab) {
-                    navigateTab(tab);
-                  } else {
-                    handleSelectProject(targetProjectId, tab ?? "highlights");
-                  }
-                }}
-              />
-            )}
-
             {activeTab === "doc" && (
               <div className="flex h-full min-h-0">
                 <div className="flex-1 min-w-0 h-full">
@@ -3080,20 +3055,18 @@ export const App = () => {
                     }}
                   />
                 </div>
-                <DocumentSideLog
+                <DocumentSideHighlights
                   runs={activeDetail.runs}
-                  events={activeDetail.events}
-                  highlights={activeDetail.highlights}
-                  movieHighlights={activeDetail.movieHighlights}
+                  items={projectFeedItems}
                   projectStatus={project.status}
                   nextWakeup={upcomingWakeups[0] ?? null}
+                  onOpenItem={handleOpenHighlightItem}
                   onOpenIssueNumber={(num) => {
                     setActiveTab("issues");
                     setSelectedIssueNumber(num);
                     syncUrl(project.slug, "issues", num, "push");
                     refreshActiveProject(project.id);
                   }}
-                  onOpenFullLog={() => navigateTab("events")}
                 />
               </div>
             )}

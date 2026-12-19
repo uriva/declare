@@ -32,11 +32,11 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
   },
   {
     id: "highlights",
-    targets: ["tab-highlights"],
+    targets: ["side-highlights"],
     title: "Highlights feed",
     description:
       "Track state document edits, wins, lowlights, notable fixes, campaigns, and theses in one reverse-chronological project feed.",
-    preferredPlacement: "bottom",
+    preferredPlacement: "left",
   },
   {
     id: "issues",
@@ -56,11 +56,11 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
   },
   {
     id: "log",
-    targets: ["side-log", "tab-events"],
+    targets: ["tab-events"],
     title: "Live Log",
     description:
       "Follow your agent in real time — active work, document edits, checks, webhooks, and scheduled wakeups are all recorded here.",
-    preferredPlacement: "left",
+    preferredPlacement: "bottom",
   },
   {
     id: "ask-claire",
