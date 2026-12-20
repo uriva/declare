@@ -117,6 +117,12 @@ import {
   runProjectDocumentWidget,
   WidgetExecutionError,
 } from "./lib/widgets";
+import {
+  collectProjectWidgetFacts,
+  ModelExecutionError,
+  runProjectDocumentModel,
+} from "./lib/models";
+import { parseModelDirectives } from "../src/lib/modelSpec";
 import type { WidgetRangeInput } from "../src/lib/widgetSpec";
 import {
   sanitizeReturnPath,
@@ -2426,6 +2432,107 @@ app.post("/api/projects/:id/doc", async (c) => {
     },
     201,
   );
+});
+
+app.get("/api/projects/:id/models/facts", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const rawFilter = c.req.query("widgets")?.trim();
+  const filterTitles = rawFilter
+    ? rawFilter.split(",").map((s) => s.trim()).filter(Boolean)
+    : null;
+  const factsBundle = await collectProjectWidgetFacts(
+    c.env,
+    access.project.id,
+    filterTitles,
+  );
+  return c.json(factsBundle);
+});
+
+app.post("/api/projects/:id/models/run", async (c) => {
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    code?: string;
+    forceRefresh?: boolean;
+  };
+  if (typeof body.code !== "string" || !body.code.trim()) {
+    return c.json({ error: "Model code is required" }, 400);
+  }
+  try {
+    const { model, cached } = await runProjectDocumentModel(c.env, {
+      projectId: project.id,
+      code: body.code,
+      forceRefresh: Boolean(body.forceRefresh),
+    });
+    const hasHardError =
+      model.audit.errorCount > 0 || model.audit.unregisteredAxioms.length > 0;
+    if (hasHardError) {
+      const firstErr =
+        model.diagnostics.find((d) => d.severity === "error")?.message ||
+        (model.audit.unregisteredAxioms.length > 0
+          ? `Unregistered assumption(s): ${model.audit.unregisteredAxioms.join(", ")}`
+          : "Model verification failed");
+      await recordGraphFailureAndMaybeWake(c.env, {
+        project,
+        kind: "model",
+        code: body.code,
+        title: model.title,
+        errorMessage: firstErr,
+        actorEmail: c.get("userEmail"),
+        suppressWake: c.get("tokenScope") === "agent",
+      }).catch(() => undefined);
+    } else {
+      await recordGraphSuccess(c.env.DB, project.id, "model", body.code);
+    }
+    return c.json({ model, cached });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof ModelExecutionError) {
+      await recordGraphFailureAndMaybeWake(c.env, {
+        project,
+        kind: "model",
+        code: body.code,
+        title: err.modelTitle,
+        errorMessage: message,
+        actorEmail: c.get("userEmail"),
+        suppressWake: c.get("tokenScope") === "agent",
+      }).catch(() => undefined);
+    }
+    return c.json({ error: message }, 400);
+  }
+});
+
+app.post("/api/projects/:id/models/check", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const { project, role } = access;
+  const isAgent = c.get("tokenScope") === "agent";
+  if (!isAgent && role !== "admin") {
+    return c.json({ error: "Only project admins or agents can check draft models" }, 403);
+  }
+  if (project.status === "killed") {
+    return c.json({ error: "Cannot check models on a killed project" }, 400);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { code?: string };
+  if (typeof body.code !== "string" || !body.code.trim()) {
+    return c.json({ error: "Model code is required" }, 400);
+  }
+  try {
+    const { model } = await runProjectDocumentModel(c.env, {
+      projectId: project.id,
+      code: body.code,
+      allowDraft: true,
+      forceRefresh: true,
+    });
+    return c.json({
+      model,
+      directives: parseModelDirectives(body.code),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return c.json({ error: message }, 400);
+  }
 });
 
 app.post("/api/projects/:id/widgets/run", async (c) => {

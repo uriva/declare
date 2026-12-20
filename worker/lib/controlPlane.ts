@@ -62,7 +62,7 @@ const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   { method: "GET", match: /^\/api\/highlights$/ },
   { method: "GET", match: /^\/api\/projects$/ },
   { method: "GET", match: /^\/api\/projects\/[^/]+$/ },
-  { method: "GET", match: /^\/api\/projects\/[^/]+\/(state|doc|highlights|media)$/ },
+  { method: "GET", match: /^\/api\/projects\/[^/]+\/(state|doc|highlights|media|models\/facts)$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/(doc|highlights|media)$/ },
   { method: "GET", match: /^\/api\/projects\/[^/]+\/media\/[^/]+$/ },
   { method: "HEAD", match: /^\/api\/projects\/[^/]+\/media\/[^/]+$/ },
@@ -75,6 +75,7 @@ const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/(wake|claire\/wake)$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/widgets\/run$/ },
+  { method: "POST", match: /^\/api\/projects\/[^/]+\/models\/run$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/graphs\/report-error$/ },
 ];
 

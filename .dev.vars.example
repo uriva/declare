@@ -20,3 +20,7 @@ ADMIN_EMAIL=you@example.com
 # STRIPE_SECRET_KEY=
 # STRIPE_WEBHOOK_SECRET=
 # UNLIMITED_EMAILS=
+
+# Optional: LeanWarp hosted verification for ```model blocks (server-side only)
+# LEANWARP_API_KEY=
+# LEANWARP_BASE_URL=https://api.isagoge.in/v1/leanwarp

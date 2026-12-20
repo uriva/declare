@@ -63,6 +63,7 @@ export interface WidgetMetricData {
   fillMissingDays?: boolean;
   supportsServerRange?: boolean;
   appliedRange?: WidgetAppliedRange | null;
+  facts?: Record<string, number>;
   fetchedAt?: number;
   cached?: boolean;
 }
@@ -822,6 +823,17 @@ export const normalizeWidgetData = (
     }
   }
 
+  let facts: Record<string, number> | undefined;
+  if (obj.facts && typeof obj.facts === "object" && !Array.isArray(obj.facts)) {
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(obj.facts as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        clean[k] = v;
+      }
+    }
+    if (Object.keys(clean).length > 0) facts = clean;
+  }
+
   return {
     title,
     value,
@@ -843,6 +855,7 @@ export const normalizeWidgetData = (
     ...(fillMissingDays ? { fillMissingDays } : {}),
     ...(supportsServerRange ? { supportsServerRange } : {}),
     ...(appliedRange ? { appliedRange } : {}),
+    ...(facts ? { facts } : {}),
   };
 };
 
@@ -1247,4 +1260,44 @@ export const detectWidgetPayloadError = (
   }
 
   return null;
+};
+
+const toSafeFactKey = (raw: string): string => {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
+  if (!cleaned) return "";
+  const safe = /^[a-z]/.test(cleaned) ? cleaned : `f_${cleaned}`;
+  return safe.startsWith("live_") ? safe : `live_${safe}`;
+};
+
+// Extract rounded non-negative integer facts from a widget result so Safescript
+// widgets can feed live numbers directly into Lean ```model blocks as `Nat` defs.
+export const extractWidgetNumericFacts = (
+  widgetTitle: string | null,
+  data: WidgetMetricData,
+): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (data.facts && typeof data.facts === "object") {
+    for (const [k, v] of Object.entries(data.facts)) {
+      if (typeof v !== "number" || !Number.isFinite(v) || v < 0) continue;
+      const key = toSafeFactKey(k);
+      if (key) out[key] = Math.round(v);
+    }
+  }
+  if (
+    widgetTitle &&
+    typeof data.current === "number" &&
+    Number.isFinite(data.current) &&
+    data.current >= 0
+  ) {
+    const widgetKey = toSafeFactKey(`widget_${widgetTitle}`);
+    if (widgetKey && out[widgetKey] === undefined) {
+      out[widgetKey] = Math.round(data.current);
+    }
+  }
+  return out;
 };

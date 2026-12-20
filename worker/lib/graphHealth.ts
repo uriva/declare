@@ -5,6 +5,7 @@ import type {
   Project,
 } from "../../src/types";
 import { extractDocumentDiagramCodes } from "../../src/lib/diagramSpec";
+import { extractDocumentModelCodes } from "../../src/lib/modelSpec";
 import { extractDocumentWidgetCodes } from "../../src/lib/widgetSpec";
 import { getProjectAgentState } from "./controlPlane";
 import { sha256Hex } from "./crypto";
@@ -240,8 +241,8 @@ export const recordGraphFailureAndMaybeWake = async (
     `Error: ${cleanError}`,
     `Consecutive failures: ${consecutiveFailures}.`,
     "",
-    "Run `dcl state` (inspect `brokenGraphs`) and `dcl doc read` to examine every failing widget or Mermaid block.",
-    "Fix broken Safescript/Mermaid blocks with `dcl doc update` and verify live widgets via `POST /api/projects/:id/widgets/run` (or open a short human-assigned issue if a Vault secret is missing or needs re-auth).",
+    "Run `dcl state` (inspect `brokenGraphs`) and `dcl doc read` to examine every failing widget, model, or Mermaid block.",
+    "Fix broken Safescript/model/Mermaid blocks with `dcl doc update` and verify via `POST /api/projects/:id/widgets/run` or `dcl model check` (or open a short human-assigned issue if a Vault secret is missing or needs re-auth).",
   ].join("\n");
 
   const wakeRes = await wakeProjectAgents(env, input.project, {
@@ -281,6 +282,9 @@ export const listActiveGraphFailures = async (
   for (const code of extractDocumentDiagramCodes(latestDocContent)) {
     committedHashes.add(await computeGraphHash("mermaid", code));
   }
+  for (const code of extractDocumentModelCodes(latestDocContent)) {
+    committedHashes.add(await computeGraphHash("model", code));
+  }
   if (committedHashes.size === 0) return [];
 
   const queryRes = await db
@@ -301,7 +305,8 @@ export const listActiveGraphFailures = async (
       continue;
     }
     const rawKind = String(raw.kind ?? "widget");
-    const kind: BrokenGraphKind = rawKind === "mermaid" ? "mermaid" : "widget";
+    const kind: BrokenGraphKind =
+      rawKind === "mermaid" ? "mermaid" : rawKind === "model" ? "model" : "widget";
     out.push({
       kind,
       title: raw.title != null ? String(raw.title) : null,

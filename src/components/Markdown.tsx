@@ -8,9 +8,11 @@ import { rewriteIssueRefs } from "../lib/issueRefs";
 import { normalizeAgentMarkdown } from "../lib/markdownNormalize";
 import { buildIssuePath } from "../lib/urls";
 import { DIAGRAM_LANG_RE } from "../lib/diagramSpec";
+import { MODEL_LANG_RE } from "../lib/modelSpec";
 import { DiagramBlock } from "./DiagramBlock";
 import { MediaBlock } from "./MediaBlock";
 import { MetricWidget } from "./MetricWidget";
+import { ModelBlock } from "./ModelBlock";
 
 const WIDGET_LANG_RE = /^language-(widget|safescript-widget|metric)$/i;
 const REMARK_PLUGINS = [remarkGfm];
@@ -341,6 +343,19 @@ export const Markdown = ({
                   projectId={
                     ctxRef.current.isDoc ? ctxRef.current.projectId : undefined
                   }
+                />
+              );
+            }
+            if (MODEL_LANG_RE.test(lang)) {
+              const rawCode = Array.isArray(props.children)
+                ? props.children.join("")
+                : String(props.children ?? "");
+              return (
+                <ModelBlock
+                  rawCode={rawCode}
+                  projectId={ctxRef.current.projectId}
+                  projectSlug={ctxRef.current.projectSlug}
+                  onOpenIssueNumber={ctxRef.current.onOpenIssueNumber}
                 />
               );
             }

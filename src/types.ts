@@ -614,7 +614,7 @@ export interface ProjectDetail {
   usage?: ProjectUsageSummary;
 }
 
-export type BrokenGraphKind = "widget" | "mermaid";
+export type BrokenGraphKind = "widget" | "mermaid" | "model";
 
 export interface BrokenGraphSummary {
   kind: BrokenGraphKind;
@@ -624,4 +624,113 @@ export interface BrokenGraphSummary {
   consecutiveFailures: number;
   firstFailedAt: number;
   lastFailedAt: number;
+}
+
+export type ModelNodeKind =
+  | "goal"
+  | "lemma"
+  | "live_fact"
+  | "verified_fact"
+  | "bet"
+  | "gap"
+  | "constraint"
+  | "diagnosis"
+  | "alt_path";
+
+export type ModelNodeStatus =
+  | "live_verified"
+  | "proved"
+  | "proved_diagnosis"
+  | "open_gap"
+  | "untested_bet"
+  | "incomplete"
+  | "depends_on_bets"
+  | "compile_error";
+
+export type ModelSummaryStatus =
+  | "on_track"
+  | "conditional_on_assumptions"
+  | "in_progress"
+  | "needs_attention";
+
+export interface ModelDiagnostic {
+  severity: "error" | "warning" | "info";
+  message: string;
+  line?: number | null;
+  column?: number | null;
+  file?: string | null;
+}
+
+export interface ModelNode {
+  id: string;
+  shortName: string;
+  kind: ModelNodeKind;
+  title: string;
+  detail: string;
+  issue: number | null;
+  widget: string | null;
+  observed: string | null;
+  target: string | null;
+  risk: "high" | "medium" | "low" | null;
+  status: ModelNodeStatus;
+  isAxiom: boolean;
+  usesSorry: boolean;
+  transitiveAxioms: string[];
+  children: string[];
+  leanType: string;
+  leanSource: string;
+  openGoal?: string | null;
+}
+
+export interface ModelAudit {
+  rootId: string | null;
+  altRootId: string | null;
+  summaryStatus: ModelSummaryStatus;
+  rootUsesSorry: boolean;
+  openGaps: string[];
+  openGapCount: number;
+  bets: string[];
+  betCount: number;
+  diagnoses: string[];
+  diagnosisCount: number;
+  unregisteredAxioms: string[];
+  liveVerifiedCount: number;
+  provedCount: number;
+  errorCount: number;
+  leanToolchain: string;
+}
+
+export interface ModelSandboxDefaults {
+  liveDays: number;
+  liveNewMrr: number;
+  planDays: number;
+  planNewMrr: number;
+  targetMrr: number;
+  unitPriceUsd?: number;
+}
+
+export interface ModelResult {
+  title: string | null;
+  summary: string;
+  audit: ModelAudit;
+  nodes: ModelNode[];
+  diagnostics: ModelDiagnostic[];
+  boundWidgets: string[];
+  factCount: number;
+  factsHash: string;
+  verifiedAt: number;
+  cached: boolean;
+  sandboxDefaults?: ModelSandboxDefaults | null;
+}
+
+export interface ModelSummary {
+  title: string | null;
+  summaryStatus: ModelSummaryStatus;
+  verifyStatus: "verified" | "error";
+  openGaps: Array<{ title: string; issue: number | null; observed: string | null }>;
+  untestedAssumptions: Array<{ title: string; risk: "high" | "medium" | "low" | null; issue: number | null }>;
+  diagnoses: string[];
+  unregisteredAxioms: string[];
+  compileErrors: string[];
+  verifiedAt: number;
 }

@@ -103,6 +103,7 @@ import {
   recordProjectUsage,
 } from "./usage";
 import { listActiveGraphFailures } from "./graphHealth";
+import { listCachedProjectModelSummaries } from "./models";
 import {
   buildVaultRedactionPatterns,
   executeVaultProxyRequest,
@@ -226,11 +227,18 @@ export const handleAgentAction = async (
 
       const latest = versions[0] ?? null;
       const previous = versions[1] ?? null;
-      const brokenGraphs = await listActiveGraphFailures(
-        c.env.DB,
-        project.id,
-        latest?.content ?? null,
-      );
+      const [brokenGraphs, models] = await Promise.all([
+        listActiveGraphFailures(
+          c.env.DB,
+          project.id,
+          latest?.content ?? null,
+        ),
+        listCachedProjectModelSummaries(
+          c.env.DB,
+          project.id,
+          latest?.content ?? null,
+        ),
+      ]);
       return c.json(
         buildCompactProjectState({
           project,
@@ -245,6 +253,7 @@ export const handleAgentAction = async (
           schedules,
           wakeEvents,
           brokenGraphs,
+          models,
           usage,
           options: {
             includeDocument:

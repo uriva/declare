@@ -1,4 +1,5 @@
 import type { Issue } from "../types";
+import { extractDocumentModelCodes } from "./modelSpec";
 import { extractDocumentWidgetCodes } from "./widgetSpec";
 
 export interface DocLinkRef {
@@ -16,6 +17,7 @@ export interface DocPage {
   summary: string;
   isHome: boolean;
   widgetCount: number;
+  modelCount?: number;
   startOffset: number;
   endOffset: number;
   links: DocLinkRef[];
@@ -337,6 +339,7 @@ export const parseDocGraph = (
       summary: buildSummary(bodyMarkdown),
       isHome: idx === 0,
       widgetCount: extractDocumentWidgetCodes(bodyMarkdown).length,
+      modelCount: extractDocumentModelCodes(bodyMarkdown).length,
       startOffset,
       endOffset,
       links: [],

@@ -1,5 +1,6 @@
 import { parseDocGraph } from "../../src/lib/docGraph";
 import { extractDeclareMediaRefsFromMarkdown } from "../../src/lib/media";
+import { collapseDocumentModels } from "../../src/lib/modelSpec";
 import { collapseDocumentWidgets } from "../../src/lib/widgetSpec";
 import type {
   BrokenGraphSummary,
@@ -7,6 +8,7 @@ import type {
   Issue,
   IssueComment,
   LedgerEvent,
+  ModelSummary,
   Project,
   ProjectLock,
   ProjectMember,
@@ -266,6 +268,7 @@ const buildDocSummaryForState = (
       isHome: p.isHome,
       chars: p.rawMarkdown.length,
       widgetCount: p.widgetCount,
+      ...(p.modelCount ? { modelCount: p.modelCount } : {}),
     }));
 
   const base: Record<string, unknown> = {
@@ -290,9 +293,15 @@ const buildDocSummaryForState = (
     return base;
   }
 
-  const collapsed = collapseDocumentWidgets(latest.content);
-  if (collapsed.widgetCount > 0) {
+  const collapsedWidgets = collapseDocumentWidgets(latest.content);
+  const collapsed = collapseDocumentModels(collapsedWidgets.content);
+  if (collapsedWidgets.widgetCount > 0) {
     base.widgetsCollapsed = true;
+  }
+  if (collapsed.modelCount > 0) {
+    base.modelsCollapsed = true;
+  }
+  if (collapsedWidgets.widgetCount > 0 || collapsed.modelCount > 0) {
     if (collapsed.content.length <= opts.inlineMaxChars) {
       base.proseContent = collapsed.content;
       return base;
@@ -318,6 +327,7 @@ export interface BuildProjectStateInput {
   schedules?: ProjectSchedule[];
   wakeEvents?: WakeEvent[];
   brokenGraphs?: BrokenGraphSummary[];
+  models?: ModelSummary[];
   usage?: ProjectUsageCompact | null;
   options?: ReadProjectStateOptions;
 }
@@ -382,7 +392,8 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       latestDocument &&
         (latestDocument.truncated ||
           latestDocument.omitted ||
-          latestDocument.widgetsCollapsed),
+          latestDocument.widgetsCollapsed ||
+          latestDocument.modelsCollapsed),
     );
     const hasOmittedCommentsOrProposals = openIssues.some(
       (i) =>
@@ -441,6 +452,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       ...(input.wakeEvents ? { recentWakeEvents: input.wakeEvents } : {}),
       ...(input.brokenGraphs && input.brokenGraphs.length > 0
         ? { brokenGraphs: input.brokenGraphs }
+        : {}),
+      ...(input.models && input.models.length > 0
+        ? { models: input.models }
         : {}),
       ...(input.usage ? { usage: compactUsageForState(input.usage) } : {}),
       openIssueCount: openIssuesRaw.length,
@@ -560,6 +574,7 @@ export const buildDocumentReadResult = (
       isHome: p.isHome,
       chars: p.rawMarkdown.length,
       widgetCount: p.widgetCount,
+      ...(p.modelCount ? { modelCount: p.modelCount } : {}),
     }));
 
   const requestedPage = options?.page?.trim();

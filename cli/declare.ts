@@ -2879,6 +2879,9 @@ Usage:
   dcl state [--project <id>] [--full]
   dcl doc read [--page <name>] [--version <N>]
   dcl doc update (--file <md|-> | --use-proposed) --summary "..." --reason "..." [--base-version N] [--issue N] [--allow-raw-body]
+  dcl model facts [--widgets "Title A,Title B"]
+  dcl model check --file <model.lean|->
+  dcl model verify [--force]
   dcl issue read <number-or-id> [--offset <N>] [--limit <N>] [--include-proposed]
   dcl issue open --title "..." (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
   dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
@@ -3754,6 +3757,63 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     }
     throw new Error(
       "Usage: dcl vault list | dcl vault logs [--limit N] [--secret NAME] | dcl vault refresh <NAME> | dcl vault proxy <https-url> ...",
+    );
+  }
+
+  if (cmd === "model" || cmd === "proof") {
+    if (sub === "facts") {
+      const qs = new URLSearchParams();
+      if (strFlag(flags, "widgets")) qs.set("widgets", strFlag(flags, "widgets")!);
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      printJson(await apiCall(conn, `/api/projects/${p}/models/facts${suffix}`));
+      return;
+    }
+    if (sub === "check") {
+      const filePath = strFlag(flags, "file");
+      if (!filePath) throw new Error("dcl model check requires --file <path|->");
+      const code =
+        filePath === "-"
+          ? readFileSync(0, "utf8")
+          : readFileSync(resolve(filePath), "utf8");
+      const res = await apiCall(conn, `/api/projects/${p}/models/check`, {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      });
+      printJson(res);
+      return;
+    }
+    if (sub === "verify") {
+      const forceRefresh = boolFlag(flags, "force");
+      const docRes = (await apiCall(
+        conn,
+        `/api/projects/${p}/state?includeFullDocument=true&eventsLimit=0`,
+      )) as { latestDocument?: { content?: string } };
+      const content = String(docRes.latestDocument?.content ?? "").replace(/\r\n/g, "\n");
+      const blocks: string[] = [];
+      const re = /```(?:model|proof|lean)\s*\n([\s\S]*?)```/gi;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(content)) !== null) {
+        const body = match[1].trim();
+        if (body) blocks.push(body);
+      }
+      if (blocks.length === 0) {
+        printJson({ count: 0, models: [] });
+        return;
+      }
+      const results = [];
+      for (const code of blocks) {
+        results.push(
+          await apiCall(conn, `/api/projects/${p}/models/run`, {
+            method: "POST",
+            body: JSON.stringify({ code, forceRefresh }),
+          }),
+        );
+      }
+      printJson({ count: results.length, models: results });
+      return;
+    }
+    throw new Error(
+      "Usage: dcl model facts [--widgets ...] | dcl model check --file <path|-> | dcl model verify [--force]",
     );
   }
 

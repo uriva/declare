@@ -8,6 +8,7 @@ import type {
   HighlightFeedItem,
   Issue,
   IssueComment,
+  ModelResult,
   OAuthTokenAuthMethod,
   Project,
   ProjectDetail,
@@ -360,6 +361,21 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(input),
+      },
+    ),
+  runProjectModel: (
+    projectId: string,
+    code: string,
+    opts?: { forceRefresh?: boolean },
+  ) =>
+    request<{ model: ModelResult; cached: boolean }>(
+      `/api/projects/${projectId}/models/run`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          code,
+          forceRefresh: Boolean(opts?.forceRefresh),
+        }),
       },
     ),
   reportGraphError: (
