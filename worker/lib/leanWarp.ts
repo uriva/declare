@@ -138,7 +138,8 @@ const lwRequest = async (opts: {
     headers["Idempotency-Key"] = makeIdemKey();
   }
   const url = `${opts.baseUrl}${opts.path.startsWith("/") ? opts.path : `/${opts.path}`}`;
-  const res = await opts.baseFetch(url, {
+  const fetchFn = opts.baseFetch;
+  const res = await fetchFn(url, {
     method: opts.method,
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -424,7 +425,8 @@ export const verifyModelOnLeanWarp = async (
   const apiKey = requireApiKey(input.env);
   const baseUrl = getLeanWarpBase(input.env);
   const toolchain = input.toolchain || DEFAULT_LEAN_TOOLCHAIN;
-  const baseFetch = input.baseFetch ?? globalThis.fetch;
+  const baseFetch: typeof fetch =
+    input.baseFetch ?? ((req, init) => globalThis.fetch(req, init));
   const now = input.now ?? Date.now();
 
   await checkAndIncrementDailyQuota(input.env.DB, input.projectId, now);

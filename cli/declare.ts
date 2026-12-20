@@ -3777,7 +3777,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           : readFileSync(resolve(filePath), "utf8");
       const res = await apiCall(conn, `/api/projects/${p}/models/check`, {
         method: "POST",
-        body: JSON.stringify({ code }),
+        body: { code },
       });
       printJson(res);
       return;
@@ -3805,7 +3805,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
         results.push(
           await apiCall(conn, `/api/projects/${p}/models/run`, {
             method: "POST",
-            body: JSON.stringify({ code, forceRefresh }),
+            body: { code, forceRefresh },
           }),
         );
       }
