@@ -871,6 +871,32 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     expect(skillMd).toContain("--in-hours");
   });
 
+  it("instructs Claire not to write relative-time prose in living docs via wake prompt and SKILL.md", () => {
+    const prompt = buildWakePrompt("prj_1", [
+      {
+        id: 11,
+        projectId: "prj_1",
+        kind: "manual.ping",
+        actor: "owner@example.com",
+        summary: "Manual ping",
+        payload: null,
+        createdAt: 1000,
+      },
+    ]);
+    expect(prompt).toContain("in the last 7 days");
+    expect(prompt).toContain("{{live_...}}");
+    expect(prompt).toContain("explicit calendar dates");
+
+    const skillMd = readFileSync(
+      resolve(process.cwd(), "skills/declare/SKILL.md"),
+      "utf8",
+    );
+    expect(skillMd).toContain("No relative-time or self-expiring facts in document prose");
+    expect(skillMd).toContain("in the last 7 days");
+    expect(skillMd).toContain("{{live_...}}");
+    expect(skillMd).toContain("explicit absolute calendar dates");
+  });
+
   it("supports one-shot future schedules (clamped, auto-deleted on fire) alongside recurring schedules", async () => {
     const scheduleRows = new Map<string, Record<string, unknown>>();
     const db = {
