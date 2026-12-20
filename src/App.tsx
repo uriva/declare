@@ -3095,7 +3095,7 @@ export const App = () => {
                 onCopyCommentLink={(num) =>
                   flash(`Copied comment link on #${num}`)
                 }
-                onReply={async (issueId, body, reassign) => {
+                onReply={async (issueId, body, reassign, wakeClaire) => {
                   const projectId = project.id;
                   const trimmed = body.trim();
                   const now = Date.now();
@@ -3156,6 +3156,7 @@ export const App = () => {
                     const res = await api.commentIssue(projectId, issueId, {
                       body: trimmed,
                       reassignToClaire: reassign,
+                      ...(wakeClaire !== undefined ? { wakeClaire } : {}),
                     });
                     pendingRepliesRef.current.delete(optimisticId);
                     projectMutationVersionRef.current.set(

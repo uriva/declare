@@ -2954,8 +2954,10 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
   });
 
   if (wokeClaire) {
-    const ownershipNote =
-      res.issue.assigneeType === "human"
+    const isClosed = res.issue.status !== "open";
+    const ownershipNote = isClosed
+      ? `\n\nNote: Issue #${res.issue.number} is ${res.issue.status}. Run \`dcl issue read ${res.issue.number}\` if you need full thread context before replying or opening a follow-up issue.`
+      : res.issue.assigneeType === "human"
         ? `\n\nNote: Issue #${res.issue.number} remains assigned to human ${res.issue.assigneeLabel}. Help only with what was asked and do NOT take over or close their issue unless explicitly told.`
         : "";
     await wakeProjectAgents(c.env, project, {
@@ -2967,11 +2969,12 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
         issueId: res.issue.id,
         issueNumber: res.issue.number,
         issueTitle: res.issue.title,
+        issueStatus: res.issue.status,
         commentId: res.comment.id,
         assigneeType: res.issue.assigneeType,
         assigneeLabel: res.issue.assigneeLabel,
       },
-      taskDescription: `${actorEmail} replied on issue #${res.issue.number} ("${res.issue.title}"):\n\n"${body.body.trim()}"${ownershipNote}`,
+      taskDescription: `${actorEmail} replied on ${isClosed ? `${res.issue.status} ` : ""}issue #${res.issue.number} ("${res.issue.title}"):\n\n"${body.body.trim()}"${ownershipNote}`,
     });
   }
 

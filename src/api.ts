@@ -435,7 +435,7 @@ export const api = {
   commentIssue: (
     projectId: string,
     issueId: string,
-    input: { body: string; reassignToClaire?: boolean },
+    input: { body: string; reassignToClaire?: boolean; wakeClaire?: boolean },
   ) =>
     request<{ comment?: IssueComment; issue: Issue; wokeClaire?: boolean }>(
       `/api/projects/${projectId}/issues/${issueId}/comments`,

@@ -14,7 +14,11 @@ import {
   shouldWakeClaireOnHumanComment,
   shouldWakeClaireOnHumanIssueOpen,
 } from "../worker/lib/controlPlane";
-import { closeIssueByHuman, resolveIssueByRef } from "../worker/lib/store";
+import {
+  addIssueComment,
+  closeIssueByHuman,
+  resolveIssueByRef,
+} from "../worker/lib/store";
 
 const SKILL_MD = readFileSync(
   resolve(process.cwd(), "skills/declare/SKILL.md"),
@@ -305,13 +309,21 @@ describe("resolveIssueByRef & closeIssueByHuman", () => {
             return { results: [] };
           },
           async run() {
-            if (sql.includes("UPDATE issues")) {
+            if (sql.includes("UPDATE issues") && sql.includes("status = 'closed'")) {
               issueRow.status = "closed";
               issueRow.closure_receipt = args[0];
               issueRow.next_wake_at = null;
               issueRow.closed_at = args[1];
               issueRow.updated_at = args[2];
+            } else if (sql.includes("UPDATE issues")) {
+              issueRow.assignee_type = args[0];
+              issueRow.assignee_label = args[1];
+              issueRow.next_wake_at = args[2];
+              issueRow.tag_label = args[3];
+              issueRow.tag_color = args[4];
+              issueRow.updated_at = args[5];
             } else if (sql.includes("INSERT INTO issue_comments")) {
+              const hasExtraCols = sql.includes("vault_requests_json");
               comments.push({
                 id: args[0],
                 issue_id: args[1],
@@ -319,9 +331,9 @@ describe("resolveIssueByRef & closeIssueByHuman", () => {
                 author: args[3],
                 body: args[4],
                 receipt: args[5],
-                proposed_doc_edit: null,
-                actions_json: null,
-                created_at: args[6],
+                proposed_doc_edit: hasExtraCols ? args[6] : null,
+                actions_json: hasExtraCols ? args[7] : null,
+                created_at: hasExtraCols ? args[8] : args[6],
               });
             } else if (sql.includes("INSERT INTO events")) {
               events.push({
@@ -363,6 +375,21 @@ describe("resolveIssueByRef & closeIssueByHuman", () => {
     expect(closed.event.action).toBe("issue.closed");
     expect(comments).toHaveLength(1);
     expect(comments[0].author).toBe("nitzan@example.com");
+
+    const followUp = await addIssueComment(db, {
+      projectId: "prj_1",
+      issueId: "iss_54",
+      author: "uri@example.com",
+      body: "Actually, let's also track clicks from this deal.",
+    });
+
+    expect(followUp.issue.status).toBe("closed");
+    expect(followUp.comment.author).toBe("uri@example.com");
+    expect(followUp.comment.body).toBe(
+      "Actually, let's also track clicks from this deal.",
+    );
+    expect(followUp.event.action).toBe("issue.commented");
+    expect(comments).toHaveLength(2);
   });
 });
 

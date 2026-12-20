@@ -456,7 +456,11 @@ export const handleAgentAction = async (
         null,
         agentName,
       );
-      if (res.issue.assigneeType === "bot" && res.issue.nextWakeAt == null) {
+      if (
+        res.issue.status === "open" &&
+        res.issue.assigneeType === "bot" &&
+        res.issue.nextWakeAt == null
+      ) {
         await touchIssueWorkerRun(c.env.DB, {
           projectId: project.id,
           issueId: res.issue.id,
@@ -571,7 +575,11 @@ export const handleAgentAction = async (
         null,
         agentName,
       );
-      if (res.issue.assigneeType === "bot" && res.issue.nextWakeAt == null) {
+      if (
+        res.issue.status === "open" &&
+        res.issue.assigneeType === "bot" &&
+        res.issue.nextWakeAt == null
+      ) {
         await touchIssueWorkerRun(c.env.DB, {
           projectId: project.id,
           issueId: res.issue.id,
@@ -674,7 +682,11 @@ export const handleAgentAction = async (
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
       });
 
-      if (res.issue.assigneeType === "bot" && res.issue.nextWakeAt == null) {
+      if (
+        res.issue.status === "open" &&
+        res.issue.assigneeType === "bot" &&
+        res.issue.nextWakeAt == null
+      ) {
         await touchIssueWorkerRun(c.env.DB, {
           projectId: project.id,
           issueId: res.issue.id,
