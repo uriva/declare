@@ -12,6 +12,10 @@ import {
 } from "../../src/lib/markdownNormalize";
 import { sanitizeHighlightInput } from "../../src/lib/highlightsFeed";
 import {
+  findNewDocumentRelativeTime,
+  formatDocTemporalError,
+} from "../../src/lib/docTemporalGuard";
+import {
   findShellMangledFields,
   formatShellMangledError,
 } from "../../src/lib/shellExpansionGuard";
@@ -174,6 +178,27 @@ export const handleAgentAction = async (
         ok: false,
         code: "shell_mangled_text",
         error: formatShellMangledError(matches, { commandHint }),
+        matches: matches.slice(0, 5),
+      },
+      400,
+    );
+  };
+
+  const rejectIfDocumentHasRelativeTime = (
+    nextMarkdown: string | null | undefined,
+    previousMarkdown: string | null | undefined,
+    field: string,
+    commandHint?: string,
+  ) => {
+    if (parseBoolFlag(params.allowSuspiciousFormatting)) return null;
+    if (!nextMarkdown || !nextMarkdown.trim()) return null;
+    const matches = findNewDocumentRelativeTime(nextMarkdown, previousMarkdown);
+    if (matches.length === 0) return null;
+    return c.json(
+      {
+        ok: false,
+        code: "relative_time_in_document",
+        error: formatDocTemporalError(matches, { field, commandHint }),
         matches: matches.slice(0, 5),
       },
       400,
@@ -397,6 +422,22 @@ export const handleAgentAction = async (
       );
       if (rejected) return rejected;
 
+      const normalizedProposedDocEdit = params.proposedDocEdit
+        ? normalizeAgentMarkdown(String(params.proposedDocEdit))
+        : null;
+      if (normalizedProposedDocEdit && normalizedProposedDocEdit.trim()) {
+        const latestDoc = await getLatestDocVersion(c.env.DB, project.id).catch(
+          () => null,
+        );
+        const temporalRejected = rejectIfDocumentHasRelativeTime(
+          normalizedProposedDocEdit,
+          latestDoc?.content ?? null,
+          "proposedDocEdit",
+          "dcl issue open ... --proposed-doc-edit <path>",
+        );
+        if (temporalRejected) return temporalRejected;
+      }
+
       const waitHours =
         params.waitHours !== undefined && params.waitHours !== null
           ? Number(params.waitHours)
@@ -442,9 +483,7 @@ export const handleAgentAction = async (
           ? normalizeEscapedNewlines(String(params.docExcerpt))
           : null,
         parentIssueId: params.parentIssueId ? String(params.parentIssueId) : null,
-        proposedDocEdit: params.proposedDocEdit
-          ? normalizeAgentMarkdown(String(params.proposedDocEdit))
-          : null,
+        proposedDocEdit: normalizedProposedDocEdit,
         actions: params.actions,
         vaultRequests: sanitizedVaultRequests,
       });
@@ -520,6 +559,23 @@ export const handleAgentAction = async (
         resolvedIssueId = byNum.id;
       }
 
+      const normalizedProposedDocEdit =
+        params.proposedDocEdit !== undefined
+          ? normalizeAgentMarkdown(String(params.proposedDocEdit))
+          : undefined;
+      if (normalizedProposedDocEdit && normalizedProposedDocEdit.trim()) {
+        const latestDoc = await getLatestDocVersion(c.env.DB, project.id).catch(
+          () => null,
+        );
+        const temporalRejected = rejectIfDocumentHasRelativeTime(
+          normalizedProposedDocEdit,
+          latestDoc?.content ?? null,
+          "proposedDocEdit",
+          "dcl issue comment <N> ... --proposed-doc-edit <path>",
+        );
+        if (temporalRejected) return temporalRejected;
+      }
+
       const beforeIssue = await getIssueById(c.env.DB, project.id, resolvedIssueId);
       const waitHours =
         params.waitHours !== undefined && params.waitHours !== null
@@ -544,10 +600,7 @@ export const handleAgentAction = async (
             ? (params.assigneeLabel ? String(params.assigneeLabel) : agentName)
             : reassignEmail,
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
-        proposedDocEdit:
-          params.proposedDocEdit !== undefined
-            ? normalizeAgentMarkdown(String(params.proposedDocEdit))
-            : undefined,
+        proposedDocEdit: normalizedProposedDocEdit,
         actions: params.actions,
         vaultRequests: params.vaultRequests,
         tagLabel:
@@ -793,13 +846,13 @@ export const handleAgentAction = async (
           ? Number(params.baseVersion)
           : null;
 
+      const latest = await getLatestDocVersion(c.env.DB, project.id);
       let contentToCommit = content;
       if (
         baseVersion != null &&
         Number.isInteger(baseVersion) &&
         baseVersion > 0
       ) {
-        const latest = await getLatestDocVersion(c.env.DB, project.id);
         if (latest && latest.version > baseVersion) {
           const baseDoc = await getDocVersionByNumber(
             c.env.DB,
@@ -823,6 +876,14 @@ export const handleAgentAction = async (
           contentToCommit = merged.merged;
         }
       }
+
+      const temporalRejected = rejectIfDocumentHasRelativeTime(
+        contentToCommit,
+        latest?.content ?? null,
+        "content",
+        "dcl doc update --file <path> ...",
+      );
+      if (temporalRejected) return temporalRejected;
 
       const { version } = await commitDocVersion(
         c.env.DB,
