@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowUpRight, Check, Lock, Moon, Sun } from "lucide-react";
 import { DECLARE_PLANS } from "../lib/pricing";
+import { AgentPromptBox } from "./AgentPromptBox";
 
 interface HowItWorksViewProps {
   isAuthed: boolean;
@@ -89,14 +90,19 @@ export const HowItWorksView = ({
             <span className="text-neutral-950 dark:text-white font-medium">
               declare
             </span>
-            , you only maintain the desired state of the world in one living
-            Markdown document.{" "}
+            , you maintain the desired state in one living Markdown document —
+            and everything else runs through a lightweight, GitHub-style issue
+            queue. It is not a separate agent harness: you connect your own
+            coding agent (default identity{" "}
             <span className="text-neutral-950 dark:text-white font-medium">
               Claire
-            </span>{" "}
-            — an autonomous AI coordinator — handles the imperative work of
-            closing the gap between your document and reality.
+            </span>
+            , via <span className="font-mono text-sm">dcl watch</span>) and it
+            closes the gap between your document and reality.
           </p>
+          <div className="pt-2 max-w-xl">
+            <AgentPromptBox />
+          </div>
         </section>
 
         {/* Part 1: What you input */}
@@ -120,17 +126,22 @@ export const HowItWorksView = ({
                   One Markdown document of Constraints and Goals
                 </h3>
               </div>
-              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed pl-6">
+              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
                 Plain prose describing essential project facts,{" "}
                 <strong className="font-medium text-neutral-900 dark:text-neutral-100">
                   Constraints
                 </strong>{" "}
-                (invariants that must always hold), and{" "}
+                (rules that must always hold), and{" "}
                 <strong className="font-medium text-neutral-900 dark:text-neutral-100">
                   Goals
                 </strong>{" "}
-                (outcomes that aren&apos;t true yet). Never checklists or how-to
-                steps — figuring out <em>how</em> is Claire&apos;s job.
+                (outcomes that aren&apos;t true yet). No checklists or how-to
+                steps — figuring out <em>how</em> is your agent&apos;s job.
+                Clicking any numbered pill (like{" "}
+                <span className="font-mono text-xs text-neutral-900 dark:text-neutral-100">
+                  #4
+                </span>
+                ) opens its linked issue — just like a GitHub Issue.
               </p>
             </div>
 
@@ -150,27 +161,30 @@ export const HowItWorksView = ({
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-mono uppercase tracking-wider text-neutral-400">
                     Constraints
                   </div>
-                  <div className="flex items-start justify-between gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5 sm:gap-4">
                     <p className="text-neutral-700 dark:text-neutral-300">
                       <strong className="font-medium text-neutral-950 dark:text-white">
-                        Privacy &amp; pricing:
+                        Pricing consistency:
                       </strong>{" "}
-                      No real user PII in code or tests. All pricing and quota
-                      numbers live in{" "}
-                      <code className="font-mono text-xs px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800">
-                        constants.ts
-                      </code>
-                      , and legal docs always stay in sync.
+                      Pricing and free-tier limits must always match across the
+                      app, checkout, and legal pages.
                     </p>
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-mono rounded-full bg-neutral-100 dark:bg-[#1c1c1c] text-neutral-600 dark:text-neutral-300 shrink-0 mt-0.5">
+                    <span className="inline-flex self-start items-center gap-1.5 px-2.5 py-0.5 text-xs font-mono rounded-full bg-neutral-100 dark:bg-[#1c1c1c] text-neutral-600 dark:text-neutral-300 shrink-0 mt-0.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                       pricing-sync
                     </span>
                   </div>
+                  <p className="text-neutral-700 dark:text-neutral-300">
+                    <strong className="font-medium text-neutral-950 dark:text-white">
+                      Privacy:
+                    </strong>{" "}
+                    Never expose real customer emails, phone numbers, or names
+                    in code, tests, or public logs.
+                  </p>
                   <p className="text-neutral-700 dark:text-neutral-300">
                     <strong className="font-medium text-neutral-950 dark:text-white">
                       User trust:
@@ -180,19 +194,19 @@ export const HowItWorksView = ({
                   </p>
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-mono uppercase tracking-wider text-neutral-400">
                     Goals
                   </div>
-                  <div className="flex items-start justify-between gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1.5 sm:gap-4">
                     <p className="text-neutral-700 dark:text-neutral-300">
                       <strong className="font-medium text-neutral-950 dark:text-white">
                         First market:
                       </strong>{" "}
                       Start winning the best city out there before expanding.
                     </p>
-                    <span className="px-2.5 py-0.5 text-xs font-mono rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] shrink-0 mt-0.5">
-                      #4
+                    <span className="self-start px-2.5 py-0.5 text-xs font-mono rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] shrink-0 mt-0.5">
+                      issue #4
                     </span>
                   </div>
                   <p className="text-neutral-700 dark:text-neutral-300">
@@ -213,15 +227,15 @@ export const HowItWorksView = ({
               <div className="flex items-baseline gap-2.5">
                 <span className="text-xs font-mono text-neutral-400">02</span>
                 <h3 className="text-base font-medium">
-                  Scoped secrets in Vault — only when Claire asks
+                  Scoped secrets in Vault — only when your agent asks
                 </h3>
               </div>
-              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed pl-6">
-                You don&apos;t configure integrations upfront. When Claire hits a
-                real boundary (checking Stripe conversion, reading a private
-                repo, querying production metrics), she opens an issue telling
-                you the exact key and hostname she needs. You drop it in the
-                project&apos;s encrypted Vault — isolated strictly to that
+              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
+                You don&apos;t configure integrations upfront. When your agent
+                hits a real boundary (checking Stripe conversion, reading a
+                private repo, querying production metrics), it opens an issue
+                telling you the exact key and hostname it needs. You drop it in
+                the project&apos;s encrypted Vault — isolated strictly to that
                 project.
               </p>
             </div>
@@ -262,18 +276,21 @@ export const HowItWorksView = ({
             <div className="flex items-baseline gap-2.5">
               <span className="text-xs font-mono text-neutral-400">1.</span>
               <h3 className="text-base font-medium">
-                Save the doc — Claire investigates before asking you anything
+                Save the doc — your agent investigates before asking you anything
               </h3>
             </div>
-            <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed pl-6">
-              Saving immediately wakes Claire in an isolated sandbox with web
-              search, Linux VMs, and parallel background threads. She sets up
-              her own webhooks and scheduled checks to watch your Constraints
-              continuously. When a Goal is broad — like{" "}
-              <em>&ldquo;win the best city first&rdquo;</em> — she does not
-              bounce a questionnaire back at you. She researches supply,
-              economics, and competition first, then brings you a concrete
-              opinionated recommendation.
+            <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
+              Saving pushes an event to your connected agent (
+              <span className="font-mono text-xs text-neutral-800 dark:text-neutral-200">
+                dcl watch
+              </span>
+              , default identity Claire) running on your own machine and
+              subscription — Antigravity, Claude Code, Codex, Gemini CLI, or
+              OpenCode. Hosted webhooks and scheduled checks wake it when
+              reality drifts. When a Goal is broad — like{" "}
+              <em>&ldquo;win the best city first&rdquo;</em> — it does not bounce
+              a questionnaire back at you. It researches supply, economics, and
+              competition first, then opens a concrete recommendation.
             </p>
           </div>
 
@@ -283,21 +300,29 @@ export const HowItWorksView = ({
               <div className="flex items-baseline gap-2.5">
                 <span className="text-xs font-mono text-neutral-400">2.</span>
                 <h3 className="text-base font-medium">
-                  Your inbox is only real blockers, decisions, and diffs
+                  Everything runs through one GitHub-style issue queue
                 </h3>
               </div>
-              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed pl-6">
-                No backlog of 40 AI-generated busywork tickets. Anything Claire
-                can push forward herself — posting on GitHub, running checks,
-                verifying deploys — stays assigned to her (even scheduled ahead
-                as{" "}
+              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
+                Instead of scattered chat threads or Kanban boards, every goal,
+                decision, missing secret, rule violation, and proposed doc edit
+                is tracked as a numbered issue (
+                <span className="font-mono text-xs text-neutral-800 dark:text-neutral-200">
+                  #4
+                </span>
+                ,{" "}
+                <span className="font-mono text-xs text-neutral-800 dark:text-neutral-200">
+                  #7
+                </span>
+                ) — much like GitHub Issues. Anything your agent can handle
+                itself stays assigned to it (even scheduled ahead as{" "}
                 <span className="font-mono text-xs text-neutral-800 dark:text-neutral-200">
                   assignee: Claire in 24 hours
                 </span>{" "}
-                while she waits on an external step). She only assigns an issue
-                to you when she genuinely needs a secret, a judgment call, or
-                permission for substantial changes to your goals, constraints,
-                or strategy — shown with a live line-by-line diff.
+                while waiting on an external step). It only assigns an issue to
+                you when it genuinely needs a secret, a judgment call, or
+                permission to update your goals or constraints — shown with a
+                live line-by-line diff.
               </p>
             </div>
 
@@ -375,8 +400,8 @@ export const HowItWorksView = ({
                   Constraints watch reality, and nothing closes without a receipt
                 </h3>
               </div>
-              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed pl-6">
-                Claire cannot close an issue with{" "}
+              <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
+                Your agent cannot close an issue with{" "}
                 <em>&ldquo;I looked into it&rdquo;</em> or a self-written
                 summary. Every closed issue must be verified against real
                 external evidence — a commit hash, a live URL, a measured
@@ -392,15 +417,13 @@ export const HowItWorksView = ({
                   </span>
                   <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400">
                     <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
-                    fail · github push
+                    fail · live check
                   </span>
                 </div>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Commit <span className="font-mono">4c91d0e</span> hardcoded{" "}
-                  <span className="font-mono">$5</span> in{" "}
-                  <span className="font-mono">pricing.tsx</span> instead of
-                  importing from <span className="font-mono">constants.ts</span>
-                  . Opened{" "}
+                  Checkout showed <span className="font-mono">$5/mo</span> while
+                  the terms page still listed{" "}
+                  <span className="font-mono">$7/mo</span>. Opened{" "}
                   <span className="font-mono text-neutral-900 dark:text-neutral-100">
                     #7 constraint violation
                   </span>
@@ -418,13 +441,12 @@ export const HowItWorksView = ({
                   </span>
                 </div>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Receipt:{" "}
+                  Receipt: updated the terms page to{" "}
+                  <span className="font-mono">$5/mo</span> (
                   <span className="font-mono text-neutral-800 dark:text-neutral-200">
                     commit 8f3a2c1
-                  </span>{" "}
-                  — replaced literal price with{" "}
-                  <span className="font-mono">PREMIUM_PRICE_USD</span> and
-                  re-ran check (pass).
+                  </span>
+                  ) and re-checked both live URLs (match).
                 </p>
               </div>
             </div>
@@ -438,11 +460,11 @@ export const HowItWorksView = ({
                 Pushback — and killing bad projects — is built in
               </h3>
             </div>
-            <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed pl-6">
+            <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
               If a Goal leaps over unproven steps (like chasing $5,000 MRR
-              before a single user has paid), Claire pushes back and proposes a
-              nearer, testable goal. If evidence shows the core premise
-              isn&apos;t viable, she can open a{" "}
+              before a single user has paid), your agent pushes back and
+              proposes a nearer, testable goal. If evidence shows the core
+              premise isn&apos;t viable, it can open a{" "}
               <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100">
                 kill proposal
               </span>{" "}
@@ -459,9 +481,9 @@ export const HowItWorksView = ({
           </h2>
 
           <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 overflow-hidden text-sm">
-            <div className="grid grid-cols-1 sm:grid-cols-2 bg-neutral-50/70 dark:bg-[#141414] text-xs font-mono text-neutral-500 dark:text-neutral-400">
+            <div className="hidden sm:grid sm:grid-cols-2 bg-neutral-50/70 dark:bg-[#141414] text-xs font-mono text-neutral-500 dark:text-neutral-400">
               <div className="px-4 py-2.5">Traditional workflow</div>
-              <div className="px-4 py-2.5 sm:border-l border-neutral-100 dark:border-neutral-800/80 text-neutral-900 dark:text-neutral-100">
+              <div className="px-4 py-2.5 border-l border-neutral-100 dark:border-neutral-800/80 text-neutral-900 dark:text-neutral-100">
                 declare
               </div>
             </div>
@@ -473,7 +495,7 @@ export const HowItWorksView = ({
               ],
               [
                 "Broad goals turn into endless back-and-forth chat",
-                "Claire researches first and proposes a ready-to-save diff",
+                "Your agent researches first and proposes a ready-to-save diff",
               ],
               [
                 "Agents report “done” with no verifiable proof",
@@ -484,12 +506,25 @@ export const HowItWorksView = ({
                 "Review 1–3 focused issues, approve diffs, edit truth",
               ],
             ].map(([before, after], i) => (
-              <div key={i} className="grid grid-cols-1 sm:grid-cols-2">
-                <div className="px-4 py-3 text-neutral-500 dark:text-neutral-400">
-                  {before}
+              <div
+                key={i}
+                className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 divide-neutral-100/80 dark:divide-neutral-800/60"
+              >
+                <div className="px-4 py-3 space-y-1 sm:space-y-0 bg-neutral-50/40 sm:bg-transparent dark:bg-[#111111]/60 sm:dark:bg-transparent">
+                  <div className="sm:hidden text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                    Traditional
+                  </div>
+                  <div className="text-neutral-500 dark:text-neutral-400">
+                    {before}
+                  </div>
                 </div>
-                <div className="px-4 py-3 sm:border-l border-neutral-100 dark:border-neutral-800/80 text-neutral-900 dark:text-neutral-100">
-                  {after}
+                <div className="px-4 py-3 space-y-1 sm:space-y-0 sm:border-l border-neutral-100 dark:border-neutral-800/80">
+                  <div className="sm:hidden text-[10px] font-mono uppercase tracking-wider text-neutral-900 dark:text-neutral-100">
+                    declare
+                  </div>
+                  <div className="text-neutral-900 dark:text-neutral-100">
+                    {after}
+                  </div>
                 </div>
               </div>
             ))}
@@ -504,13 +539,14 @@ export const HowItWorksView = ({
           <div className="space-y-2">
             <h2 className="text-xl font-medium tracking-tight">Pricing</h2>
             <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Start free with Claire on a real project. Upgrade anytime for
-              higher monthly run capacity, parallel background workers, and more
-              active projects.
+              Open source (MIT) and free to self-host with unlimited projects.
+              On managed hosting, start free for 1 project or pay $5/mo for
+              unlimited projects and collaborators — you always bring your own
+              agent &amp; subscription.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {DECLARE_PLANS.map((plan) => (
               <div
                 key={plan.id}
@@ -552,7 +588,7 @@ export const HowItWorksView = ({
                   {isAuthed
                     ? "Manage in workspace"
                     : plan.id === "free"
-                      ? "Start free"
+                      ? "Continue free"
                       : `Get ${plan.name}`}
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </a>
@@ -564,7 +600,7 @@ export const HowItWorksView = ({
         {/* Bottom CTA */}
         <section className="pt-8 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-4 flex-wrap">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">
-            One document per project. Connect your own agent.
+            Open source (MIT). One document per project. Bring your own agent.
           </p>
           <a
             href="/"

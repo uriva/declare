@@ -3,6 +3,7 @@ import { ArrowRight, ArrowUpRight, Mail, Play } from "lucide-react";
 import { api } from "../api";
 import { DECLARE_PLANS } from "../lib/pricing";
 import { HOW_IT_WORKS_PATH } from "../lib/urls";
+import { AgentPromptBox } from "./AgentPromptBox";
 
 interface LoginViewProps {
   onOpenHowItWorks: () => void;
@@ -100,7 +101,7 @@ export const LoginView = ({
   return (
     <div className="min-h-screen flex items-center justify-center px-6 py-12 sm:py-16 bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100">
       <div className="w-full max-w-2xl space-y-12">
-        <div className="w-full max-w-sm mx-auto space-y-7">
+        <div className="w-full max-w-md mx-auto space-y-7">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="text-lg font-semibold tracking-tight">declare</div>
@@ -118,16 +119,16 @@ export const LoginView = ({
               Declare what must be true. Stop managing tasks.
             </h1>
             <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Write one Markdown document of{" "}
+              A lightweight shared workspace — one Markdown doc of{" "}
               <span className="text-neutral-900 dark:text-neutral-100">
                 Constraints
               </span>{" "}
               and{" "}
-              <span className="text-neutral-900 dark:text-neutral-100">Goals</span>{" "}
-              per project. Connect your own AI coding agent &amp; subscription
-              (Antigravity, Claude Code, Codex, Gemini, or OpenCode via CLI) to
-              enforce your constraints, debug why goals aren&apos;t true yet, and
-              only ping you for decisions or document diffs.
+              <span className="text-neutral-900 dark:text-neutral-100">Goals</span>
+              , plus a GitHub-style issue queue. Not another agent harness: bring
+              your own coding agent &amp; subscription (Antigravity, Claude Code,
+              Codex, Gemini, or OpenCode) to enforce your rules and only ping you
+              for decisions or doc diffs.
             </p>
             <a
               href={HOW_IT_WORKS_PATH}
@@ -139,12 +140,25 @@ export const LoginView = ({
               }}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-neutral-900 dark:text-neutral-100 hover:opacity-70 transition-opacity pt-0.5"
             >
-              What you input &amp; how it feels
+              How docs &amp; issues work
               <ArrowRight className="w-3.5 h-3.5" />
             </a>
           </div>
 
-          <div className="pt-6 border-t border-neutral-100 dark:border-neutral-800/80">
+          <AgentPromptBox compact />
+
+          <div className="pt-6 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
+            {!sentTo && (
+              <div className="space-y-0.5">
+                <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                  Or use the free hosted workspace
+                </p>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  Optional · $0 for 1 project, no card, magic-link sign-in · or
+                  self-host free (MIT)
+                </p>
+              </div>
+            )}
           {sentTo ? (
             <div className="space-y-4">
               <div className="flex items-start gap-3">
@@ -243,7 +257,7 @@ export const LoginView = ({
                 disabled={loading || !email.trim()}
                 className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
               >
-                {loading ? "Sending..." : "Start free"}
+                {loading ? "Sending..." : "Continue free with email"}
                 <ArrowUpRight className="w-4 h-4" />
               </button>
             </form>
@@ -302,7 +316,7 @@ export const LoginView = ({
               >
                 Open source (MIT)
               </a>{" "}
-              &amp; free to self-host · cheap managed hosting
+              &amp; free to self-host · optional managed hosting
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
