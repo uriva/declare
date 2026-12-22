@@ -3209,6 +3209,90 @@ export const App = () => {
                     throw err;
                   }
                 }}
+                onCloseIssue={async (issueId, summary) => {
+                  const projectId = project.id;
+                  try {
+                    const res = await api.closeIssue(projectId, issueId, summary);
+                    projectMutationVersionRef.current.set(
+                      projectId,
+                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
+                        1,
+                    );
+                    const applyUpdate = (d: ProjectDetail): ProjectDetail => ({
+                      ...d,
+                      issues: d.issues.map((i) =>
+                        i.id === res.issue.id
+                          ? {
+                              ...res.issue,
+                              isUnread: false,
+                              lastReadAt: Math.max(
+                                i.lastReadAt ?? 0,
+                                res.issue.updatedAt,
+                              ),
+                            }
+                          : i,
+                      ),
+                    });
+                    setDetail((prev) => (prev ? applyUpdate(prev) : prev));
+                    updateCachedProjectDetail(
+                      detailCacheRef.current,
+                      projectId,
+                      applyUpdate,
+                    );
+                    flash(`Closed #${res.issue.number}`);
+                    void loadDetail(projectId, false).catch(() => {});
+                    void loadProjects().catch(() => {});
+                  } catch (err) {
+                    flash(
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to close issue",
+                    );
+                    throw err;
+                  }
+                }}
+                onReopenIssue={async (issueId) => {
+                  const projectId = project.id;
+                  try {
+                    const res = await api.reopenIssue(projectId, issueId);
+                    projectMutationVersionRef.current.set(
+                      projectId,
+                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
+                        1,
+                    );
+                    const applyUpdate = (d: ProjectDetail): ProjectDetail => ({
+                      ...d,
+                      issues: d.issues.map((i) =>
+                        i.id === res.issue.id
+                          ? {
+                              ...res.issue,
+                              isUnread: false,
+                              lastReadAt: Math.max(
+                                i.lastReadAt ?? 0,
+                                res.issue.updatedAt,
+                              ),
+                            }
+                          : i,
+                      ),
+                    });
+                    setDetail((prev) => (prev ? applyUpdate(prev) : prev));
+                    updateCachedProjectDetail(
+                      detailCacheRef.current,
+                      projectId,
+                      applyUpdate,
+                    );
+                    flash(`Reopened #${res.issue.number}`);
+                    void loadDetail(projectId, false).catch(() => {});
+                    void loadProjects().catch(() => {});
+                  } catch (err) {
+                    flash(
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to reopen issue",
+                    );
+                    throw err;
+                  }
+                }}
                 onMarkRead={handleMarkIssueRead}
                 onMarkUnread={handleMarkIssueUnread}
                 onMarkAllRead={handleMarkAllIssuesRead}

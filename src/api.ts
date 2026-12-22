@@ -452,6 +452,22 @@ export const api = {
         body: JSON.stringify({ reason }),
       },
     ),
+  closeIssue: (projectId: string, issueId: string, summary?: string) =>
+    request<{ issue: Issue }>(
+      `/api/projects/${projectId}/issues/${issueId}/close`,
+      {
+        method: "POST",
+        body: JSON.stringify(summary ? { summary } : {}),
+      },
+    ),
+  reopenIssue: (projectId: string, issueId: string) =>
+    request<{ issue: Issue }>(
+      `/api/projects/${projectId}/issues/${issueId}/reopen`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+    ),
   markIssueRead: (projectId: string, issueId: string) =>
     request<{ ok: boolean; lastReadAt: number }>(
       `/api/projects/${projectId}/issues/${issueId}/read`,

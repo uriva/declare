@@ -12,6 +12,7 @@ const ISSUE_EVENT_ACTIONS = new Set([
   "issue.commented",
   "issue.assigned",
   "issue.closed",
+  "issue.reopened",
   "issue.overridden",
 ]);
 

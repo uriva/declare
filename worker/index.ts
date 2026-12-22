@@ -145,6 +145,7 @@ import {
   addIssueComment,
   appendEvent,
   closeIssueByHuman,
+  reopenIssueByHuman,
   commitDocVersion,
   consumeMagicLinkQuota,
   countActiveOwnedProjects,
@@ -3021,6 +3022,38 @@ app.post("/api/projects/:id/issues/:issueId/close", async (c) => {
         issueId: res.issue.id,
       }),
     ]);
+    return c.json(res);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.post("/api/projects/:id/issues/:issueId/reopen", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
+  try {
+    const res = await reopenIssueByHuman(c.env.DB, {
+      projectId: project.id,
+      issueId: existing.id,
+      actorEmail,
+    });
+    await markIssueRead(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: res.issue.id,
+    });
     return c.json(res);
   } catch (err) {
     return c.json(

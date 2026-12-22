@@ -1926,7 +1926,7 @@ export const closeIssueByHuman = async (
     projectId: string;
     issueId: string;
     actorEmail: string;
-    summary: string;
+    summary?: string;
     closureReceipt?: string | null;
   },
 ): Promise<{ issue: Issue; event: LedgerEvent }> => {
@@ -1935,21 +1935,68 @@ export const closeIssueByHuman = async (
   if (existing.status !== "open") {
     throw new Error(`Issue #${existing.number} is already ${existing.status}`);
   }
-  const summary = input.summary.trim();
-  if (summary.length < 3) {
-    throw new Error("Closing an issue requires a brief summary (min 3 characters).");
-  }
+  const summary = (input.summary ?? "").trim();
   const actor = input.actorEmail.trim().toLowerCase();
-  const receipt = input.closureReceipt?.trim() || `Closed by ${actor}: ${summary}`;
+  const receipt =
+    input.closureReceipt?.trim() ||
+    (summary ? `Closed by ${actor}: ${summary}` : `Closed by ${actor}`);
 
   return recordIssueClosure(db, {
     projectId: input.projectId,
     issue: existing,
     actor,
-    commentBody: `Closed: ${summary}`,
+    commentBody: summary ? `Closed: ${summary}` : "Closed issue",
     closureReceipt: receipt,
-    eventSummary: `Closed #${existing.number} "${existing.title}": ${summary.slice(0, 120)}`,
+    eventSummary: summary
+      ? `Closed #${existing.number} "${existing.title}": ${summary.slice(0, 120)}`
+      : `Closed #${existing.number} "${existing.title}"`,
   });
+};
+
+export const reopenIssueByHuman = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    actorEmail: string;
+  },
+): Promise<{ issue: Issue; event: LedgerEvent }> => {
+  const existing = await getIssueById(db, input.projectId, input.issueId);
+  if (!existing) throw new Error(`Issue ${input.issueId} not found`);
+  if (existing.status === "open") {
+    throw new Error(`Issue #${existing.number} is already open`);
+  }
+  const actor = input.actorEmail.trim().toLowerCase();
+  const now = Date.now();
+  await db
+    .prepare(
+      `UPDATE issues
+       SET status = 'open',
+           assignee_type = 'human',
+           assignee_label = ?,
+           closure_receipt = NULL,
+           next_wake_at = NULL,
+           closed_at = NULL,
+           updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(actor, now, existing.id)
+    .run();
+
+  const event = await appendEvent(db, {
+    projectId: input.projectId,
+    actor,
+    action: "issue.reopened",
+    summary: `Reopened #${existing.number} "${existing.title}"`,
+    targetType: "issue",
+    targetId: existing.id,
+    metadata: {
+      issueNumber: existing.number,
+    },
+  });
+
+  const issue = (await getIssueById(db, input.projectId, existing.id))!;
+  return { issue, event };
 };
 
 export const closeIssueByAgent = closeIssueByClaire;

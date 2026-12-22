@@ -17,6 +17,7 @@ import {
 import {
   addIssueComment,
   closeIssueByHuman,
+  reopenIssueByHuman,
   resolveIssueByRef,
 } from "../worker/lib/store";
 
@@ -118,6 +119,7 @@ describe("human-scoped API tokens & route allow-list", () => {
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/issues/read-all")).toBe(true);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/issues/54/comments")).toBe(true);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/issues/iss_1/close")).toBe(true);
+    expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/issues/iss_1/reopen")).toBe(true);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/issues/54/override")).toBe(true);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/issues/54/read")).toBe(true);
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/issues/54/unread")).toBe(true);
@@ -315,6 +317,14 @@ describe("resolveIssueByRef & closeIssueByHuman", () => {
               issueRow.next_wake_at = null;
               issueRow.closed_at = args[1];
               issueRow.updated_at = args[2];
+            } else if (sql.includes("UPDATE issues") && sql.includes("status = 'open'")) {
+              issueRow.status = "open";
+              issueRow.assignee_type = "human";
+              issueRow.assignee_label = args[0];
+              issueRow.closure_receipt = null;
+              issueRow.next_wake_at = null;
+              issueRow.closed_at = null;
+              issueRow.updated_at = args[1];
             } else if (sql.includes("UPDATE issues")) {
               issueRow.assignee_type = args[0];
               issueRow.assignee_label = args[1];
@@ -390,6 +400,33 @@ describe("resolveIssueByRef & closeIssueByHuman", () => {
     );
     expect(followUp.event.action).toBe("issue.commented");
     expect(comments).toHaveLength(2);
+
+    const reopened = await reopenIssueByHuman(db, {
+      projectId: "prj_1",
+      issueId: "iss_54",
+      actorEmail: "Uri@example.com",
+    });
+
+    expect(reopened.issue.status).toBe("open");
+    expect(reopened.issue.assigneeType).toBe("human");
+    expect(reopened.issue.assigneeLabel).toBe("uri@example.com");
+    expect(reopened.issue.closedAt).toBeNull();
+    expect(reopened.issue.closureReceipt).toBeNull();
+    expect(reopened.event.action).toBe("issue.reopened");
+    expect(reopened.event.actor).toBe("uri@example.com");
+
+    const closedWithoutSummary = await closeIssueByHuman(db, {
+      projectId: "prj_1",
+      issueId: "iss_54",
+      actorEmail: "Uri@example.com",
+    });
+
+    expect(closedWithoutSummary.issue.status).toBe("closed");
+    expect(closedWithoutSummary.issue.closureReceipt).toBe(
+      "Closed by uri@example.com",
+    );
+    expect(closedWithoutSummary.event.action).toBe("issue.closed");
+    expect(comments[comments.length - 1].body).toBe("Closed issue");
   });
 });
 
