@@ -11,9 +11,11 @@ import {
   applyServerReplyToDetail,
 } from "../src/lib/comments";
 import {
+  isAcknowledgeableByViewer,
   reconcileAssignedIssuesWithPendingAcknowledges,
   reconcileDetailWithPendingAcknowledges,
   reconcileProjectsWithPendingAcknowledges,
+  shouldShowIssueReplyComposer,
 } from "../src/lib/issues";
 import type {
   AssignedIssueSummary,
@@ -409,5 +411,68 @@ describe("issue notifications and acknowledge flow", () => {
       pending,
     );
     expect(reconciledProjects[0].unreadIssuesCount).toBe(1);
+  });
+
+  it("hides the reply composer by default on acknowledgeable issues until opened", () => {
+    const notifiedBotIssue = makeIssue({
+      id: "iss_20",
+      number: 20,
+      assigneeType: "bot",
+      assigneeLabel: "Claire",
+      isNotified: true,
+    });
+    const humanIssue = makeIssue({
+      id: "iss_21",
+      number: 21,
+      assigneeType: "human",
+      assigneeLabel: "owner@example.com",
+      isNotified: true,
+    });
+    const plainBotIssue = makeIssue({
+      id: "iss_22",
+      number: 22,
+      assigneeType: "bot",
+      assigneeLabel: "Claire",
+      isNotified: false,
+    });
+
+    expect(
+      isAcknowledgeableByViewer(notifiedBotIssue, "owner@example.com"),
+    ).toBe(true);
+    expect(isAcknowledgeableByViewer(humanIssue, "owner@example.com")).toBe(
+      false,
+    );
+    expect(isAcknowledgeableByViewer(plainBotIssue, "owner@example.com")).toBe(
+      false,
+    );
+
+    expect(
+      shouldShowIssueReplyComposer({
+        canAcknowledge: true,
+        isComposerOpen: false,
+        hasDraftOrUpload: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowIssueReplyComposer({
+        canAcknowledge: true,
+        isComposerOpen: true,
+        hasDraftOrUpload: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowIssueReplyComposer({
+        canAcknowledge: true,
+        isComposerOpen: false,
+        hasDraftOrUpload: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowIssueReplyComposer({
+        canAcknowledge: false,
+        isComposerOpen: false,
+        hasDraftOrUpload: false,
+      }),
+    ).toBe(true);
   });
 });

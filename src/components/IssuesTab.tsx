@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, Check, FileAudio, Film, Link2, RotateCcw, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, FileAudio, Film, Link2, MessageSquare, RotateCcw, X } from "lucide-react";
 import type { AgentRun, DocVersion, Issue, IssueAction, VaultSecret } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
@@ -31,9 +31,10 @@ import {
   buildIssueTree,
   DEFAULT_ISSUE_FILTER,
   filterAndSortIssues,
+  isAcknowledgeableByViewer,
   isAssignedToOwner,
   isInUserQueue,
-  isNotifiedToViewer,
+  shouldShowIssueReplyComposer,
   sortSubIssues,
   type IssueFilter,
   type IssueTreeNode,
@@ -338,6 +339,7 @@ export const IssuesTab = ({
 }: IssuesTabProps) => {
   const [filter, setFilter] = useState<IssueFilter>(DEFAULT_ISSUE_FILTER);
   const [replyText, setReplyText] = useState("");
+  const [isReplyComposerOpen, setIsReplyComposerOpen] = useState(false);
   const [reassignToClaire, setReassignToClaire] = useState(true);
   const [pendingActionLabel, setPendingActionLabel] = useState<string | null>(
     null,
@@ -451,6 +453,7 @@ export const IssuesTab = ({
   // Reset composer, divider, and collapse state when navigating between issues
   useEffect(() => {
     setReplyText("");
+    setIsReplyComposerOpen(false);
     clearUploadError();
     setIsDraggingOver(false);
     setShowAllComments(false);
@@ -1048,6 +1051,14 @@ export const IssuesTab = ({
     const issueTag = resolveIssueTag(selectedIssue);
     const activeActions = findActiveIssueActions(selectedIssue);
     const selectedActiveRun = getActiveIssueRun(runs, selectedIssue, now);
+    const canAcknowledge =
+      Boolean(onAcknowledge) &&
+      isAcknowledgeableByViewer(selectedIssue, viewerEmail);
+    const showReplyComposer = shouldShowIssueReplyComposer({
+      canAcknowledge,
+      isComposerOpen: isReplyComposerOpen,
+      hasDraftOrUpload: replyText.length > 0 || isUploading,
+    });
     const newCommentsCount = countNewCommentsFromDivider(
       selectedThreadEntries,
       newCommentDividerId,
@@ -1073,9 +1084,7 @@ export const IssuesTab = ({
             </button>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {isNotifiedToViewer(selectedIssue) &&
-                !isAssignedToOwner(selectedIssue, viewerEmail) &&
-                onAcknowledge && (
+              {canAcknowledge && onAcknowledge && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1514,6 +1523,7 @@ export const IssuesTab = ({
               )}
 
             {selectedIssue.status === "open" ? (
+              showReplyComposer ? (
               <div
                 onDragOver={(e) => {
                   if (e.dataTransfer?.types?.includes("Files")) {
@@ -1641,9 +1651,7 @@ export const IssuesTab = ({
                   </label>
 
                   <div className="flex items-center gap-2">
-                    {isNotifiedToViewer(selectedIssue) &&
-                      !isAssignedToOwner(selectedIssue, viewerEmail) &&
-                      onAcknowledge && (
+                    {canAcknowledge && onAcknowledge && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1681,6 +1689,53 @@ export const IssuesTab = ({
                   </div>
                 </div>
               </div>
+              ) : (
+                <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsReplyComposerOpen(true);
+                      requestAnimationFrame(() => {
+                        replyTextareaRef.current?.focus();
+                      });
+                    }}
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Comment
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    {onCloseIssue && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCloseIssue(selectedIssue.id)}
+                        disabled={busy}
+                        title="Close issue without waking the agent"
+                        className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
+                      >
+                        Close issue
+                      </button>
+                    )}
+                    {onAcknowledge && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAcknowledge(selectedIssue.id);
+                          onSelectIssueNumber(null);
+                        }}
+                        disabled={busy}
+                        title="Acknowledge and remove from your queue without waking the agent"
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Acknowledge
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
             ) : (
               onReopenIssue && (
                 <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-3">
@@ -1835,7 +1890,7 @@ export const IssuesTab = ({
                     : null;
                 const issueTag = resolveIssueTag(issue);
                 const assignedToMe = isAssignedToOwner(issue, viewerEmail);
-                const notifiedToMe = isNotifiedToViewer(issue) && !assignedToMe;
+                const notifiedToMe = isAcknowledgeableByViewer(issue, viewerEmail);
                 const inMyQueue = assignedToMe || notifiedToMe;
                 const unread = Boolean(issue.isUnread);
 

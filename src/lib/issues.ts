@@ -25,6 +25,18 @@ export const isNotifiedToViewer = (
   issue: Pick<Issue, "status" | "isNotified">,
 ): boolean => issue.status === "open" && Boolean(issue.isNotified);
 
+export const isAcknowledgeableByViewer = (
+  issue: Pick<Issue, "status" | "assigneeType" | "assigneeLabel" | "isNotified">,
+  viewerEmail?: string | null,
+): boolean => isNotifiedToViewer(issue) && !isAssignedToOwner(issue, viewerEmail);
+
+export const shouldShowIssueReplyComposer = (options: {
+  canAcknowledge: boolean;
+  isComposerOpen: boolean;
+  hasDraftOrUpload: boolean;
+}): boolean =>
+  !options.canAcknowledge || options.isComposerOpen || options.hasDraftOrUpload;
+
 export const isInUserQueue = (
   issue: Pick<Issue, "status" | "assigneeType" | "assigneeLabel" | "isNotified">,
   viewerEmail?: string | null,
