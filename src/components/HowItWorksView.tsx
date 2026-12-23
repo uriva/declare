@@ -81,24 +81,25 @@ export const HowItWorksView = ({
             How declare works
           </p>
           <h1 className="text-3xl sm:text-4xl font-medium tracking-tight leading-tight">
-            Declarative projects, not task lists.
+            Autonomous agents in parallel, without managing context threads.
           </h1>
           <p className="text-base text-neutral-600 dark:text-neutral-400 leading-relaxed max-w-2xl">
-            Most tools force you into imperative micromanagement: writing
-            tickets, prompting agents step by step, and auditing whether
-            anything actually moved. In{" "}
+            Most agent workflows trap you in chat tabs: juggling threads,
+            re-explaining context, and checking whether anything actually moved.
+            In{" "}
             <span className="text-neutral-950 dark:text-white font-medium">
               declare
             </span>
-            , you maintain the desired state in one living Markdown document —
-            and everything else runs through a lightweight, GitHub-style issue
-            queue. It is not a separate agent harness: you connect your own
-            coding agent (default identity{" "}
+            , your project lives in two places: a living project wiki and a
+            GitHub-style issue queue where the ongoing detail, research, diffs,
+            and decisions accumulate. Connect your own coding agent (default
+            identity{" "}
             <span className="text-neutral-950 dark:text-white font-medium">
               Claire
             </span>
-            , via <span className="font-mono text-sm">dcl watch</span>) and it
-            closes the gap between your document and reality.
+            , via <span className="font-mono text-sm">dcl watch</span>) so it
+            can work on many things in parallel across weeks or months and close
+            the gap between your wiki and reality.
           </p>
           <div className="pt-2 max-w-xl">
             <AgentPromptBox />
@@ -123,25 +124,27 @@ export const HowItWorksView = ({
               <div className="flex items-baseline gap-2.5">
                 <span className="text-xs font-mono text-neutral-400">01</span>
                 <h3 className="text-base font-medium">
-                  One Markdown document of Constraints and Goals
+                  A living project wiki of Constraints, Goals, and Strategy
                 </h3>
               </div>
               <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
-                Plain prose describing essential project facts,{" "}
+                A structured, versioned project wiki that humans and agents can
+                diff and merge cleanly. It holds essential project facts,{" "}
                 <strong className="font-medium text-neutral-900 dark:text-neutral-100">
                   Constraints
                 </strong>{" "}
-                (rules that must always hold), and{" "}
+                (rules that must always hold),{" "}
                 <strong className="font-medium text-neutral-900 dark:text-neutral-100">
                   Goals
                 </strong>{" "}
-                (outcomes that aren&apos;t true yet). No checklists or how-to
-                steps — figuring out <em>how</em> is your agent&apos;s job.
-                Clicking any numbered pill (like{" "}
+                (outcomes that aren&apos;t true yet), strategy, live metric
+                widgets, and diagrams. Detailed investigations and multi-week
+                workstreams live in linked issues: clicking any numbered pill
+                (like{" "}
                 <span className="font-mono text-xs text-neutral-900 dark:text-neutral-100">
                   #4
                 </span>
-                ) opens its linked issue — just like a GitHub Issue.
+                ) opens its issue directly.
               </p>
             </div>
 
@@ -490,20 +493,20 @@ export const HowItWorksView = ({
 
             {[
               [
-                "Write tickets, roadmaps, and step-by-step prompts",
-                "Write one Markdown document of Constraints and Goals",
+                "Juggle 10 chat tabs and re-explain project context",
+                "Keep durable state in a living wiki and linked issues",
+              ],
+              [
+                "Babysit one agent thread at a time",
+                "Agents work on many workstreams in parallel with locks, schedules, and webhooks",
               ],
               [
                 "Broad goals turn into endless back-and-forth chat",
-                "Your agent researches first and proposes a ready-to-save diff",
+                "Your agent researches first and proposes a ready-to-save wiki diff",
               ],
               [
                 "Agents report “done” with no verifiable proof",
                 "Issues close only with a real external receipt",
-              ],
-              [
-                "Spend your day managing tasks and status updates",
-                "Review 1–3 focused issues, approve diffs, edit truth",
               ],
             ].map(([before, after], i) => (
               <div
@@ -600,7 +603,7 @@ export const HowItWorksView = ({
         {/* Bottom CTA */}
         <section className="pt-8 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-4 flex-wrap">
           <p className="text-sm text-neutral-500 dark:text-neutral-400">
-            Open source (MIT). One document per project. Bring your own agent.
+            Open source (MIT). Living wiki + issue queue. Bring your own agent.
           </p>
           <a
             href="/"

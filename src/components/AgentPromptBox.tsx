@@ -15,7 +15,7 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
   const origin = getOrigin();
   const skillUrl = `${origin}/cli/SKILL.md`;
   const llmsUrl = `${origin}/llms.txt`;
-  const prompt = `Read ${skillUrl} and manage this project declaratively (one living doc of Constraints & Goals, tracked through issues).`;
+  const prompt = `Read ${skillUrl} and manage this project declaratively using a living project wiki (Goals, Constraints, Strategy) and issues.`;
 
   const handleCopy = async () => {
     try {

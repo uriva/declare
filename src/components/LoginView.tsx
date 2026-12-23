@@ -116,19 +116,27 @@ export const LoginView = ({
               </a>
             </div>
             <h1 className="text-2xl font-medium tracking-tight leading-snug">
-              Declare what must be true. Stop managing tasks.
+              Let agents work autonomously in parallel, without managing chat threads.
             </h1>
             <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              A lightweight shared workspace — one Markdown doc of{" "}
+              Give a long-horizon project a{" "}
               <span className="text-neutral-900 dark:text-neutral-100">
-                Constraints
+                living project wiki
               </span>{" "}
-              and{" "}
-              <span className="text-neutral-900 dark:text-neutral-100">Goals</span>
-              , plus a GitHub-style issue queue. Not another agent harness: bring
-              your own coding agent &amp; subscription (Antigravity, Claude Code,
-              Codex, Gemini, or OpenCode) to enforce your rules and only ping you
-              for decisions or doc diffs.
+              (Goals, Constraints, Strategy, live metrics, and diagrams) paired
+              with a{" "}
+              <span className="text-neutral-900 dark:text-neutral-100">
+                GitHub-style issue queue
+              </span>
+              . Most of the project&apos;s detail lives across that wiki and its
+              issues, so agents can run many workstreams in parallel over weeks
+              or months without you babysitting context threads.
+            </p>
+            <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              Bring your own coding agent and subscription (Antigravity, Claude
+              Code, Codex, Gemini, or OpenCode). Agents investigate, ship, check
+              constraints, and only assign an issue to you when they need a
+              decision or approval on a wiki diff.
             </p>
             <a
               href={HOW_IT_WORKS_PATH}
@@ -140,7 +148,7 @@ export const LoginView = ({
               }}
               className="inline-flex items-center gap-1.5 text-sm font-medium text-neutral-900 dark:text-neutral-100 hover:opacity-70 transition-opacity pt-0.5"
             >
-              How docs &amp; issues work
+              How the wiki &amp; issue queue work
               <ArrowRight className="w-3.5 h-3.5" />
             </a>
           </div>
@@ -262,6 +270,45 @@ export const LoginView = ({
               </button>
             </form>
           )}
+          </div>
+        </div>
+
+        {/* Core model strip */}
+        <div className="pt-8 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3">
+          <span className="block text-xs font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+            Built for long-horizon work
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800/90 p-4 space-y-1.5 bg-neutral-50/40 dark:bg-[#0e0e0e]">
+              <div className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                Living project wiki
+              </div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                Goals, constraints, strategy, live metrics, and diagrams in one
+                versioned source of truth that humans and agents can diff and
+                update cleanly.
+              </p>
+            </div>
+            <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800/90 p-4 space-y-1.5 bg-neutral-50/40 dark:bg-[#0e0e0e]">
+              <div className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                Issues hold the depth
+              </div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                Research, ongoing workstreams, decisions, wiki diffs, and
+                verified receipts live in numbered issues (#4, #7) linked right
+                from the wiki, not buried in old chat logs.
+              </p>
+            </div>
+            <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800/90 p-4 space-y-1.5 bg-neutral-50/40 dark:bg-[#0e0e0e]">
+              <div className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                Parallel autonomy
+              </div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                Your agent watches the project, coordinates parallel subagents
+                with locks, wakes on webhooks and schedules, and only pings you
+                when it actually needs input.
+              </p>
+            </div>
           </div>
         </div>
 
