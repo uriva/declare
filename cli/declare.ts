@@ -2877,6 +2877,14 @@ Tip: Pass Markdown with backticks, $, or apostrophes via a single-quoted heredoc
 Usage:
   dcl login --url <url> --token <dcl_...> [--project <id>]
   dcl projects
+  dcl shared list [--project <id>]
+  dcl shared read <id-or-slug>
+  dcl shared create --title "..." [--file <md|-> | --content '...'] [--projects <p1,p2>] [--no-wake]
+  dcl shared update <id-or-slug> [--title "..."] [--file <md|-> | --content '...'] [--no-wake]
+  dcl shared delete <id-or-slug> [--no-wake]
+  dcl shared connect <id-or-slug> <project-id-or-slug> [--no-wake]
+  dcl shared disconnect <id-or-slug> <project-id-or-slug> [--no-wake]
+  dcl shared projects <id-or-slug> --set <p1,p2,...> [--no-wake]
   dcl state [--project <id>] [--full]
   dcl doc read [--page <name>] [--version <N>]
   dcl doc update (--file <md|-> | --use-proposed) --summary "..." --reason "..." [--base-version N] [--issue N] [--allow-raw-body]
@@ -3593,6 +3601,210 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     const res = await apiCall(conn, "/api/projects");
     printJson(res);
     return;
+  }
+
+  if (cmd === "shared") {
+    const resolveSharedFileId = async (rawRef: string): Promise<string> => {
+      const ref = rawRef.trim();
+      if (!ref) throw new Error("Shared file id or slug is required");
+      if (ref.startsWith("shf_")) return ref;
+      const list = (await apiCall(conn, "/api/shared-files")) as {
+        sharedFiles?: Array<{ id: string; slug: string; title: string }>;
+      };
+      const files = list.sharedFiles ?? [];
+      const lower = ref.toLowerCase();
+      const match =
+        files.find((f) => f.id === ref || f.slug.toLowerCase() === lower) ??
+        files.find((f) => f.title.trim().toLowerCase() === lower);
+      if (!match) {
+        throw new Error(`Shared file not found: ${ref}`);
+      }
+      return match.id;
+    };
+
+    const noWake = boolFlag(flags, "no-wake");
+    const parseProjectList = (raw: string | undefined): string[] =>
+      (raw ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    if (!sub || sub === "list") {
+      const projFlag = strFlag(flags, "project", "project-id");
+      const path = projFlag
+        ? `/api/projects/${encodeURIComponent(projFlag)}/shared-files`
+        : "/api/shared-files";
+      printJson(await apiCall(conn, path));
+      return;
+    }
+
+    if (sub === "read") {
+      const ref = positional[2];
+      if (!ref) throw new Error("Usage: dcl shared read <id-or-slug>");
+      const id = await resolveSharedFileId(ref);
+      printJson(
+        await apiCall(conn, `/api/shared-files/${encodeURIComponent(id)}`),
+      );
+      return;
+    }
+
+    if (sub === "create") {
+      const title = strFlag(flags, "title");
+      if (!title?.trim()) {
+        throw new Error(
+          'Usage: dcl shared create --title "..." [--file <md|-> | --content \'...\'] [--projects p1,p2] [--no-wake]',
+        );
+      }
+      const contentRes = resolveTextOption(flags, "content", "file");
+      assertNoShellMangledText(
+        {
+          title,
+          ...(contentRes.source === "flag"
+            ? { content: contentRes.value }
+            : {}),
+        },
+        flags,
+        'dcl shared create --title "..." --file <path>',
+      );
+      const projectIds = parseProjectList(strFlag(flags, "projects"));
+      printJson(
+        await apiCall(conn, "/api/shared-files", {
+          method: "POST",
+          body: {
+            title,
+            content: contentRes.value ?? "",
+            ...(projectIds.length > 0 ? { projectIds } : {}),
+            ...(noWake ? { wakeClaire: false } : {}),
+          },
+        }),
+      );
+      return;
+    }
+
+    if (sub === "update") {
+      const ref = positional[2];
+      if (!ref) {
+        throw new Error(
+          'Usage: dcl shared update <id-or-slug> [--title "..."] [--file <md|-> | --content \'...\'] [--no-wake]',
+        );
+      }
+      const id = await resolveSharedFileId(ref);
+      const title = strFlag(flags, "title");
+      const contentRes = resolveTextOption(flags, "content", "file");
+      if (title === undefined && contentRes.value === undefined) {
+        throw new Error("Provide at least --title, --file, or --content");
+      }
+      assertNoShellMangledText(
+        {
+          ...(title !== undefined ? { title } : {}),
+          ...(contentRes.source === "flag"
+            ? { content: contentRes.value }
+            : {}),
+        },
+        flags,
+        "dcl shared update <id-or-slug> --file <path>",
+      );
+      printJson(
+        await apiCall(conn, `/api/shared-files/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          body: {
+            ...(title !== undefined ? { title } : {}),
+            ...(contentRes.value !== undefined
+              ? { content: contentRes.value }
+              : {}),
+            ...(noWake ? { wakeClaire: false } : {}),
+          },
+        }),
+      );
+      return;
+    }
+
+    if (sub === "delete") {
+      const ref = positional[2];
+      if (!ref) throw new Error("Usage: dcl shared delete <id-or-slug>");
+      const id = await resolveSharedFileId(ref);
+      const qs = noWake ? "?wake=false" : "";
+      printJson(
+        await apiCall(
+          conn,
+          `/api/shared-files/${encodeURIComponent(id)}${qs}`,
+          { method: "DELETE" },
+        ),
+      );
+      return;
+    }
+
+    if (sub === "connect") {
+      const ref = positional[2];
+      const projectRef = positional[3] || strFlag(flags, "project", "project-id");
+      if (!ref || !projectRef) {
+        throw new Error(
+          "Usage: dcl shared connect <id-or-slug> <project-id-or-slug> [--no-wake]",
+        );
+      }
+      const id = await resolveSharedFileId(ref);
+      printJson(
+        await apiCall(
+          conn,
+          `/api/shared-files/${encodeURIComponent(id)}/projects/${encodeURIComponent(projectRef)}`,
+          {
+            method: "POST",
+            body: noWake ? { wakeClaire: false } : {},
+          },
+        ),
+      );
+      return;
+    }
+
+    if (sub === "disconnect") {
+      const ref = positional[2];
+      const projectRef = positional[3] || strFlag(flags, "project", "project-id");
+      if (!ref || !projectRef) {
+        throw new Error(
+          "Usage: dcl shared disconnect <id-or-slug> <project-id-or-slug> [--no-wake]",
+        );
+      }
+      const id = await resolveSharedFileId(ref);
+      const qs = noWake ? "?wake=false" : "";
+      printJson(
+        await apiCall(
+          conn,
+          `/api/shared-files/${encodeURIComponent(id)}/projects/${encodeURIComponent(projectRef)}${qs}`,
+          { method: "DELETE" },
+        ),
+      );
+      return;
+    }
+
+    if (sub === "projects") {
+      const ref = positional[2];
+      const setRaw = strFlag(flags, "set");
+      if (!ref || setRaw === undefined) {
+        throw new Error(
+          "Usage: dcl shared projects <id-or-slug> --set <p1,p2,...> [--no-wake]",
+        );
+      }
+      const id = await resolveSharedFileId(ref);
+      const projectIds = parseProjectList(setRaw);
+      printJson(
+        await apiCall(
+          conn,
+          `/api/shared-files/${encodeURIComponent(id)}/projects`,
+          {
+            method: "PUT",
+            body: {
+              projectIds,
+              ...(noWake ? { wakeClaire: false } : {}),
+            },
+          },
+        ),
+      );
+      return;
+    }
+
+    throw new Error(
+      `Unknown shared subcommand: ${sub}. Expected list, read, create, update, delete, connect, disconnect, or projects.`,
+    );
   }
 
   if (cmd === "watch") {

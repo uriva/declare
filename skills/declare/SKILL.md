@@ -226,6 +226,18 @@ dcl state [--full]
 dcl doc read [--page "Strategy"] [--version N]
 dcl issue read <number-or-id> [--offset N] [--limit N] [--include-proposed]
 
+# Cross-project shared files (connecting, disconnecting, or editing wakes affected projects with a diff)
+dcl shared list [--project <id>]
+dcl shared read <id-or-slug>
+dcl shared create --title "Marketing & SEO" --file - <<'EOF' [--projects app-a,app-b] [--no-wake]
+Use Google Search Console regularly to optimize marketing.
+EOF
+dcl shared update <id-or-slug> [--title "..."] [--file <md|->] [--no-wake]
+dcl shared connect <id-or-slug> <project-id-or-slug> [--no-wake]
+dcl shared disconnect <id-or-slug> <project-id-or-slug> [--no-wake]
+dcl shared projects <id-or-slug> --set app-a,app-b [--no-wake]
+dcl shared delete <id-or-slug> [--no-wake]
+
 # Host-scoped Vault proxy (secrets & OAuth tokens stay on declare; never exposed locally)
 dcl vault list
 dcl vault logs [--limit 50] [--secret MY_API_KEY]
