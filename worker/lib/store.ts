@@ -767,16 +767,21 @@ export const listProjects = async (
            FROM issues i
            LEFT JOIN issue_reads ir
              ON ir.issue_id = i.id AND ir.user_email = ?
+           LEFT JOIN issue_notifications n
+             ON n.issue_id = i.id AND n.user_email = ?
           WHERE i.project_id = p.id
             AND i.status = 'open'
-            AND i.assignee_type = 'human'
-            AND (i.assignee_label NOT LIKE '%@%' OR lower(i.assignee_label) = ?)
+            AND (
+              (i.assignee_type = 'human' AND (i.assignee_label NOT LIKE '%@%' OR lower(i.assignee_label) = ?))
+              OR n.issue_id IS NOT NULL
+            )
             AND (
               ir.last_read_at = 0
               OR (
                 ir.last_read_at > 0
                 AND MAX(
                   i.created_at,
+                  COALESCE(n.notified_at, 0),
                   COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
                 ) > ir.last_read_at
               )
@@ -784,6 +789,7 @@ export const listProjects = async (
                 ir.last_read_at IS NULL
                 AND MAX(
                   i.created_at,
+                  COALESCE(n.notified_at, 0),
                   COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
                 ) > COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) = ?), 0)
               )
@@ -796,6 +802,7 @@ export const listProjects = async (
        ORDER BY CASE p.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, p.updated_at DESC`,
     )
     .bind(
+      normalizedViewer,
       normalizedViewer,
       normalizedViewer,
       normalizedViewer,
@@ -837,12 +844,16 @@ export const listAssignedIssues = async (
         i.doc_excerpt,
         i.created_at,
         i.updated_at,
+        CASE WHEN n.issue_id IS NOT NULL THEN 1 ELSE 0 END AS is_notified,
+        n.notified_at,
+        n.comment_id AS notified_comment_id,
         CASE WHEN (
           ir.last_read_at = 0
           OR (
             ir.last_read_at > 0
             AND MAX(
               i.created_at,
+              COALESCE(n.notified_at, 0),
               COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
             ) > ir.last_read_at
           )
@@ -850,6 +861,7 @@ export const listAssignedIssues = async (
             ir.last_read_at IS NULL
             AND MAX(
               i.created_at,
+              COALESCE(n.notified_at, 0),
               COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
             ) > COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) = ?), 0)
           )
@@ -858,6 +870,8 @@ export const listAssignedIssues = async (
        INNER JOIN projects p ON p.id = i.project_id
        LEFT JOIN issue_reads ir
          ON ir.issue_id = i.id AND ir.user_email = ?
+       LEFT JOIN issue_notifications n
+         ON n.issue_id = i.id AND n.user_email = ?
        WHERE (
          lower(p.owner_email) = ?
          OR EXISTS (
@@ -867,11 +881,14 @@ export const listAssignedIssues = async (
        )
          AND p.status != 'killed'
          AND i.status = 'open'
-         AND i.assignee_type = 'human'
-         AND (i.assignee_label NOT LIKE '%@%' OR lower(i.assignee_label) = ?)
+         AND (
+           (i.assignee_type = 'human' AND (i.assignee_label NOT LIKE '%@%' OR lower(i.assignee_label) = ?))
+           OR n.issue_id IS NOT NULL
+         )
        ORDER BY is_unread DESC, i.updated_at DESC, i.number DESC`,
     )
     .bind(
+      normalizedViewer,
       normalizedViewer,
       normalizedViewer,
       normalizedViewer,
@@ -896,6 +913,9 @@ export const listAssignedIssues = async (
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
     isUnread: Number(r.is_unread) === 1,
+    isNotified: Number(r.is_notified) === 1,
+    notifiedAt: r.notified_at != null ? Number(r.notified_at) : null,
+    notifiedCommentId: r.notified_comment_id ? String(r.notified_comment_id) : null,
   }));
 };
 
@@ -1200,7 +1220,7 @@ export const getIssuesWithComments = async (
   viewerEmail?: string | null,
 ): Promise<Issue[]> => {
   const normalizedViewer = viewerEmail?.trim().toLowerCase() || null;
-  const [issuesRes, commentsRes, readsRes] = await Promise.all([
+  const [issuesRes, commentsRes, readsRes, notifsRes] = await Promise.all([
     db
       .prepare(
         `SELECT * FROM issues WHERE project_id = ?
@@ -1222,6 +1242,14 @@ export const getIssuesWithComments = async (
           .bind(projectId, normalizedViewer)
           .all()
       : Promise.resolve({ results: [] as Row[] }),
+    normalizedViewer
+      ? db
+          .prepare(
+            "SELECT issue_id, comment_id, notified_at FROM issue_notifications WHERE project_id = ? AND user_email = ?",
+          )
+          .bind(projectId, normalizedViewer)
+          .all()
+      : Promise.resolve({ results: [] as Row[] }),
   ]);
 
   const byIssue = new Map<string, IssueComment[]>();
@@ -1237,10 +1265,22 @@ export const getIssuesWithComments = async (
     readMap.set(String(row.issue_id), Number(row.last_read_at));
   }
 
+  const notifMap = new Map<string, { commentId: string | null; notifiedAt: number }>();
+  for (const row of notifsRes.results as Row[]) {
+    notifMap.set(String(row.issue_id), {
+      commentId: row.comment_id ? String(row.comment_id) : null,
+      notifiedAt: Number(row.notified_at),
+    });
+  }
+
   return (issuesRes.results as Row[]).map((r) => {
     const issue = mapIssue(r);
     issue.comments = byIssue.get(issue.id) ?? [];
     if (normalizedViewer) {
+      const notif = notifMap.get(issue.id);
+      issue.isNotified = issue.status === "open" && Boolean(notif);
+      issue.notifiedAt = issue.isNotified ? (notif?.notifiedAt ?? null) : null;
+      issue.notifiedCommentId = issue.isNotified ? (notif?.commentId ?? null) : null;
       const lastReadAt = readMap.has(issue.id)
         ? (readMap.get(issue.id) ?? null)
         : null;
@@ -1249,6 +1289,115 @@ export const getIssuesWithComments = async (
     }
     return issue;
   });
+};
+
+export const notifyIssueUser = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    userEmail: string;
+    commentId?: string | null;
+    notifiedAt?: number;
+  },
+): Promise<number> => {
+  const normalized = input.userEmail.trim().toLowerCase();
+  const notifiedAt = input.notifiedAt ?? Date.now();
+  await db
+    .prepare(
+      `INSERT INTO issue_notifications (user_email, issue_id, project_id, comment_id, notified_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_email, issue_id) DO UPDATE SET
+         comment_id = excluded.comment_id,
+         notified_at = excluded.notified_at`,
+    )
+    .bind(
+      normalized,
+      input.issueId,
+      input.projectId,
+      input.commentId ?? null,
+      notifiedAt,
+    )
+    .run();
+  return notifiedAt;
+};
+
+export const acknowledgeIssueNotification = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    userEmail: string;
+  },
+): Promise<{ acknowledged: boolean; lastReadAt: number }> => {
+  const normalized = input.userEmail.trim().toLowerCase();
+  const existing = await db
+    .prepare(
+      "SELECT 1 FROM issue_notifications WHERE user_email = ? AND issue_id = ? LIMIT 1",
+    )
+    .bind(normalized, input.issueId)
+    .first();
+  const lastReadAt = await markIssueRead(db, {
+    userEmail: normalized,
+    projectId: input.projectId,
+    issueId: input.issueId,
+  });
+  await db
+    .prepare(
+      "DELETE FROM issue_notifications WHERE user_email = ? AND issue_id = ?",
+    )
+    .bind(normalized, input.issueId)
+    .run();
+  return { acknowledged: Boolean(existing), lastReadAt };
+};
+
+export const clearIssueNotificationForUser = async (
+  db: D1Database,
+  input: {
+    issueId: string;
+    userEmail: string;
+  },
+): Promise<void> => {
+  const normalized = input.userEmail.trim().toLowerCase();
+  await db
+    .prepare(
+      "DELETE FROM issue_notifications WHERE user_email = ? AND issue_id = ?",
+    )
+    .bind(normalized, input.issueId)
+    .run();
+};
+
+export const clearAllIssueNotifications = async (
+  db: D1Database,
+  issueId: string,
+): Promise<void> => {
+  await db
+    .prepare("DELETE FROM issue_notifications WHERE issue_id = ?")
+    .bind(issueId)
+    .run();
+};
+
+export const resolveNotificationTargetEmail = async (
+  db: D1Database,
+  project: Project,
+  issueId: string,
+  explicitEmail?: string | null,
+): Promise<string> => {
+  if (explicitEmail?.trim()) {
+    return resolveHumanAssigneeEmail(db, project, explicitEmail);
+  }
+  const latestHuman = await db
+    .prepare(
+      `SELECT author FROM issue_comments
+       WHERE issue_id = ? AND author LIKE '%@%'
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+    .bind(issueId)
+    .first();
+  if (latestHuman && typeof (latestHuman as Row).author === "string") {
+    return resolveHumanAssigneeEmail(db, project, String((latestHuman as Row).author));
+  }
+  return project.ownerEmail.trim().toLowerCase();
 };
 
 export const markIssueRead = async (
@@ -1721,6 +1870,13 @@ export const addIssueComment = async (
     )
     .run();
 
+  if (nextAssigneeType === "human" && nextAssigneeLabel.includes("@")) {
+    await clearIssueNotificationForUser(db, {
+      issueId: input.issueId,
+      userEmail: nextAssigneeLabel,
+    });
+  }
+
   const wakeSuffix =
     clampedHours != null ? ` in ${formatWaitShort(clampedHours)}` : "";
 
@@ -1813,6 +1969,13 @@ export const reassignIssue = async (
     )
     .run();
 
+  if (input.reassignTo === "human" && nextAssigneeLabel.includes("@")) {
+    await clearIssueNotificationForUser(db, {
+      issueId: existing.id,
+      userEmail: nextAssigneeLabel,
+    });
+  }
+
   const wakeSuffix =
     clampedHours != null ? ` in ${formatWaitShort(clampedHours)}` : "";
   const event = await appendEvent(db, {
@@ -1854,6 +2017,8 @@ const recordIssueClosure = async (
     )
     .bind(input.closureReceipt, now, now, input.issue.id)
     .run();
+
+  await clearAllIssueNotifications(db, input.issue.id);
 
   await db
     .prepare(
@@ -2026,6 +2191,8 @@ export const overrideIssueByHuman = async (
     )
     .bind(`Override by ${input.actorEmail}: ${reason}`, now, now, existing.id)
     .run();
+
+  await clearAllIssueNotifications(db, existing.id);
 
   await db
     .prepare(

@@ -1,0 +1,301 @@
+import { describe, expect, it } from "vitest";
+import { isAllowedForHumanToken } from "../worker/lib/controlPlane";
+import {
+  acknowledgeIssueNotification,
+  notifyIssueUser,
+  resolveNotificationTargetEmail,
+} from "../worker/lib/store";
+import { mergeAssignedIssues } from "../src/lib/commandPalette";
+import {
+  applyOptimisticReplyToDetail,
+  applyServerReplyToDetail,
+} from "../src/lib/comments";
+import type { Issue, Project, ProjectDetail } from "../src/types";
+
+const makeProject = (overrides: Partial<Project> = {}): Project => ({
+  id: "prj_1",
+  slug: "prompt2bot",
+  name: "prompt2bot",
+  ownerEmail: "owner@example.com",
+  status: "active",
+  repoSlug: null,
+  githubWebhookSecret: "sec",
+  claireBotId: null,
+  claireChatLink: null,
+  claireConversationsLink: null,
+  claireViewChatGroupId: null,
+  maxOpenIssues: 20,
+  maxHumanIssues: 10,
+  createdAt: 1000,
+  updatedAt: 1000,
+  ...overrides,
+});
+
+const makeIssue = (overrides: Partial<Issue> = {}): Issue => ({
+  id: "iss_13",
+  projectId: "prj_1",
+  number: 13,
+  title: "Launch a profitable Meta video ad campaign",
+  body: "Body",
+  kind: "goal_blocker",
+  status: "open",
+  assigneeType: "bot",
+  assigneeLabel: "claire",
+  workerBotId: null,
+  workerConversationsLink: null,
+  parentIssueId: null,
+  docExcerpt: null,
+  proposedDocEdit: null,
+  closureReceipt: null,
+  lastCheckedAt: null,
+  nextWakeAt: null,
+  createdAt: 1000,
+  updatedAt: 2000,
+  closedAt: null,
+  comments: [],
+  ...overrides,
+});
+
+describe("issue notifications and acknowledge flow", () => {
+  it("allows human-scoped tokens to acknowledge notified issues", () => {
+    expect(
+      isAllowedForHumanToken(
+        "POST",
+        "/api/projects/prj_1/issues/13/acknowledge",
+      ),
+    ).toBe(true);
+  });
+
+  it("upserts notifications and clears them on acknowledge without mutating assignee", async () => {
+    const notifications = new Map<
+      string,
+      { comment_id: string | null; notified_at: number }
+    >();
+    const reads = new Map<string, number>();
+
+    const db = {
+      prepare(sql: string) {
+        const makeStmt = (args: unknown[]) => ({
+          sql,
+          args,
+          async first() {
+            if (sql.includes("FROM issue_notifications")) {
+              const key = `${args[0]}::${args[1]}`;
+              return notifications.has(key) ? { "1": 1 } : null;
+            }
+            if (sql.includes("SELECT updated_at FROM issues")) {
+              return { updated_at: 2000 };
+            }
+            return null;
+          },
+          async run() {
+            if (sql.includes("INSERT INTO issue_notifications")) {
+              const key = `${args[0]}::${args[1]}`;
+              notifications.set(key, {
+                comment_id: args[3] ? String(args[3]) : null,
+                notified_at: Number(args[4]),
+              });
+            } else if (sql.includes("DELETE FROM issue_notifications")) {
+              const key = `${args[0]}::${args[1]}`;
+              notifications.delete(key);
+            } else if (sql.includes("INSERT INTO issue_reads")) {
+              const key = `${args[0]}::${args[1]}`;
+              reads.set(key, Number(args[3]));
+            }
+            return { success: true, meta: { changes: 1 } };
+          },
+        });
+        return { bind: (...args: unknown[]) => makeStmt(args) };
+      },
+      async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+        return Promise.all(stmts.map((s) => s.run()));
+      },
+    } as unknown as D1Database;
+
+    const firstAt = await notifyIssueUser(db, {
+      projectId: "prj_1",
+      issueId: "iss_13",
+      userEmail: "Owner@Example.com",
+      commentId: "cmt_1",
+      notifiedAt: 3000,
+    });
+    expect(firstAt).toBe(3000);
+    expect(notifications.get("owner@example.com::iss_13")).toEqual({
+      comment_id: "cmt_1",
+      notified_at: 3000,
+    });
+
+    // Coalesces multiple notifications on the same issue to the latest comment
+    await notifyIssueUser(db, {
+      projectId: "prj_1",
+      issueId: "iss_13",
+      userEmail: "owner@example.com",
+      commentId: "cmt_2",
+      notifiedAt: 4000,
+    });
+    expect(notifications.get("owner@example.com::iss_13")).toEqual({
+      comment_id: "cmt_2",
+      notified_at: 4000,
+    });
+
+    // Acknowledge removes notification and marks read
+    const ack = await acknowledgeIssueNotification(db, {
+      projectId: "prj_1",
+      issueId: "iss_13",
+      userEmail: "owner@example.com",
+    });
+    expect(ack.acknowledged).toBe(true);
+    expect(notifications.has("owner@example.com::iss_13")).toBe(false);
+    expect(reads.get("owner@example.com::iss_13")).toBeGreaterThanOrEqual(2000);
+
+    // Second acknowledge is idempotent
+    const ackAgain = await acknowledgeIssueNotification(db, {
+      projectId: "prj_1",
+      issueId: "iss_13",
+      userEmail: "owner@example.com",
+    });
+    expect(ackAgain.acknowledged).toBe(false);
+  });
+
+  it("resolves default notification target to latest human commenter, falling back to owner", async () => {
+    const project = makeProject({ ownerEmail: "owner@example.com" });
+    const makeDb = (latestHumanAuthor: string | null, memberEmails: string[]) =>
+      ({
+        prepare(sql: string) {
+          return {
+            bind: (..._args: unknown[]) => ({
+              async first() {
+                if (sql.includes("FROM issue_comments")) {
+                  return latestHumanAuthor ? { author: latestHumanAuthor } : null;
+                }
+                return null;
+              },
+              async all() {
+                if (sql.includes("FROM project_members")) {
+                  return {
+                    results: memberEmails.map((email) => ({
+                      project_id: project.id,
+                      email,
+                      role: "member",
+                      invited_by: project.ownerEmail,
+                      created_at: 1000,
+                    })),
+                  };
+                }
+                return { results: [] };
+              },
+            }),
+          };
+        },
+      }) as unknown as D1Database;
+
+    expect(
+      await resolveNotificationTargetEmail(
+        makeDb("collab@example.com", ["collab@example.com"]),
+        project,
+        "iss_13",
+      ),
+    ).toBe("collab@example.com");
+
+    expect(
+      await resolveNotificationTargetEmail(makeDb(null, []), project, "iss_13"),
+    ).toBe("owner@example.com");
+
+    expect(
+      await resolveNotificationTargetEmail(
+        makeDb("collab@example.com", ["collab@example.com", "other@example.com"]),
+        project,
+        "iss_13",
+        "other@example.com",
+      ),
+    ).toBe("other@example.com");
+  });
+
+  it("merges notified bot-assigned issues into the single queue and drops them when acknowledged", () => {
+    const project = makeProject();
+    const notifiedBot = makeIssue({
+      id: "iss_13",
+      number: 13,
+      assigneeType: "bot",
+      isNotified: true,
+      notifiedAt: 3000,
+      notifiedCommentId: "cmt_9",
+      isUnread: true,
+    });
+    const silentBot = makeIssue({
+      id: "iss_14",
+      number: 14,
+      assigneeType: "bot",
+      isNotified: false,
+    });
+
+    const merged = mergeAssignedIssues(
+      [],
+      { project, issues: [notifiedBot, silentBot] },
+      "owner@example.com",
+    );
+    expect(merged.map((i) => i.id)).toEqual(["iss_13"]);
+    expect(merged[0].isNotified).toBe(true);
+    expect(merged[0].notifiedCommentId).toBe("cmt_9");
+
+    const afterAck = mergeAssignedIssues(
+      merged,
+      {
+        project,
+        issues: [{ ...notifiedBot, isNotified: false, isUnread: false }, silentBot],
+      },
+      "owner@example.com",
+    );
+    expect(afterAck).toEqual([]);
+  });
+
+  it("clears isNotified optimistically and on server reply confirmation", () => {
+    const project = makeProject();
+    const notifiedBot = makeIssue({
+      isNotified: true,
+      notifiedAt: 3000,
+      notifiedCommentId: "cmt_9",
+      isUnread: true,
+    });
+    const detail: ProjectDetail = {
+      project,
+      viewerRole: "admin",
+      members: [],
+      versions: [],
+      issues: [notifiedBot],
+      secrets: [],
+      runs: [],
+      events: [],
+      movieHighlights: [],
+    };
+
+    const optimistic = applyOptimisticReplyToDetail(detail, {
+      projectId: project.id,
+      issueId: notifiedBot.id,
+      baseCommentCount: 0,
+      reassignToClaire: true,
+      comment: {
+        id: "opt_1",
+        issueId: notifiedBot.id,
+        projectId: project.id,
+        author: "owner@example.com",
+        body: "Thanks!",
+        receipt: null,
+        proposedDocEdit: null,
+        createdAt: 4000,
+      },
+      rollback: null,
+    });
+    expect(optimistic.issues[0].isNotified).toBe(false);
+    expect(optimistic.issues[0].notifiedCommentId).toBeNull();
+
+    const confirmed = applyServerReplyToDetail(optimistic, {
+      projectId: project.id,
+      issueId: notifiedBot.id,
+      serverIssue: { ...notifiedBot, updatedAt: 4000 },
+      commentCreatedAt: 4000,
+    });
+    expect(confirmed.issues[0].isNotified).toBe(false);
+    expect(confirmed.issues[0].isUnread).toBe(false);
+  });
+});

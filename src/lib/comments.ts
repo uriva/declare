@@ -358,6 +358,9 @@ export const applyOptimisticReplyToIssue = (
     nextWakeAt,
     updatedAt: Math.max(issue.updatedAt, pending.comment.createdAt),
     isUnread: false,
+    isNotified: false,
+    notifiedAt: null,
+    notifiedCommentId: null,
     lastReadAt: Math.max(
       issue.lastReadAt ?? 0,
       issue.updatedAt,
@@ -454,6 +457,9 @@ export const applyServerReplyToDetail = (
     (prevIssue) => ({
       ...input.serverIssue,
       isUnread: false,
+      isNotified: false,
+      notifiedAt: null,
+      notifiedCommentId: null,
       lastReadAt: Math.max(
         prevIssue.lastReadAt ?? 0,
         input.commentCreatedAt,

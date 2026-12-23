@@ -30,6 +30,7 @@ export type AssignmentPushReason =
   | "opened"
   | "updated"
   | "reassigned"
+  | "notified"
   | "kill_proposal";
 
 export const bytesToBase64Url = (bytes: Uint8Array): string => {

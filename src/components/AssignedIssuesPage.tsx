@@ -47,6 +47,7 @@ interface AssignedIssuesPageProps {
   ) => Promise<void>;
   onPrefetchIssue?: (issue: AssignedIssueSummary) => void;
   onCopyLink: (issue: AssignedIssueSummary) => void;
+  onAcknowledgeIssue?: (issue: AssignedIssueSummary) => void;
   onMarkAllRead: (issues: AssignedIssueSummary[]) => void;
   onNewProject: () => void;
   onOpenBroadcast: () => void;
@@ -102,6 +103,7 @@ export const AssignedIssuesPage = ({
   onToggleProjectStatus,
   onPrefetchIssue,
   onCopyLink,
+  onAcknowledgeIssue,
   onMarkAllRead,
   onNewProject,
   onOpenBroadcast,
@@ -561,18 +563,39 @@ export const AssignedIssuesPage = ({
                         )}
                       </button>
                       {issueTag && <IssueTagBadge tag={issueTag} />}
+                      {issue.isNotified && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                          notified
+                        </span>
+                      )}
                     </div>
 
-                    <span
-                      title={
-                        issue.createdAt != null
-                          ? `Opened ${formatFullTimestamp(issue.createdAt)} · Updated ${formatFullTimestamp(issue.updatedAt)}`
-                          : `Updated ${formatFullTimestamp(issue.updatedAt)}`
-                      }
-                      className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0"
-                    >
-                      {formatTimestamp(issue.updatedAt)}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {issue.isNotified && onAcknowledgeIssue && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAcknowledgeIssue(issue);
+                          }}
+                          title="Acknowledge and remove from your queue"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white transition-colors cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                          Acknowledge
+                        </button>
+                      )}
+                      <span
+                        title={
+                          issue.createdAt != null
+                            ? `Opened ${formatFullTimestamp(issue.createdAt)} · Updated ${formatFullTimestamp(issue.updatedAt)}`
+                            : `Updated ${formatFullTimestamp(issue.updatedAt)}`
+                        }
+                        className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0"
+                      >
+                        {formatTimestamp(issue.updatedAt)}
+                      </span>
+                    </div>
                   </div>
 
                   <p

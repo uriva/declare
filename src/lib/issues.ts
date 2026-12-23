@@ -16,6 +16,15 @@ export const isAssignedToOwner = (
   return label === viewer;
 };
 
+export const isNotifiedToViewer = (
+  issue: Pick<Issue, "status" | "isNotified">,
+): boolean => issue.status === "open" && Boolean(issue.isNotified);
+
+export const isInUserQueue = (
+  issue: Pick<Issue, "status" | "assigneeType" | "assigneeLabel" | "isNotified">,
+  viewerEmail?: string | null,
+): boolean => isAssignedToOwner(issue, viewerEmail) || isNotifiedToViewer(issue);
+
 export const filterAndSortIssues = (
   issues: Issue[],
   filter: IssueFilter,
@@ -23,13 +32,13 @@ export const filterAndSortIssues = (
 ): Issue[] => {
   if (filter === "mine") {
     return issues
-      .filter((i) => isAssignedToOwner(i, viewerEmail))
+      .filter((i) => isInUserQueue(i, viewerEmail))
       .sort((a, b) => b.updatedAt - a.updatedAt || b.number - a.number);
   }
 
   if (filter === "open") {
     const rank = (i: Issue): number => {
-      if (isAssignedToOwner(i, viewerEmail)) return 0;
+      if (isInUserQueue(i, viewerEmail)) return 0;
       if (i.assigneeType === "human") return 1;
       return 2;
     };
@@ -127,7 +136,7 @@ export const sortSubIssues = (
 ): Issue[] => {
   const rank = (i: Issue): number => {
     if (i.status !== "open") return 3;
-    if (isAssignedToOwner(i, viewerEmail)) return 0;
+    if (isInUserQueue(i, viewerEmail)) return 0;
     if (i.assigneeType === "human") return 1;
     return 2;
   };

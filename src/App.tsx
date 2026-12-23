@@ -38,7 +38,7 @@ import {
   buildProjectHighlightsFeed,
   resolveHighlightClickTarget,
 } from "./lib/highlightsFeed";
-import { isAssignedToOwner } from "./lib/issues";
+import { isAssignedToOwner, isInUserQueue } from "./lib/issues";
 import { isRunActive } from "./lib/runs";
 import {
   DEFAULT_PREFETCH_TTL_MS,
@@ -1142,7 +1142,7 @@ export const App = () => {
       setDetail((prev) => {
         if (!prev || prev.project.id !== projectId) return prev;
         const target = prev.issues.find((i) => i.id === issueId);
-        if (!target || target.isUnread || !isAssignedToOwner(target, userEmail)) {
+        if (!target || target.isUnread || !isInUserQueue(target, userEmail)) {
           return prev;
         }
         didFlip = true;
@@ -1155,7 +1155,7 @@ export const App = () => {
       });
       updateCachedProjectDetail(detailCacheRef.current, projectId, (cached) => {
         const target = cached.issues.find((i) => i.id === issueId);
-        if (!target || target.isUnread || !isAssignedToOwner(target, userEmail)) {
+        if (!target || target.isUnread || !isInUserQueue(target, userEmail)) {
           return cached;
         }
         return {
@@ -1185,6 +1185,66 @@ export const App = () => {
       });
     },
     [detail?.project?.id, userEmail, flash],
+  );
+
+  const handleAcknowledgeIssue = useCallback(
+    (projectId: string, issueId: string) => {
+      const now = Date.now();
+      let wasUnread = false;
+
+      setAssignedIssues((prev) => {
+        const existing = prev.find((item) => item.id === issueId);
+        if (existing?.isUnread) wasUnread = true;
+        return prev.filter((item) => item.id !== issueId);
+      });
+
+      const clearInDetail = (prev: ProjectDetail): ProjectDetail => {
+        const target = prev.issues.find((i) => i.id === issueId);
+        if (!target) return prev;
+        if (target.isUnread) wasUnread = true;
+        const stillAssigned = isAssignedToOwner(target, userEmail);
+        return {
+          ...prev,
+          issues: prev.issues.map((i) =>
+            i.id === issueId
+              ? {
+                  ...i,
+                  isNotified: false,
+                  notifiedAt: null,
+                  notifiedCommentId: null,
+                  isUnread: stillAssigned ? i.isUnread : false,
+                  lastReadAt: Math.max(now, i.updatedAt),
+                }
+              : i,
+          ),
+        };
+      };
+
+      setDetail((prev) =>
+        prev && prev.project.id === projectId ? clearInDetail(prev) : prev,
+      );
+      updateCachedProjectDetail(
+        detailCacheRef.current,
+        projectId,
+        clearInDetail,
+      );
+
+      if (wasUnread) {
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? { ...p, unreadIssuesCount: Math.max(0, p.unreadIssuesCount - 1) }
+              : p,
+          ),
+        );
+      }
+
+      flash("Acknowledged");
+      void api.acknowledgeIssue(projectId, issueId).catch(() => {
+        // ignore transient network failure; next poll reconciles
+      });
+    },
+    [userEmail, flash],
   );
 
   const handleMarkAllIssuesRead = useCallback(
@@ -1466,7 +1526,7 @@ export const App = () => {
   const isDocDirty = Boolean(project) && draft !== latestDoc;
   const openIssues = activeDetail?.issues.filter((i) => i.status === "open") ?? [];
   const myOpenIssuesCount = openIssues.filter((i) =>
-    isAssignedToOwner(i, userEmail),
+    isInUserQueue(i, userEmail),
   ).length;
   const activeClaireRun =
     activeDetail?.runs.find((r) => isRunActive(r, clockNow)) ?? null;
@@ -2785,6 +2845,9 @@ export const App = () => {
           onCopyLink={(issue) =>
             flash(`Copied link to ${issue.projectName} #${issue.number}`)
           }
+          onAcknowledgeIssue={(issue) =>
+            handleAcknowledgeIssue(issue.projectId, issue.id)
+          }
           onMarkAllRead={handleMarkAllAssignedIssuesRead}
           onNewProject={() => setShowNewModal(true)}
           onOpenBroadcast={() => setShowCommandPalette(true)}
@@ -3295,6 +3358,9 @@ export const App = () => {
                 }}
                 onMarkRead={handleMarkIssueRead}
                 onMarkUnread={handleMarkIssueUnread}
+                onAcknowledge={(issueId) =>
+                  handleAcknowledgeIssue(project.id, issueId)
+                }
                 onMarkAllRead={handleMarkAllIssuesRead}
                 onVaultRequestCompleted={async (message) => {
                   await loadDetail(project.id, false);

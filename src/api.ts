@@ -473,6 +473,11 @@ export const api = {
       `/api/projects/${projectId}/issues/${issueId}/read`,
       { method: "POST" },
     ),
+  acknowledgeIssue: (projectId: string, issueId: string) =>
+    request<{ ok: boolean; acknowledged: boolean; lastReadAt: number }>(
+      `/api/projects/${projectId}/issues/${issueId}/acknowledge`,
+      { method: "POST" },
+    ),
   markIssueUnread: (projectId: string, issueId: string) =>
     request<{ ok: boolean }>(
       `/api/projects/${projectId}/issues/${issueId}/unread`,

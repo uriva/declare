@@ -5,6 +5,8 @@ import {
   DEFAULT_ISSUE_FILTER,
   filterAndSortIssues,
   isAssignedToOwner,
+  isInUserQueue,
+  isNotifiedToViewer,
   sortSubIssues,
 } from "../src/lib/issues";
 
@@ -177,5 +179,48 @@ describe("issues filtering and sorting", () => {
     expect(
       sortSubIssues(children, "owner@example.com").map((i) => i.number),
     ).toEqual([3, 2, 1]);
+  });
+
+  it("includes open notified bot-assigned issues in the unified 'mine' queue and prioritizes them in 'open'", () => {
+    const notifiedBot = makeIssue({
+      number: 13,
+      assigneeType: "bot",
+      assigneeLabel: "claire",
+      isNotified: true,
+      notifiedAt: 600,
+      updatedAt: 600,
+    });
+    const plainBot = makeIssue({
+      number: 14,
+      assigneeType: "bot",
+      assigneeLabel: "claire",
+      updatedAt: 900,
+    });
+    const assignedHuman = makeIssue({
+      number: 15,
+      assigneeType: "human",
+      assigneeLabel: "owner@example.com",
+      updatedAt: 400,
+    });
+    const closedNotified = makeIssue({
+      number: 16,
+      status: "closed",
+      assigneeType: "bot",
+      isNotified: true,
+      updatedAt: 1000,
+    });
+
+    expect(isNotifiedToViewer(notifiedBot)).toBe(true);
+    expect(isNotifiedToViewer(closedNotified)).toBe(false);
+    expect(isInUserQueue(notifiedBot, "owner@example.com")).toBe(true);
+    expect(isInUserQueue(plainBot, "owner@example.com")).toBe(false);
+
+    const issues = [plainBot, assignedHuman, notifiedBot, closedNotified];
+    expect(
+      filterAndSortIssues(issues, "mine", "owner@example.com").map((i) => i.number),
+    ).toEqual([13, 15]);
+    expect(
+      filterAndSortIssues(issues, "open", "owner@example.com").map((i) => i.number),
+    ).toEqual([13, 15, 14]);
   });
 });

@@ -4,7 +4,7 @@ import type {
   Project,
   ProjectSummary,
 } from "../types";
-import { isAssignedToOwner } from "./issues";
+import { isInUserQueue } from "./issues";
 
 export interface PaletteProjectOption {
   kind: "project";
@@ -261,7 +261,7 @@ export const mergeAssignedIssues = (
   }
 
   const currentProjectAssigned: AssignedIssueSummary[] = issues
-    .filter((issue) => isAssignedToOwner(issue, viewerEmail))
+    .filter((issue) => isInUserQueue(issue, viewerEmail))
     .map((issue) => ({
       id: issue.id,
       projectId: project.id,
@@ -276,6 +276,9 @@ export const mergeAssignedIssues = (
       createdAt: issue.createdAt,
       updatedAt: issue.updatedAt,
       isUnread: Boolean(issue.isUnread),
+      isNotified: Boolean(issue.isNotified),
+      notifiedAt: issue.notifiedAt ?? null,
+      notifiedCommentId: issue.notifiedCommentId ?? null,
     }));
 
   return [...currentProjectAssigned, ...others];

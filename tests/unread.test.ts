@@ -25,12 +25,24 @@ const makeIssue = (
   overrides: Partial<
     Pick<
       Issue,
-      "status" | "assigneeType" | "assigneeLabel" | "createdAt" | "comments"
+      | "status"
+      | "assigneeType"
+      | "assigneeLabel"
+      | "createdAt"
+      | "comments"
+      | "isNotified"
+      | "notifiedAt"
     >
   > = {},
 ): Pick<
   Issue,
-  "status" | "assigneeType" | "assigneeLabel" | "createdAt" | "comments"
+  | "status"
+  | "assigneeType"
+  | "assigneeLabel"
+  | "createdAt"
+  | "comments"
+  | "isNotified"
+  | "notifiedAt"
 > => ({
   status: "open",
   assigneeType: "human",
@@ -142,5 +154,23 @@ describe("issue unread state", () => {
     expect(countNewCommentsFromDivider(comments, "c4")).toBe(1);
     expect(countNewCommentsFromDivider(comments, null)).toBe(0);
     expect(countNewCommentsFromDivider(comments, "missing")).toBe(0);
+  });
+
+  it("marks notified bot-assigned issues unread until read after notifiedAt", () => {
+    const notified = makeIssue({
+      assigneeType: "bot",
+      assigneeLabel: "claire",
+      createdAt: 1000,
+      isNotified: true,
+      notifiedAt: 3000,
+      comments: [
+        makeComment("c1", owner, 2000),
+        makeComment("c2", "claire", 3000),
+      ],
+    });
+    expect(computeIssueUnread(notified, owner, null)).toBe(true);
+    expect(computeIssueUnread(notified, owner, 2500)).toBe(true);
+    expect(computeIssueUnread(notified, owner, 3000)).toBe(false);
+    expect(computeIssueUnread(notified, owner, 0)).toBe(true);
   });
 });

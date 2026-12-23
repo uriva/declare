@@ -83,9 +83,11 @@ import {
   listProjectMembers,
   listVaultAccessLogs,
   listVaultSecrets,
+  notifyIssueUser,
   openIssue,
   reassignIssue,
   reconcileWorkerRunsOnFinishCycle,
+  resolveNotificationTargetEmail,
   saveProjectMovieHighlights,
   touchIssueWorkerRun,
   updateClaireRunStep,
@@ -469,15 +471,52 @@ export const handleAgentAction = async (
           agentName,
         });
       }
-      if (res.issue.assigneeType === "human" || urgent) {
+      const notifyReq = (() => {
+        if (typeof params.notifyEmail === "string" && params.notifyEmail.trim()) {
+          return { shouldNotify: true, explicitEmail: params.notifyEmail.trim() };
+        }
+        if (typeof params.notify === "string" && params.notify.includes("@")) {
+          return { shouldNotify: true, explicitEmail: params.notify.trim() };
+        }
+        if (parseBoolFlag(params.notify)) {
+          return { shouldNotify: true, explicitEmail: undefined };
+        }
+        return { shouldNotify: false, explicitEmail: undefined };
+      })();
+      let notifiedEmail: string | null = null;
+      if (notifyReq.shouldNotify && res.issue.status === "open") {
+        const targetEmail = await resolveNotificationTargetEmail(
+          c.env.DB,
+          project,
+          res.issue.id,
+          notifyReq.explicitEmail,
+        );
+        const alreadyAssignedToTarget =
+          res.issue.assigneeType === "human" &&
+          res.issue.assigneeLabel.trim().toLowerCase() === targetEmail;
+        if (!alreadyAssignedToTarget) {
+          await notifyIssueUser(c.env.DB, {
+            projectId: project.id,
+            issueId: res.issue.id,
+            userEmail: targetEmail,
+            commentId: null,
+            notifiedAt: res.issue.updatedAt,
+          });
+          notifiedEmail = targetEmail;
+        }
+      }
+      if (res.issue.assigneeType === "human" || urgent || notifiedEmail) {
         deps.runInBackground(
           c,
           notifyUserAssignedPush(c.env, {
             project,
             issue: res.issue,
-            reason: "opened",
+            reason:
+              notifiedEmail && res.issue.assigneeType !== "human"
+                ? "notified"
+                : "opened",
             urgent,
-            toEmail: assigneeEmail,
+            toEmail: notifiedEmail ?? assigneeEmail,
           }),
         );
       }
@@ -492,7 +531,7 @@ export const handleAgentAction = async (
             issue: res.issue,
             reason: "opened",
             baseUrl,
-            toEmail: assigneeEmail,
+            toEmail: notifiedEmail ?? assigneeEmail,
             causeEventId: res.event.id,
           }),
         );
@@ -500,6 +539,7 @@ export const handleAgentAction = async (
       return c.json({
         ok: true,
         issue: compactIssueMutationReceipt(res.issue),
+        ...(notifiedEmail ? { notifiedEmail } : {}),
         urgentEmailTriggered: urgent,
       });
     }
@@ -600,6 +640,41 @@ export const handleAgentAction = async (
         });
       }
 
+      const notifyReq = (() => {
+        if (typeof params.notifyEmail === "string" && params.notifyEmail.trim()) {
+          return { shouldNotify: true, explicitEmail: params.notifyEmail.trim() };
+        }
+        if (typeof params.notify === "string" && params.notify.includes("@")) {
+          return { shouldNotify: true, explicitEmail: params.notify.trim() };
+        }
+        if (parseBoolFlag(params.notify)) {
+          return { shouldNotify: true, explicitEmail: undefined };
+        }
+        return { shouldNotify: false, explicitEmail: undefined };
+      })();
+      let notifiedEmail: string | null = null;
+      if (notifyReq.shouldNotify && res.issue.status === "open") {
+        const targetEmail = await resolveNotificationTargetEmail(
+          c.env.DB,
+          project,
+          res.issue.id,
+          notifyReq.explicitEmail,
+        );
+        const alreadyAssignedToTarget =
+          res.issue.assigneeType === "human" &&
+          res.issue.assigneeLabel.trim().toLowerCase() === targetEmail;
+        if (!alreadyAssignedToTarget) {
+          await notifyIssueUser(c.env.DB, {
+            projectId: project.id,
+            issueId: res.issue.id,
+            userEmail: targetEmail,
+            commentId: res.comment.id,
+            notifiedAt: res.comment.createdAt,
+          });
+          notifiedEmail = targetEmail;
+        }
+      }
+
       const reassignedToHuman =
         res.issue.assigneeType === "human" &&
         (beforeIssue?.assigneeType !== "human" ||
@@ -607,8 +682,12 @@ export const handleAgentAction = async (
           (reassignEmail != null &&
             beforeIssue?.assigneeLabel?.toLowerCase() !==
               res.issue.assigneeLabel.toLowerCase()));
-      const commentReason = reassignedToHuman ? "reassigned" : "updated";
-      if (res.issue.assigneeType === "human" || urgent) {
+      const commentReason = reassignedToHuman
+        ? "reassigned"
+        : notifiedEmail && res.issue.assigneeType !== "human"
+          ? "notified"
+          : "updated";
+      if (res.issue.assigneeType === "human" || urgent || notifiedEmail) {
         deps.runInBackground(
           c,
           notifyUserAssignedPush(c.env, {
@@ -617,7 +696,7 @@ export const handleAgentAction = async (
             comment: res.comment,
             reason: commentReason,
             urgent,
-            toEmail: reassignEmail,
+            toEmail: notifiedEmail ?? reassignEmail,
           }),
         );
       }
@@ -631,9 +710,9 @@ export const handleAgentAction = async (
             project,
             issue: res.issue,
             comment: res.comment,
-            reason: commentReason,
+            reason: commentReason === "notified" ? "updated" : commentReason,
             baseUrl,
-            toEmail: reassignEmail,
+            toEmail: notifiedEmail ?? reassignEmail,
             causeEventId: res.event.id,
           }),
         );
@@ -642,6 +721,7 @@ export const handleAgentAction = async (
         ok: true,
         issue: compactIssueMutationReceipt(res.issue),
         commentId: res.comment.id,
+        ...(notifiedEmail ? { notifiedEmail } : {}),
         urgentEmailTriggered: urgent,
       });
     }

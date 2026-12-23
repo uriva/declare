@@ -32,6 +32,8 @@ import {
   DEFAULT_ISSUE_FILTER,
   filterAndSortIssues,
   isAssignedToOwner,
+  isInUserQueue,
+  isNotifiedToViewer,
   sortSubIssues,
   type IssueFilter,
   type IssueTreeNode,
@@ -91,6 +93,7 @@ interface IssuesTabProps {
   onVaultRequestCompleted?: (message: string) => Promise<void> | void;
   onMarkRead: (issueId: string) => void;
   onMarkUnread: (issueId: string) => void;
+  onAcknowledge?: (issueId: string) => void;
   onMarkAllRead: (issueIds: string[]) => void;
   onTriggerKill?: () => void;
 }
@@ -329,6 +332,7 @@ export const IssuesTab = ({
   onVaultRequestCompleted,
   onMarkRead,
   onMarkUnread,
+  onAcknowledge,
   onMarkAllRead,
   onTriggerKill,
 }: IssuesTabProps) => {
@@ -885,7 +889,7 @@ export const IssuesTab = ({
 
   const openIssuesList = issues.filter((i) => i.status === "open");
   const openCount = openIssuesList.length;
-  const mineIssuesList = issues.filter((i) => isAssignedToOwner(i, viewerEmail));
+  const mineIssuesList = issues.filter((i) => isInUserQueue(i, viewerEmail));
   const mineCount = mineIssuesList.length;
   const closedCount = issues.filter((i) => i.status !== "open").length;
   const unreadMineCount = mineIssuesList.filter((i) => i.isUnread).length;
@@ -1069,7 +1073,24 @@ export const IssuesTab = ({
             </button>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {isAssignedToOwner(selectedIssue, viewerEmail) && (
+              {isNotifiedToViewer(selectedIssue) &&
+                !isAssignedToOwner(selectedIssue, viewerEmail) &&
+                onAcknowledge && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onAcknowledge(selectedIssue.id);
+                      onSelectIssueNumber(null);
+                    }}
+                    title="Acknowledge and remove from your queue without waking the agent"
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Acknowledge
+                  </button>
+                )}
+
+              {isInUserQueue(selectedIssue, viewerEmail) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1620,6 +1641,23 @@ export const IssuesTab = ({
                   </label>
 
                   <div className="flex items-center gap-2">
+                    {isNotifiedToViewer(selectedIssue) &&
+                      !isAssignedToOwner(selectedIssue, viewerEmail) &&
+                      onAcknowledge && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAcknowledge(selectedIssue.id);
+                            onSelectIssueNumber(null);
+                          }}
+                          disabled={busy || isUploading}
+                          title="Acknowledge and remove from your queue without waking the agent"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white disabled:opacity-30 transition-colors cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Acknowledge
+                        </button>
+                      )}
                     {onCloseIssue && (
                       <button
                         type="button"
@@ -1797,6 +1835,8 @@ export const IssuesTab = ({
                     : null;
                 const issueTag = resolveIssueTag(issue);
                 const assignedToMe = isAssignedToOwner(issue, viewerEmail);
+                const notifiedToMe = isNotifiedToViewer(issue) && !assignedToMe;
+                const inMyQueue = assignedToMe || notifiedToMe;
                 const unread = Boolean(issue.isUnread);
 
                 return (
@@ -1818,7 +1858,7 @@ export const IssuesTab = ({
                           ? "bg-white dark:bg-[#111111]"
                           : "bg-neutral-50/50 dark:bg-[#0d0d0d]"
                       } ${
-                        assignedToMe
+                        inMyQueue
                           ? "border-neutral-300 dark:border-neutral-700 border-l-[3px] border-l-black dark:border-l-white hover:border-neutral-400 dark:hover:border-neutral-600"
                           : "border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700"
                       }`}
@@ -1863,6 +1903,11 @@ export const IssuesTab = ({
                             )}
                           </button>
                           {issueTag && <IssueTagBadge tag={issueTag} />}
+                          {notifiedToMe && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                              notified
+                            </span>
+                          )}
                           {parent && (
                             <button
                               type="button"
@@ -1879,6 +1924,20 @@ export const IssuesTab = ({
                         </div>
 
                         <div className="flex items-center gap-2.5 shrink-0">
+                          {notifiedToMe && onAcknowledge && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onAcknowledge(issue.id);
+                              }}
+                              title="Acknowledge and remove from your queue"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white transition-colors cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              Acknowledge
+                            </button>
+                          )}
                           <span
                             title={
                               issue.closedAt

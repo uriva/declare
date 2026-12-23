@@ -139,6 +139,9 @@ export interface Issue {
   comments?: IssueComment[];
   isUnread?: boolean;
   lastReadAt?: number | null;
+  isNotified?: boolean;
+  notifiedAt?: number | null;
+  notifiedCommentId?: string | null;
 }
 
 export interface LedgerEvent {
@@ -277,6 +280,9 @@ export interface AssignedIssueSummary {
   createdAt?: number;
   updatedAt: number;
   isUnread: boolean;
+  isNotified?: boolean;
+  notifiedAt?: number | null;
+  notifiedCommentId?: string | null;
 }
 
 export interface VaultSecretOAuthInfo {

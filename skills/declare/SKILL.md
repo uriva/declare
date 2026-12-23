@@ -141,6 +141,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Self-contained human handoffs (CRITICAL):** Whenever handing an issue to a human (`--reassign human`) or replying on a human-assigned thread, assume they will **only read your latest comment** (e.g. on their phone or in a push notification). If earlier comments were omitted from `dcl state`, run `dcl issue read <N>` first. Ground what we're doing and what changed in 1–2 plain sentences before stating the snag/decision and your recommendation.
 - **No back-to-back bot play-by-play chatter:** Only comment on agent-assigned issues when something meaningful happens (milestone/PR shipped, external wait via `--wait-hours`, pivot, or human handoff).
 - **Quick-reply `actions` buttons & clean handoffs:** Whenever asking a human for approval, a choice, or confirmation, attach 1–4 plain-English `--actions` buttons (`[{"label": "...", "style": "primary" | "default"}]`, at most one `primary`). **The button `label` IS the exact comment posted verbatim**, so write it as a natural reply. Attaching `--actions` or `--vault-requests` on an agent-assigned issue automatically hands the issue back to `human` unless you explicitly pass `--reassign` or `--wait-hours`. Use `dcl issue reassign <N> human|bot` to switch assignees cleanly without posting a filler comment.
+- **Notifying a human without transferring ownership (`--notify`):** On a `bot`-assigned issue, keep comments silent by default when executing fire-and-forget human directives (e.g. *"pause US"*, *"looks good, keep going"*). When a human explicitly asks a question or requests links, data, or an explanation on a `bot`-assigned issue, answer while keeping the issue assigned to `bot` and pass `--notify` (or `--notify-email <email>`; omitting it automatically notifies the human who asked or the project owner). This adds the issue to their queue with an **Acknowledge** button so they see your answer and can dismiss it without waking you or taking over ownership. Reserve `--reassign human` for when you are genuinely blocked or waiting on a human decision/action.
 - **Dynamic issue tags:** Optionally pass `--tag "<1-3 words>"` and `--tag-color red|orange|amber|yellow|emerald|teal|cyan|blue|indigo|violet|pink|neutral` whenever helpful.
 - **Hidden audit receipts:** `--receipt` and `--closure-receipt` are internal audit fields **never shown to humans**. Never write "see receipt" or mention the word "receipt" in prose — put links humans should click directly in the comment body.
 - **Close resolved asks instead of morphing them:** When a human finishes what an issue asked for and you verify it works, close that issue with the verification receipt — open a fresh issue if a separate new blocker shows up afterward.
@@ -254,7 +255,7 @@ dcl doc update --use-proposed --issue <N> --base-version <N> --summary "..." --r
 
 dcl issue open --title "..." --body-file - <<'EOF' \
   [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email ...] \
-  [--tag "..."] [--tag-color blue] [--wait-hours 24] [--parent <issueId>] \
+  [--notify] [--notify-email ...] [--tag "..."] [--tag-color blue] [--wait-hours 24] [--parent <issueId>] \
   [--proposed-doc-edit <file|->] [--actions '[{"label":"Approve","style":"primary"}]'] \
   [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
 Markdown body with `inline code` and $50 amounts safely preserved.
@@ -263,7 +264,7 @@ EOF
 
 dcl issue comment <number-or-id> --body-file - <<'EOF' \
   [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email ...] \
-  [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '[...]'] \
+  [--notify] [--notify-email ...] [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '[...]'] \
   [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
 Markdown comment with `inline code` and $50 amounts safely preserved.
 EOF

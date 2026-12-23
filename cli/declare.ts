@@ -2884,8 +2884,8 @@ Usage:
   dcl model check --file <model.lean|->
   dcl model verify [--force]
   dcl issue read <number-or-id> [--offset <N>] [--limit <N>] [--include-proposed]
-  dcl issue open --title "..." (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
-  dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
+  dcl issue open --title "..." (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--notify] [--notify-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
+  dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--notify] [--notify-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
   dcl issue reassign <number-or-id> <human|bot> [--assignee-email <email>] [--wait-hours <N>]
   dcl issue close <number-or-id> (--summary-file <md|-> | --summary '...') --closure-receipt "..." [--allow-raw-body]
   dcl media list [--limit <N>]
@@ -3932,6 +3932,12 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
         ? JSON.parse(vaultRequestsRaw)
         : undefined;
       const explicitAssignee = strFlag(flags, "assignee");
+      const openNotifyEmail =
+        strFlag(flags, "notify-email") ??
+        (typeof flags.notify === "string" && flags.notify.includes("@")
+          ? flags.notify.trim()
+          : undefined);
+      const openNotify = boolFlag(flags, "notify") || Boolean(openNotifyEmail);
       printJson(
         await apiCall(conn, `/api/projects/${p}/agent/open_issue`, {
           body: {
@@ -3942,6 +3948,8 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             ...(strFlag(flags, "assignee-email")
               ? { assigneeEmail: strFlag(flags, "assignee-email") }
               : {}),
+            ...(openNotify ? { notify: true } : {}),
+            ...(openNotifyEmail ? { notifyEmail: openNotifyEmail } : {}),
             ...(strFlag(flags, "tag") ? { tagLabel: strFlag(flags, "tag") } : {}),
             ...(strFlag(flags, "tag-color")
               ? { tagColor: strFlag(flags, "tag-color") }
@@ -4009,6 +4017,13 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const vaultRequests = vaultRequestsRaw
         ? JSON.parse(vaultRequestsRaw)
         : undefined;
+      const commentNotifyEmail =
+        strFlag(flags, "notify-email") ??
+        (typeof flags.notify === "string" && flags.notify.includes("@")
+          ? flags.notify.trim()
+          : undefined);
+      const commentNotify =
+        boolFlag(flags, "notify") || Boolean(commentNotifyEmail);
       printJson(
         await apiCall(conn, `/api/projects/${p}/agent/comment_issue`, {
           body: {
@@ -4020,6 +4035,8 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             ...(strFlag(flags, "assignee-email")
               ? { assigneeEmail: strFlag(flags, "assignee-email") }
               : {}),
+            ...(commentNotify ? { notify: true } : {}),
+            ...(commentNotifyEmail ? { notifyEmail: commentNotifyEmail } : {}),
             ...(strFlag(flags, "wait-hours")
               ? { waitHours: Number(strFlag(flags, "wait-hours")) }
               : {}),

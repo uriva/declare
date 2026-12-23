@@ -1,21 +1,27 @@
 import type { Issue, IssueComment } from "../types";
-import { isAssignedToOwner } from "./issues";
+import { isInUserQueue } from "./issues";
 
 export const computeIssueUnread = (
   issue: Pick<
     Issue,
-    "status" | "assigneeType" | "assigneeLabel" | "createdAt" | "comments"
+    | "status"
+    | "assigneeType"
+    | "assigneeLabel"
+    | "createdAt"
+    | "comments"
+    | "isNotified"
+    | "notifiedAt"
   >,
   viewerEmail: string,
   lastReadAt: number | null,
 ): boolean => {
-  if (!isAssignedToOwner(issue, viewerEmail)) return false;
+  if (!isInUserQueue(issue, viewerEmail)) return false;
   if (lastReadAt === 0) return true;
 
   const viewer = viewerEmail.trim().toLowerCase();
   const comments = issue.comments ?? [];
 
-  let latestOtherActivityAt = issue.createdAt;
+  let latestOtherActivityAt = Math.max(issue.createdAt, issue.notifiedAt ?? 0);
   let latestViewerCommentAt = 0;
 
   for (const c of comments) {

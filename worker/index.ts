@@ -142,8 +142,10 @@ import {
   parseOAuthScopes,
 } from "../src/lib/oauthProviders";
 import {
+  acknowledgeIssueNotification,
   addIssueComment,
   appendEvent,
+  clearIssueNotificationForUser,
   closeIssueByHuman,
   reopenIssueByHuman,
   commitDocVersion,
@@ -2926,6 +2928,10 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
       issueId: res.issue.id,
       readAt: res.comment.createdAt,
     }),
+    clearIssueNotificationForUser(c.env.DB, {
+      issueId: res.issue.id,
+      userEmail: actorEmail,
+    }),
     recordUserPresence(c.env.DB, actorEmail),
   ]);
 
@@ -3112,6 +3118,33 @@ app.post("/api/projects/:id/issues/read-all", async (c) => {
     issueIds: Array.isArray(body.issueIds) ? body.issueIds : undefined,
   });
   return c.json({ ok: true, readAt });
+});
+
+app.post("/api/projects/:id/issues/:issueId/acknowledge", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
+  try {
+    const res = await acknowledgeIssueNotification(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: existing.id,
+    });
+    return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      404,
+    );
+  }
 });
 
 app.post("/api/projects/:id/issues/:issueId/read", async (c) => {
