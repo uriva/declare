@@ -15,6 +15,7 @@ import type {
   ProjectSchedule,
   ProjectUsageCompact,
   ProjectWebhook,
+  SharedFile,
   UsageBurnWindow,
   VaultSecret,
   WakeEvent,
@@ -328,6 +329,7 @@ export interface BuildProjectStateInput {
   wakeEvents?: WakeEvent[];
   brokenGraphs?: BrokenGraphSummary[];
   models?: ModelSummary[];
+  sharedFiles?: SharedFile[];
   usage?: ProjectUsageCompact | null;
   options?: ReadProjectStateOptions;
 }
@@ -353,6 +355,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
     receiptMax: number;
     closedLimit: number;
     eventsLimit: number;
+    sharedFileMaxChars: number;
     summaryOnlyIssues?: boolean;
   }) => {
     const latestDocument = buildDocSummaryForState(input.latest, {
@@ -415,6 +418,26 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       },
       latestDocument,
       diffFromPrevious,
+      ...(input.sharedFiles && input.sharedFiles.length > 0
+        ? {
+            sharedFiles: input.sharedFiles.map((f) => {
+              const content = includeFullDocument
+                ? { text: f.content, truncated: false }
+                : truncateText(f.content, cfg.sharedFileMaxChars);
+              return {
+                id: f.id,
+                title: f.title,
+                slug: f.slug,
+                version: f.version,
+                updatedAt: f.updatedAt,
+                content: content.text,
+                ...(content.truncated
+                  ? { truncated: true, charCount: f.content.length }
+                  : {}),
+              };
+            }),
+          }
+        : {}),
       vaultSecrets: input.vaultSecrets.map((s) => ({
         name: s.name,
         hosts: s.hosts,
@@ -483,6 +506,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       receiptMax: 140,
       closedLimit: requestedClosedLimit,
       eventsLimit: requestedEventsLimit,
+      sharedFileMaxChars: 4_000,
     },
     {
       inlineDocMaxChars: INLINE_DOC_MAX_CHARS,
@@ -494,6 +518,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       receiptMax: 120,
       closedLimit: Math.min(requestedClosedLimit, 4),
       eventsLimit: Math.min(requestedEventsLimit, 6),
+      sharedFileMaxChars: 2_000,
     },
     {
       inlineDocMaxChars: 9_000,
@@ -505,6 +530,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       receiptMax: 100,
       closedLimit: Math.min(requestedClosedLimit, 2),
       eventsLimit: Math.min(requestedEventsLimit, 4),
+      sharedFileMaxChars: 1_200,
     },
     {
       inlineDocMaxChars: 3_500,
@@ -516,6 +542,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       receiptMax: 80,
       closedLimit: 0,
       eventsLimit: 0,
+      sharedFileMaxChars: 800,
     },
     {
       inlineDocMaxChars: 1_000,
@@ -527,6 +554,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       receiptMax: 80,
       closedLimit: 0,
       eventsLimit: 0,
+      sharedFileMaxChars: 400,
     },
     {
       inlineDocMaxChars: 0,
@@ -538,6 +566,7 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       receiptMax: 0,
       closedLimit: 0,
       eventsLimit: 0,
+      sharedFileMaxChars: 240,
       summaryOnlyIssues: true,
     },
   ];

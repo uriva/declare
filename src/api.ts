@@ -20,6 +20,7 @@ import type {
   ProjectSummary,
   ProjectWebhook,
   PublicMoviePayload,
+  SharedFile,
   VaultAccessLog,
   VaultSecret,
 } from "./types";
@@ -520,4 +521,68 @@ export const api = {
       `/api/projects/${projectId}/members/${encodeURIComponent(email)}`,
       { method: "DELETE" },
     ),
+
+  listSharedFiles: () =>
+    request<{ sharedFiles: SharedFile[] }>("/api/shared-files"),
+  createSharedFile: (input: {
+    title: string;
+    content?: string;
+    projectIds?: string[];
+    wakeClaire?: boolean;
+  }) =>
+    request<{ sharedFile: SharedFile; wokenProjectIds: string[] }>(
+      "/api/shared-files",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+  updateSharedFile: (
+    id: string,
+    input: { title?: string; content?: string; wakeClaire?: boolean },
+  ) =>
+    request<{
+      sharedFile: SharedFile;
+      changed: boolean;
+      wokenProjectIds: string[];
+    }>(`/api/shared-files/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  deleteSharedFile: (id: string, wake = true) =>
+    request<{ ok: boolean; wokenProjectIds: string[] }>(
+      `/api/shared-files/${encodeURIComponent(id)}${wake ? "" : "?wake=false"}`,
+      { method: "DELETE" },
+    ),
+  connectSharedFileProject: (
+    id: string,
+    projectId: string,
+    wakeClaire = true,
+  ) =>
+    request<{ sharedFile: SharedFile; connected: boolean; woken: boolean }>(
+      `/api/shared-files/${encodeURIComponent(id)}/projects/${encodeURIComponent(projectId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ wakeClaire }),
+      },
+    ),
+  disconnectSharedFileProject: (id: string, projectId: string, wake = true) =>
+    request<{ sharedFile: SharedFile; disconnected: boolean; woken: boolean }>(
+      `/api/shared-files/${encodeURIComponent(id)}/projects/${encodeURIComponent(projectId)}${wake ? "" : "?wake=false"}`,
+      { method: "DELETE" },
+    ),
+  setSharedFileProjects: (
+    id: string,
+    projectIds: string[],
+    wakeClaire = true,
+  ) =>
+    request<{
+      sharedFile: SharedFile;
+      added: string[];
+      removed: string[];
+      wokenProjectIds: string[];
+    }>(`/api/shared-files/${encodeURIComponent(id)}/projects`, {
+      method: "PUT",
+      body: JSON.stringify({ projectIds, wakeClaire }),
+    }),
 };

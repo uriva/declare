@@ -191,6 +191,11 @@ export const deleteProject = async (
     .bind(project.id)
     .run()
     .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM shared_file_projects WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
 };
 
 export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => {

@@ -600,6 +600,18 @@ export interface HighlightFeedItem {
   highlightId?: string | null;
 }
 
+export interface SharedFile {
+  id: string;
+  ownerEmail: string;
+  title: string;
+  slug: string;
+  content: string;
+  version: number;
+  projectIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ProjectDetail {
   project: Project;
   viewerRole: ProjectMemberRole;
@@ -614,6 +626,7 @@ export interface ProjectDetail {
   connectedWatchers?: AgentWatcher[];
   events: LedgerEvent[];
   highlights?: ProjectHighlight[];
+  sharedFiles?: SharedFile[];
   movieHighlights: ProjectMovieHighlights[];
   scheduledWakeups?: ScheduledWakeup[];
   latestWakeEventId?: number;

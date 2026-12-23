@@ -5,6 +5,7 @@ import type {
   Issue,
   ProjectStatus,
   ScheduledWakeup,
+  SharedFile,
 } from "../types";
 import {
   diffLines,
@@ -63,6 +64,8 @@ interface DocumentPaneProps {
   onSelectPageId?: (pageId: string | null, push?: boolean) => void;
   focusDocVersion?: number | null;
   onCloseFocusDocVersion?: () => void;
+  sharedFiles?: SharedFile[];
+  onOpenSharedFile?: (sharedFileId: string) => void;
 }
 
 const capturePageSlice = (
@@ -105,6 +108,8 @@ export const DocumentPane = ({
   onSelectPageId,
   focusDocVersion = null,
   onCloseFocusDocVersion,
+  sharedFiles = [],
+  onOpenSharedFile,
 }: DocumentPaneProps) => {
   const latest = versions[0];
   const latestContent = latest?.content ?? "";
@@ -968,6 +973,28 @@ export const DocumentPane = ({
                   </button>
                 </div>
               )}
+
+            {sharedFiles.length > 0 && (
+              <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                  Shared
+                </span>
+                {sharedFiles.map((sf) => (
+                  <button
+                    key={sf.id}
+                    type="button"
+                    onClick={() => onOpenSharedFile?.(sf.id)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors cursor-pointer"
+                  >
+                    <FileText className="w-3 h-3 opacity-60 shrink-0" />
+                    <span>{sf.title}</span>
+                    <span className="font-mono text-[10px] opacity-60">
+                      v{sf.version}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {!isKilled && isDirty && (
               <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between text-sm text-neutral-500">

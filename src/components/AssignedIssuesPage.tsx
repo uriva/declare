@@ -4,6 +4,7 @@ import type {
   AssignedIssueSummary,
   HighlightFeedItem,
   ProjectSummary,
+  SharedFile,
 } from "../types";
 import { sortAssignedIssues } from "../lib/assignedIssues";
 import {
@@ -18,8 +19,9 @@ import {
 } from "../lib/issueTag";
 import { buildIssuePath, buildIssueUrl, type WorkspaceTab } from "../lib/urls";
 import { HighlightsFeed } from "./HighlightsFeed";
+import { SharedFilesView } from "./SharedFilesView";
 
-export type CrossProjectTab = "highlights" | "issues" | "projects";
+export type CrossProjectTab = "highlights" | "issues" | "projects" | "shared";
 
 interface AssignedIssuesPageProps {
   view: CrossProjectTab;
@@ -51,6 +53,28 @@ interface AssignedIssuesPageProps {
   onMarkAllRead: (issues: AssignedIssueSummary[]) => void;
   onNewProject: () => void;
   onOpenBroadcast: () => void;
+  sharedFiles?: SharedFile[];
+  sharedFilesLoading?: boolean;
+  initialSharedFileId?: string | null;
+  onCreateSharedFile?: (input: {
+    title: string;
+    content: string;
+    projectIds: string[];
+  }) => Promise<SharedFile>;
+  onUpdateSharedFile?: (
+    id: string,
+    input: { title: string; content: string },
+  ) => Promise<void>;
+  onDeleteSharedFile?: (id: string) => Promise<void>;
+  onToggleSharedFileProject?: (
+    sharedFileId: string,
+    projectId: string,
+    connect: boolean,
+  ) => Promise<void>;
+  onSetSharedFileProjects?: (
+    sharedFileId: string,
+    projectIds: string[],
+  ) => Promise<void>;
 }
 
 const copyText = async (text: string): Promise<void> => {
@@ -107,6 +131,14 @@ export const AssignedIssuesPage = ({
   onMarkAllRead,
   onNewProject,
   onOpenBroadcast,
+  sharedFiles = [],
+  sharedFilesLoading = false,
+  initialSharedFileId = null,
+  onCreateSharedFile,
+  onUpdateSharedFile,
+  onDeleteSharedFile,
+  onToggleSharedFileProject,
+  onSetSharedFileProjects,
 }: AssignedIssuesPageProps) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [usageWindow, setUsageWindow] = useState<"24h" | "7d" | "all">("7d");
@@ -251,6 +283,22 @@ export const AssignedIssuesPage = ({
                 </span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => onViewChange("shared")}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+                view === "shared"
+                  ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+              }`}
+            >
+              <span>Shared</span>
+              {sharedFiles.length > 0 && (
+                <span className="font-mono text-xs opacity-70 tabular-nums">
+                  {sharedFiles.length}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -317,6 +365,24 @@ export const AssignedIssuesPage = ({
             onNewProject={onNewProject}
           />
         </main>
+      ) : view === "shared" &&
+        onCreateSharedFile &&
+        onUpdateSharedFile &&
+        onDeleteSharedFile &&
+        onToggleSharedFileProject &&
+        onSetSharedFileProjects ? (
+        <SharedFilesView
+          sharedFiles={sharedFiles}
+          loading={sharedFilesLoading}
+          projects={projects}
+          initialSelectedId={initialSharedFileId}
+          onCreate={onCreateSharedFile}
+          onUpdate={onUpdateSharedFile}
+          onDelete={onDeleteSharedFile}
+          onToggleProject={onToggleSharedFileProject}
+          onSetProjects={onSetSharedFileProjects}
+          onOpenProject={onOpenProject}
+        />
       ) : (
         <main className="flex-1 overflow-y-auto">
           <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-6 space-y-3">

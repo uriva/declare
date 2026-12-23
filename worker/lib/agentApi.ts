@@ -62,6 +62,7 @@ import {
   compactIssueMutationReceipt,
   resolveLatestProposedDocEdit,
 } from "./projectState";
+import { listProjectSharedFiles } from "./sharedFiles";
 import {
   addIssueComment,
   appendEvent,
@@ -212,6 +213,7 @@ export const handleAgentAction = async (
         schedules,
         wakeEvents,
         usage,
+        sharedFiles,
       ] = await Promise.all([
         getDocVersions(c.env.DB, project.id, 2),
         getIssuesWithComments(c.env.DB, project.id),
@@ -225,6 +227,7 @@ export const handleAgentAction = async (
         listProjectSchedules(c.env.DB, project.id),
         listRecentWakeEvents(c.env.DB, project.id, 15),
         getProjectUsageCompact(c.env.DB, project.id),
+        listProjectSharedFiles(c.env.DB, project.id),
       ]);
 
       const latest = versions[0] ?? null;
@@ -256,6 +259,7 @@ export const handleAgentAction = async (
           wakeEvents,
           brokenGraphs,
           models,
+          sharedFiles,
           usage,
           options: {
             includeDocument:

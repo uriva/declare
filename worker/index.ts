@@ -93,6 +93,17 @@ import {
   wakeProjectAgents,
 } from "./lib/orchestrator";
 import {
+  connectSharedFileToProject,
+  createSharedFile,
+  deleteSharedFile,
+  disconnectSharedFileFromProject,
+  getSharedFileById,
+  listProjectSharedFiles,
+  listSharedFilesByOwner,
+  notifyProjectOfSharedFileChange,
+  updateSharedFile,
+} from "./lib/sharedFiles";
+import {
   MAX_MEDIA_BYTES,
   normalizeDeclaredMime,
 } from "../src/lib/media";
@@ -1056,6 +1067,341 @@ app.get("/api/highlights", async (c) => {
   return c.json(feed);
 });
 
+// --- Shared Files (cross-project practices / docs) ---
+
+app.get("/api/shared-files", async (c) => {
+  const viewerEmail = c.get("userEmail");
+  const tokenProjectId = c.get("tokenProjectId");
+  if (tokenProjectId) {
+    const sharedFiles = await listProjectSharedFiles(c.env.DB, tokenProjectId);
+    return c.json({ sharedFiles });
+  }
+  const sharedFiles = await listSharedFilesByOwner(c.env.DB, viewerEmail);
+  return c.json({ sharedFiles });
+});
+
+app.post("/api/shared-files", async (c) => {
+  const actorEmail = c.get("userEmail");
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot create shared files" },
+      403,
+    );
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    title?: string;
+    content?: string;
+    projectIds?: string[];
+    wakeClaire?: boolean;
+  };
+  if (!body.title?.trim()) {
+    return c.json({ error: "Title is required" }, 400);
+  }
+  let created;
+  try {
+    created = await createSharedFile(c.env.DB, {
+      ownerEmail: actorEmail,
+      title: body.title,
+      content: body.content ?? "",
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+
+  const requestedIds = Array.isArray(body.projectIds)
+    ? [...new Set(body.projectIds.map((p) => String(p).trim()).filter(Boolean))]
+    : [];
+  const connectedIds: string[] = [];
+  const wokenProjectIds: string[] = [];
+
+  for (const pid of requestedIds) {
+    const access = await getProjectAccess(c, pid);
+    if (!access) continue;
+    const { connected } = await connectSharedFileToProject(c.env.DB, {
+      sharedFileId: created.id,
+      projectId: access.project.id,
+      connectedBy: actorEmail,
+    });
+    if (connected) {
+      connectedIds.push(access.project.id);
+      const res = await notifyProjectOfSharedFileChange(c.env, access.project, {
+        kind: "connected",
+        file: { ...created, projectIds: connectedIds },
+        actorEmail,
+        wake: body.wakeClaire !== false,
+      });
+      if (res.woken) wokenProjectIds.push(access.project.id);
+    }
+  }
+
+  return c.json(
+    {
+      sharedFile: { ...created, projectIds: connectedIds },
+      wokenProjectIds,
+    },
+    201,
+  );
+});
+
+app.get("/api/shared-files/:id", async (c) => {
+  const viewerEmail = c.get("userEmail");
+  const file = await getSharedFileById(c.env.DB, c.req.param("id"));
+  if (!file) return c.json({ error: "Shared file not found" }, 404);
+  if (normalizeEmail(file.ownerEmail) !== normalizeEmail(viewerEmail)) {
+    // Allow read if viewer has access to at least one connected project
+    let allowed = false;
+    for (const pid of file.projectIds) {
+      if (await getProjectAccess(c, pid)) {
+        allowed = true;
+        break;
+      }
+    }
+    if (!allowed) return c.json({ error: "Shared file not found" }, 404);
+  }
+  return c.json({ sharedFile: file });
+});
+
+app.patch("/api/shared-files/:id", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
+  if (!existing) return c.json({ error: "Shared file not found" }, 404);
+  if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
+    return c.json({ error: "Only the owner can edit this shared file" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    title?: string;
+    content?: string;
+    wakeClaire?: boolean;
+  };
+
+  let result;
+  try {
+    result = await updateSharedFile(c.env.DB, existing.id, {
+      title: body.title,
+      content: body.content,
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+
+  const wokenProjectIds: string[] = [];
+  if (result.changed) {
+    for (const pid of result.file.projectIds) {
+      const project = await getProjectById(c.env.DB, pid);
+      if (!project) continue;
+      const res = await notifyProjectOfSharedFileChange(c.env, project, {
+        kind: "updated",
+        file: result.file,
+        previousContent: result.previous.content,
+        previousTitle: result.previous.title,
+        actorEmail,
+        wake: body.wakeClaire !== false,
+      });
+      if (res.woken) wokenProjectIds.push(project.id);
+    }
+  }
+
+  return c.json({
+    sharedFile: result.file,
+    changed: result.changed,
+    wokenProjectIds,
+  });
+});
+
+app.delete("/api/shared-files/:id", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
+  if (!existing) return c.json({ error: "Shared file not found" }, 404);
+  if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
+    return c.json({ error: "Only the owner can delete this shared file" }, 403);
+  }
+  const wakeParam = c.req.query("wake");
+  const shouldWake = wakeParam !== "false" && wakeParam !== "0";
+
+  const wokenProjectIds: string[] = [];
+  for (const pid of existing.projectIds) {
+    const project = await getProjectById(c.env.DB, pid);
+    if (!project) continue;
+    const res = await notifyProjectOfSharedFileChange(c.env, project, {
+      kind: "disconnected",
+      file: existing,
+      actorEmail,
+      wake: shouldWake,
+    });
+    if (res.woken) wokenProjectIds.push(project.id);
+  }
+
+  await deleteSharedFile(c.env.DB, existing.id);
+  return c.json({ ok: true, wokenProjectIds });
+});
+
+app.post("/api/shared-files/:id/projects/:projectId", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
+  if (!existing) return c.json({ error: "Shared file not found" }, 404);
+  if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
+    return c.json(
+      { error: "Only the owner can connect this shared file" },
+      403,
+    );
+  }
+  const access = await getProjectAccess(c, c.req.param("projectId"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    wakeClaire?: boolean;
+  };
+
+  const { connected } = await connectSharedFileToProject(c.env.DB, {
+    sharedFileId: existing.id,
+    projectId: access.project.id,
+    connectedBy: actorEmail,
+  });
+
+  const updated = (await getSharedFileById(c.env.DB, existing.id)) ?? existing;
+  let woken = false;
+  if (connected) {
+    const res = await notifyProjectOfSharedFileChange(c.env, access.project, {
+      kind: "connected",
+      file: updated,
+      actorEmail,
+      wake: body.wakeClaire !== false,
+    });
+    woken = res.woken;
+  }
+
+  return c.json({ sharedFile: updated, connected, woken });
+});
+
+app.delete("/api/shared-files/:id/projects/:projectId", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
+  if (!existing) return c.json({ error: "Shared file not found" }, 404);
+  if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
+    return c.json(
+      { error: "Only the owner can disconnect this shared file" },
+      403,
+    );
+  }
+  const access = await getProjectAccess(c, c.req.param("projectId"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+
+  const wakeParam = c.req.query("wake");
+  const shouldWake = wakeParam !== "false" && wakeParam !== "0";
+
+  const { disconnected } = await disconnectSharedFileFromProject(c.env.DB, {
+    sharedFileId: existing.id,
+    projectId: access.project.id,
+  });
+
+  const updated = (await getSharedFileById(c.env.DB, existing.id)) ?? existing;
+  let woken = false;
+  if (disconnected) {
+    const res = await notifyProjectOfSharedFileChange(c.env, access.project, {
+      kind: "disconnected",
+      file: existing,
+      actorEmail,
+      wake: shouldWake,
+    });
+    woken = res.woken;
+  }
+
+  return c.json({ sharedFile: updated, disconnected, woken });
+});
+
+app.put("/api/shared-files/:id/projects", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
+  if (!existing) return c.json({ error: "Shared file not found" }, 404);
+  if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
+    return c.json(
+      { error: "Only the owner can manage project connections" },
+      403,
+    );
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    projectIds?: string[];
+    wakeClaire?: boolean;
+  };
+  if (!Array.isArray(body.projectIds)) {
+    return c.json({ error: "projectIds array is required" }, 400);
+  }
+
+  const desiredSet = new Set<string>();
+  const resolvedProjects = new Map<
+    string,
+    Awaited<ReturnType<typeof getProjectById>>
+  >();
+  for (const rawPid of body.projectIds) {
+    const pid = String(rawPid).trim();
+    if (!pid) continue;
+    const access = await getProjectAccess(c, pid);
+    if (!access) continue;
+    desiredSet.add(access.project.id);
+    resolvedProjects.set(access.project.id, access.project);
+  }
+
+  const currentSet = new Set(existing.projectIds);
+  const added: string[] = [];
+  const removed: string[] = [];
+  const wokenProjectIds: string[] = [];
+
+  for (const pid of desiredSet) {
+    if (!currentSet.has(pid)) {
+      const { connected } = await connectSharedFileToProject(c.env.DB, {
+        sharedFileId: existing.id,
+        projectId: pid,
+        connectedBy: actorEmail,
+      });
+      if (connected) added.push(pid);
+    }
+  }
+
+  for (const pid of currentSet) {
+    if (!desiredSet.has(pid)) {
+      const { disconnected } = await disconnectSharedFileFromProject(c.env.DB, {
+        sharedFileId: existing.id,
+        projectId: pid,
+      });
+      if (disconnected) removed.push(pid);
+    }
+  }
+
+  const updated = (await getSharedFileById(c.env.DB, existing.id)) ?? existing;
+
+  for (const pid of added) {
+    const project = resolvedProjects.get(pid) ?? (await getProjectById(c.env.DB, pid));
+    if (!project) continue;
+    const res = await notifyProjectOfSharedFileChange(c.env, project, {
+      kind: "connected",
+      file: updated,
+      actorEmail,
+      wake: body.wakeClaire !== false,
+    });
+    if (res.woken) wokenProjectIds.push(project.id);
+  }
+
+  for (const pid of removed) {
+    const project = await getProjectById(c.env.DB, pid);
+    if (!project) continue;
+    const res = await notifyProjectOfSharedFileChange(c.env, project, {
+      kind: "disconnected",
+      file: existing,
+      actorEmail,
+      wake: body.wakeClaire !== false,
+    });
+    if (res.woken) wokenProjectIds.push(project.id);
+  }
+
+  return c.json({ sharedFile: updated, added, removed, wokenProjectIds });
+});
+
 app.get("/api/projects", async (c) => {
   const viewerEmail = c.get("userEmail");
   const tokenProjectId = c.get("tokenProjectId");
@@ -1182,6 +1528,7 @@ app.get("/api/projects/:id", async (c) => {
     connectedWatchers,
     latestWakeEventId,
     usage,
+    sharedFiles,
   ] = await Promise.all([
     getDocVersions(c.env.DB, project.id),
     getIssuesWithComments(c.env.DB, project.id, actorEmail),
@@ -1197,6 +1544,7 @@ app.get("/api/projects/:id", async (c) => {
     listConnectedAgentWatchers(c.env.DB, project.id),
     getLatestWakeEventId(c.env.DB, project.id),
     getProjectUsageSummary(c.env.DB, project.id),
+    listProjectSharedFiles(c.env.DB, project.id),
   ]);
 
   const scheduledWakeups: ScheduledWakeup[] =
@@ -1231,12 +1579,20 @@ app.get("/api/projects/:id", async (c) => {
     connectedWatchers,
     events,
     highlights,
+    sharedFiles,
     movieHighlights,
     scheduledWakeups,
     latestWakeEventId,
     usage,
   };
   return c.json(detail);
+});
+
+app.get("/api/projects/:id/shared-files", async (c) => {
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const sharedFiles = await listProjectSharedFiles(c.env.DB, access.project.id);
+  return c.json({ sharedFiles });
 });
 
 app.get("/api/projects/:id/highlights", async (c) => {

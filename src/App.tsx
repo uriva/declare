@@ -32,6 +32,7 @@ import type {
   HighlightFeedItem,
   ProjectDetail,
   ProjectSummary,
+  SharedFile,
 } from "./types";
 import { formatTokenCount, formatUserHandle } from "./lib/format";
 import {
@@ -67,8 +68,10 @@ import {
   isAssignedIssuesPath,
   isHighlightsFeedPath,
   isHowItWorksPath,
+  isSharedFilesPath,
   parsePublicMovieToken,
   parseRoute,
+  SHARED_FILES_PATH,
   type WorkspaceTab,
 } from "./lib/urls";
 import { groupUnreadIdsByProject } from "./lib/assignedIssues";
@@ -186,14 +189,23 @@ export const App = () => {
   const [isCrossProjectView, setIsCrossProjectView] = useState<boolean>(() =>
     typeof window !== "undefined"
       ? isHighlightsFeedPath(window.location.pathname) ||
-        isAssignedIssuesPath(window.location.pathname)
+        isAssignedIssuesPath(window.location.pathname) ||
+        isSharedFilesPath(window.location.pathname)
       : false,
   );
   const [crossProjectTab, setCrossProjectTab] = useState<CrossProjectTab>(() =>
     typeof window !== "undefined" &&
     isAssignedIssuesPath(window.location.pathname)
       ? "issues"
-      : "highlights",
+      : typeof window !== "undefined" &&
+          isSharedFilesPath(window.location.pathname)
+        ? "shared"
+        : "highlights",
+  );
+  const [sharedFiles, setSharedFiles] = useState<SharedFile[]>([]);
+  const [sharedFilesLoading, setSharedFilesLoading] = useState(false);
+  const [initialSharedFileId, setInitialSharedFileId] = useState<string | null>(
+    null,
   );
   const isCrossProjectViewRef = useRef(isCrossProjectView);
   isCrossProjectViewRef.current = isCrossProjectView;
@@ -510,6 +522,13 @@ export const App = () => {
         void loadUnifiedFeed(unifiedFeedLimitRef.current);
         return;
       }
+      if (isSharedFilesPath(window.location.pathname)) {
+        setIsCrossProjectView(true);
+        setCrossProjectTab("shared");
+        void loadProjects().catch(() => {});
+        void loadSharedFiles();
+        return;
+      }
       setIsCrossProjectView(false);
       const route = parseRoute(window.location.pathname, window.location.search);
       if (route.projectRef) {
@@ -670,10 +689,23 @@ export const App = () => {
     [loadDetail, loadProjects],
   );
 
+  const loadSharedFiles = useCallback(async () => {
+    setSharedFilesLoading(true);
+    try {
+      const res = await api.listSharedFiles();
+      setSharedFiles(res.sharedFiles);
+    } catch {
+      // non-fatal
+    } finally {
+      setSharedFilesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (authState !== "authed") return;
     let cancelled = false;
     setProjectsError(null);
+    void loadSharedFiles();
     void loadProjects().catch((err) => {
       if (cancelled) return;
       const msg =
@@ -1059,7 +1091,9 @@ export const App = () => {
           ? "Highlights — declare"
           : crossProjectTab === "projects"
             ? "Projects — declare"
-            : "Assigned to you — declare";
+            : crossProjectTab === "shared"
+              ? "Shared files — declare"
+              : "Assigned to you — declare";
       document.title =
         unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
       return;
@@ -1382,7 +1416,9 @@ export const App = () => {
         authState === "authed" && isCrossProjectView
           ? crossProjectTab === "issues"
             ? ASSIGNED_ISSUES_PATH
-            : HIGHLIGHTS_FEED_PATH
+            : crossProjectTab === "shared"
+              ? SHARED_FILES_PATH
+              : HIGHLIGHTS_FEED_PATH
           : authState === "authed" && detail?.project
             ? activeTab === "issues" && selectedIssueNumber != null
               ? buildIssuePath(detail.project.slug, selectedIssueNumber)
@@ -1739,17 +1775,25 @@ export const App = () => {
     }
   };
 
-  const openCrossProjectView = (tab: CrossProjectTab = "highlights") => {
+  const openCrossProjectView = (
+    tab: CrossProjectTab = "highlights",
+    opts?: { sharedFileId?: string | null },
+  ) => {
     setShowMobileMenu(false);
     setShowCommandPalette(false);
     setSelectedDocPage(null);
     setSelectedDocVersion(null);
     setSelectedEventId(null);
+    setInitialSharedFileId(opts?.sharedFileId ?? null);
     setIsCrossProjectView(true);
     setCrossProjectTab(tab);
     if (typeof window !== "undefined") {
       const target =
-        tab === "issues" ? ASSIGNED_ISSUES_PATH : HIGHLIGHTS_FEED_PATH;
+        tab === "issues"
+          ? ASSIGNED_ISSUES_PATH
+          : tab === "shared"
+            ? SHARED_FILES_PATH
+            : HIGHLIGHTS_FEED_PATH;
       const current = `${window.location.pathname}${window.location.search}`;
       if (current !== target) {
         window.history.pushState(null, "", target);
@@ -1757,9 +1801,13 @@ export const App = () => {
       window.scrollTo(0, 0);
     }
     void loadProjects().catch(() => {});
-    void loadUnifiedFeed(unifiedFeedLimitRef.current, {
-      showSpinner: !unifiedFeedLoaded,
-    });
+    if (tab === "shared") {
+      void loadSharedFiles();
+    } else {
+      void loadUnifiedFeed(unifiedFeedLimitRef.current, {
+        showSpinner: !unifiedFeedLoaded,
+      });
+    }
   };
 
   const openAssignedIssues = () => openCrossProjectView("issues");
@@ -1768,9 +1816,18 @@ export const App = () => {
     setCrossProjectTab(nextTab);
     if (typeof window !== "undefined") {
       const target =
-        nextTab === "issues" ? ASSIGNED_ISSUES_PATH : HIGHLIGHTS_FEED_PATH;
+        nextTab === "issues"
+          ? ASSIGNED_ISSUES_PATH
+          : nextTab === "shared"
+            ? SHARED_FILES_PATH
+            : HIGHLIGHTS_FEED_PATH;
       const current = `${window.location.pathname}${window.location.search}`;
-      if (current !== target && (nextTab === "issues" || nextTab === "highlights")) {
+      if (
+        current !== target &&
+        (nextTab === "issues" ||
+          nextTab === "highlights" ||
+          nextTab === "shared")
+      ) {
         window.history.pushState(null, "", target);
       }
     }
@@ -1778,6 +1835,123 @@ export const App = () => {
       void loadUnifiedFeed(unifiedFeedLimitRef.current, {
         showSpinner: !unifiedFeedLoaded,
       });
+    } else if (nextTab === "shared") {
+      void loadSharedFiles();
+    }
+  };
+
+  const handleCreateSharedFile = async (input: {
+    title: string;
+    content: string;
+    projectIds: string[];
+  }): Promise<SharedFile> => {
+    const res = await api.createSharedFile(input);
+    setSharedFiles((prev) => [res.sharedFile, ...prev]);
+    if (res.wokenProjectIds.length > 0) {
+      flash(
+        `Created "${res.sharedFile.title}" · notified ${res.wokenProjectIds.length} ${res.wokenProjectIds.length === 1 ? "project" : "projects"}`,
+      );
+    } else {
+      flash(`Created "${res.sharedFile.title}"`);
+    }
+    if (selectedId && res.sharedFile.projectIds.includes(selectedId)) {
+      void loadDetail(selectedId, false).catch(() => {});
+    }
+    return res.sharedFile;
+  };
+
+  const handleUpdateSharedFile = async (
+    id: string,
+    input: { title: string; content: string },
+  ) => {
+    const res = await api.updateSharedFile(id, input);
+    setSharedFiles((prev) =>
+      prev.map((f) => (f.id === id ? res.sharedFile : f)),
+    );
+    if (res.wokenProjectIds.length > 0) {
+      flash(
+        `Saved "${res.sharedFile.title}" (v${res.sharedFile.version}) · notified ${res.wokenProjectIds.length} ${res.wokenProjectIds.length === 1 ? "project" : "projects"}`,
+      );
+    } else {
+      flash(`Saved "${res.sharedFile.title}" (v${res.sharedFile.version})`);
+    }
+    if (selectedId && res.sharedFile.projectIds.includes(selectedId)) {
+      void loadDetail(selectedId, false).catch(() => {});
+    }
+  };
+
+  const handleDeleteSharedFile = async (id: string) => {
+    const existing = sharedFiles.find((f) => f.id === id);
+    const res = await api.deleteSharedFile(id);
+    setSharedFiles((prev) => prev.filter((f) => f.id !== id));
+    if (res.wokenProjectIds.length > 0) {
+      flash(
+        `Deleted "${existing?.title ?? "shared file"}" · notified ${res.wokenProjectIds.length} ${res.wokenProjectIds.length === 1 ? "project" : "projects"}`,
+      );
+    } else {
+      flash(`Deleted "${existing?.title ?? "shared file"}"`);
+    }
+    if (selectedId && existing?.projectIds.includes(selectedId)) {
+      void loadDetail(selectedId, false).catch(() => {});
+    }
+  };
+
+  const handleToggleSharedFileProject = async (
+    sharedFileId: string,
+    projectId: string,
+    connect: boolean,
+  ) => {
+    const projName =
+      projects.find((p) => p.id === projectId)?.name ?? "project";
+    if (connect) {
+      const res = await api.connectSharedFileProject(sharedFileId, projectId);
+      setSharedFiles((prev) =>
+        prev.map((f) => (f.id === sharedFileId ? res.sharedFile : f)),
+      );
+      flash(
+        res.woken
+          ? `Connected to ${projName} (agent notified)`
+          : `Connected to ${projName}`,
+      );
+    } else {
+      const res = await api.disconnectSharedFileProject(
+        sharedFileId,
+        projectId,
+      );
+      setSharedFiles((prev) =>
+        prev.map((f) => (f.id === sharedFileId ? res.sharedFile : f)),
+      );
+      flash(
+        res.woken
+          ? `Disconnected from ${projName} (agent notified)`
+          : `Disconnected from ${projName}`,
+      );
+    }
+    if (selectedId === projectId) {
+      void loadDetail(projectId, false).catch(() => {});
+    }
+  };
+
+  const handleSetSharedFileProjects = async (
+    sharedFileId: string,
+    projectIds: string[],
+  ) => {
+    const res = await api.setSharedFileProjects(sharedFileId, projectIds);
+    setSharedFiles((prev) =>
+      prev.map((f) => (f.id === sharedFileId ? res.sharedFile : f)),
+    );
+    const changedCount = res.added.length + res.removed.length;
+    if (changedCount === 0) return;
+    flash(
+      res.wokenProjectIds.length > 0
+        ? `Updated connections · notified ${res.wokenProjectIds.length} ${res.wokenProjectIds.length === 1 ? "project" : "projects"}`
+        : "Updated connections",
+    );
+    if (
+      selectedId &&
+      (res.added.includes(selectedId) || res.removed.includes(selectedId))
+    ) {
+      void loadDetail(selectedId, false).catch(() => {});
     }
   };
 
@@ -2851,6 +3025,14 @@ export const App = () => {
           onMarkAllRead={handleMarkAllAssignedIssuesRead}
           onNewProject={() => setShowNewModal(true)}
           onOpenBroadcast={() => setShowCommandPalette(true)}
+          sharedFiles={sharedFiles}
+          sharedFilesLoading={sharedFilesLoading}
+          initialSharedFileId={initialSharedFileId}
+          onCreateSharedFile={handleCreateSharedFile}
+          onUpdateSharedFile={handleUpdateSharedFile}
+          onDeleteSharedFile={handleDeleteSharedFile}
+          onToggleSharedFileProject={handleToggleSharedFileProject}
+          onSetSharedFileProjects={handleSetSharedFileProjects}
         />
       ) : appView === "workspace_empty" || !activeDetail || !project ? (
         <div className="flex-1 flex items-center justify-center p-8">
@@ -3075,6 +3257,10 @@ export const App = () => {
                     viewerEmail={userEmail}
                     versions={activeDetail.versions}
                     issues={activeDetail.issues}
+                    sharedFiles={activeDetail.sharedFiles}
+                    onOpenSharedFile={(sfId) =>
+                      openCrossProjectView("shared", { sharedFileId: sfId })
+                    }
                     upcomingWakeups={upcomingWakeups}
                     isClaireActive={hasRunningAgents}
                     now={clockNow}

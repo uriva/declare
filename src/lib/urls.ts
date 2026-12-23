@@ -15,6 +15,11 @@ export const ASSIGNED_ISSUES_PATH = "/issues";
 export const isAssignedIssuesPath = (pathname: string): boolean =>
   pathname.replace(/\/+$/, "") === ASSIGNED_ISSUES_PATH;
 
+export const SHARED_FILES_PATH = "/shared";
+
+export const isSharedFilesPath = (pathname: string): boolean =>
+  pathname.replace(/\/+$/, "") === SHARED_FILES_PATH;
+
 export const parsePublicMovieToken = (pathname: string): string | null => {
   const clean = pathname.replace(/\/+$/, "");
   const match = clean.match(/^\/m\/([A-Za-z0-9_-]{8,128})$/);
