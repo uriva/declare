@@ -39,7 +39,14 @@ import {
   buildProjectHighlightsFeed,
   resolveHighlightClickTarget,
 } from "./lib/highlightsFeed";
-import { isAssignedToOwner, isInUserQueue } from "./lib/issues";
+import {
+  isAssignedToOwner,
+  isInUserQueue,
+  reconcileAssignedIssuesWithPendingAcknowledges,
+  reconcileDetailWithPendingAcknowledges,
+  reconcileProjectsWithPendingAcknowledges,
+  type PendingIssueAcknowledge,
+} from "./lib/issues";
 import { isRunActive } from "./lib/runs";
 import {
   DEFAULT_PREFETCH_TTL_MS,
@@ -225,10 +232,14 @@ export const App = () => {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const userEmailRef = useRef<string | null>(null);
+  userEmailRef.current = userEmail;
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [assignedIssues, setAssignedIssues] = useState<AssignedIssueSummary[]>(
     [],
   );
+  const assignedIssuesRef = useRef<AssignedIssueSummary[]>([]);
+  assignedIssuesRef.current = assignedIssues;
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -249,6 +260,8 @@ export const App = () => {
   );
   const pendingProjectRef = useRef<string | null>(initialRoute.projectRef);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const detailRef = useRef<ProjectDetail | null>(null);
+  detailRef.current = detail;
   const [detailError, setDetailError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const draftRef = useRef("");
@@ -261,8 +274,12 @@ export const App = () => {
   const detailCacheRef = useRef<ProjectDetailCache>(new Map());
   const prefetchInFlightRef = useRef<Set<string>>(new Set());
   const pendingRepliesRef = useRef<Map<string, PendingIssueReply>>(new Map());
+  const pendingAcknowledgesRef = useRef<Map<string, PendingIssueAcknowledge>>(
+    new Map(),
+  );
   const optimisticReplySeqRef = useRef(0);
   const projectMutationVersionRef = useRef<Map<string, number>>(new Map());
+  const projectsMutationVersionRef = useRef(0);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [showCollaboratorsModal, setShowCollaboratorsModal] = useState(false);
@@ -392,24 +409,38 @@ export const App = () => {
   }, [checkAuth, publicMovieToken]);
 
   const loadProjects = useCallback(async () => {
+    const startMutationVersion = projectsMutationVersionRef.current;
     const res = await api.listProjects();
+    if (projectsMutationVersionRef.current !== startMutationVersion) {
+      return;
+    }
+    const rawAssignedIssues = res.assignedIssues ?? [];
+    const nextAssignedIssues = reconcileAssignedIssuesWithPendingAcknowledges(
+      rawAssignedIssues,
+      pendingAcknowledgesRef.current.values(),
+    );
+    const nextProjects = reconcileProjectsWithPendingAcknowledges(
+      res.projects,
+      rawAssignedIssues,
+      pendingAcknowledgesRef.current.values(),
+    );
     const pendingRef = pendingProjectRef.current;
     const matchedPending = pendingRef
-      ? res.projects.find((p) => p.slug === pendingRef || p.id === pendingRef)
+      ? nextProjects.find((p) => p.slug === pendingRef || p.id === pendingRef)
       : null;
     if (pendingRef) {
       pendingProjectRef.current = null;
     }
-    setProjects(res.projects);
-    setAssignedIssues(res.assignedIssues ?? []);
+    setProjects(nextProjects);
+    setAssignedIssues(nextAssignedIssues);
     setProjectsLoaded(true);
     setProjectsError(null);
     setSelectedId((prev) => {
       if (matchedPending) return matchedPending.id;
-      if (prev && res.projects.some((p) => p.id === prev)) {
+      if (prev && nextProjects.some((p) => p.id === prev)) {
         return prev;
       }
-      return res.projects[0]?.id ?? null;
+      return nextProjects[0]?.id ?? null;
     });
   }, []);
 
@@ -597,9 +628,13 @@ export const App = () => {
       ) {
         return;
       }
-      const data = reconcileDetailWithPendingReplies(
-        rawData,
-        pendingRepliesRef.current.values(),
+      const data = reconcileDetailWithPendingAcknowledges(
+        reconcileDetailWithPendingReplies(
+          rawData,
+          pendingRepliesRef.current.values(),
+        ),
+        pendingAcknowledgesRef.current.values(),
+        userEmailRef.current,
       );
       detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
       if (selectedIdRef.current && selectedIdRef.current !== id) {
@@ -658,9 +693,13 @@ export const App = () => {
           ) {
             return;
           }
-          const data = reconcileDetailWithPendingReplies(
-            rawData,
-            pendingRepliesRef.current.values(),
+          const data = reconcileDetailWithPendingAcknowledges(
+            reconcileDetailWithPendingReplies(
+              rawData,
+              pendingRepliesRef.current.values(),
+            ),
+            pendingAcknowledgesRef.current.values(),
+            userEmailRef.current,
           );
           detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
         })
@@ -1224,19 +1263,41 @@ export const App = () => {
   const handleAcknowledgeIssue = useCallback(
     (projectId: string, issueId: string) => {
       const now = Date.now();
-      let wasUnread = false;
+      const pendingEntry: PendingIssueAcknowledge = {
+        projectId,
+        issueId,
+        acknowledgedAt: now,
+      };
+      pendingAcknowledgesRef.current.set(issueId, pendingEntry);
+      projectMutationVersionRef.current.set(
+        projectId,
+        (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+      );
+      projectsMutationVersionRef.current += 1;
 
-      setAssignedIssues((prev) => {
-        const existing = prev.find((item) => item.id === issueId);
-        if (existing?.isUnread) wasUnread = true;
-        return prev.filter((item) => item.id !== issueId);
-      });
+      const currentAssigned = assignedIssuesRef.current.find(
+        (item) => item.id === issueId,
+      );
+      const currentDetailIssue =
+        detailRef.current?.project.id === projectId
+          ? detailRef.current.issues.find((i) => i.id === issueId)
+          : detailCacheRef.current
+              .get(projectId)
+              ?.detail.issues.find((i) => i.id === issueId);
+      const stillAssigned = currentDetailIssue
+        ? isAssignedToOwner(currentDetailIssue, userEmail)
+        : false;
+      const wasUnread = Boolean(
+        !stillAssigned &&
+          (currentAssigned?.isUnread || currentDetailIssue?.isUnread),
+      );
+
+      setAssignedIssues((prev) => prev.filter((item) => item.id !== issueId));
 
       const clearInDetail = (prev: ProjectDetail): ProjectDetail => {
         const target = prev.issues.find((i) => i.id === issueId);
         if (!target) return prev;
-        if (target.isUnread) wasUnread = true;
-        const stillAssigned = isAssignedToOwner(target, userEmail);
+        const targetStillAssigned = isAssignedToOwner(target, userEmail);
         return {
           ...prev,
           issues: prev.issues.map((i) =>
@@ -1246,8 +1307,8 @@ export const App = () => {
                   isNotified: false,
                   notifiedAt: null,
                   notifiedCommentId: null,
-                  isUnread: stillAssigned ? i.isUnread : false,
-                  lastReadAt: Math.max(now, i.updatedAt),
+                  isUnread: targetStillAssigned ? i.isUnread : false,
+                  lastReadAt: Math.max(i.lastReadAt ?? 0, now, i.updatedAt),
                 }
               : i,
           ),
@@ -1274,11 +1335,40 @@ export const App = () => {
       }
 
       flash("Acknowledged");
-      void api.acknowledgeIssue(projectId, issueId).catch(() => {
-        // ignore transient network failure; next poll reconciles
-      });
+      void api
+        .acknowledgeIssue(projectId, issueId)
+        .then(() => {
+          projectMutationVersionRef.current.set(
+            projectId,
+            (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+          );
+          projectsMutationVersionRef.current += 1;
+          if (pendingAcknowledgesRef.current.get(issueId) === pendingEntry) {
+            pendingAcknowledgesRef.current.delete(issueId);
+          }
+        })
+        .catch((err) => {
+          projectMutationVersionRef.current.set(
+            projectId,
+            (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+          );
+          projectsMutationVersionRef.current += 1;
+          if (pendingAcknowledgesRef.current.get(issueId) === pendingEntry) {
+            pendingAcknowledgesRef.current.delete(issueId);
+          }
+          flash(
+            err instanceof Error ? err.message : "Failed to acknowledge issue",
+          );
+          void loadProjects().catch(() => {});
+          if (
+            selectedIdRef.current === projectId &&
+            !isCrossProjectViewRef.current
+          ) {
+            void loadDetail(projectId, false).catch(() => {});
+          }
+        });
     },
-    [userEmail, flash],
+    [userEmail, flash, loadProjects, loadDetail],
   );
 
   const handleMarkAllIssuesRead = useCallback(
@@ -2154,7 +2244,9 @@ export const App = () => {
     detailCacheRef.current.clear();
     prefetchInFlightRef.current.clear();
     pendingRepliesRef.current.clear();
+    pendingAcknowledgesRef.current.clear();
     projectMutationVersionRef.current.clear();
+    projectsMutationVersionRef.current += 1;
     setAuthState("anon");
     setUserEmail(null);
     setProjects([]);

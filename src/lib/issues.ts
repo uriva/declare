@@ -1,4 +1,9 @@
-import type { Issue } from "../types";
+import type {
+  AssignedIssueSummary,
+  Issue,
+  ProjectDetail,
+  ProjectSummary,
+} from "../types";
 
 export type IssueFilter = "mine" | "open" | "closed";
 
@@ -147,5 +152,133 @@ export const sortSubIssues = (
       (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt) ||
       b.number - a.number
     );
+  });
+};
+
+export interface PendingIssueAcknowledge {
+  projectId: string;
+  issueId: string;
+  acknowledgedAt: number;
+}
+
+const isAcknowledgeSuperseded = (
+  notifiedAt: number | null | undefined,
+  acknowledgedAt: number,
+): boolean => typeof notifiedAt === "number" && notifiedAt > acknowledgedAt;
+
+export const reconcileDetailWithPendingAcknowledges = (
+  detail: ProjectDetail,
+  pendingAcknowledges: Iterable<PendingIssueAcknowledge>,
+  viewerEmail?: string | null,
+): ProjectDetail => {
+  const byIssue = new Map<string, PendingIssueAcknowledge>();
+  for (const pending of pendingAcknowledges) {
+    if (pending.projectId !== detail.project.id) continue;
+    const prev = byIssue.get(pending.issueId);
+    if (!prev || pending.acknowledgedAt >= prev.acknowledgedAt) {
+      byIssue.set(pending.issueId, pending);
+    }
+  }
+  if (byIssue.size === 0) return detail;
+
+  let changed = false;
+  const nextIssues = detail.issues.map((issue) => {
+    const pending = byIssue.get(issue.id);
+    if (!pending) return issue;
+    if (isAcknowledgeSuperseded(issue.notifiedAt, pending.acknowledgedAt)) {
+      return issue;
+    }
+    const stillAssigned = isAssignedToOwner(issue, viewerEmail);
+    const nextIsUnread = stillAssigned ? issue.isUnread : false;
+    const nextLastReadAt = Math.max(
+      issue.lastReadAt ?? 0,
+      pending.acknowledgedAt,
+      issue.updatedAt,
+    );
+    if (
+      !issue.isNotified &&
+      issue.notifiedAt == null &&
+      issue.notifiedCommentId == null &&
+      issue.isUnread === nextIsUnread &&
+      issue.lastReadAt === nextLastReadAt
+    ) {
+      return issue;
+    }
+    changed = true;
+    return {
+      ...issue,
+      isNotified: false,
+      notifiedAt: null,
+      notifiedCommentId: null,
+      isUnread: nextIsUnread,
+      lastReadAt: nextLastReadAt,
+    };
+  });
+
+  return changed ? { ...detail, issues: nextIssues } : detail;
+};
+
+export const reconcileAssignedIssuesWithPendingAcknowledges = (
+  assignedIssues: AssignedIssueSummary[],
+  pendingAcknowledges: Iterable<PendingIssueAcknowledge>,
+): AssignedIssueSummary[] => {
+  const byIssue = new Map<string, PendingIssueAcknowledge>();
+  for (const pending of pendingAcknowledges) {
+    const prev = byIssue.get(pending.issueId);
+    if (!prev || pending.acknowledgedAt >= prev.acknowledgedAt) {
+      byIssue.set(pending.issueId, pending);
+    }
+  }
+  if (byIssue.size === 0) return assignedIssues;
+
+  let changed = false;
+  const next = assignedIssues.filter((item) => {
+    const pending = byIssue.get(item.id);
+    if (!pending || !item.isNotified) return true;
+    if (isAcknowledgeSuperseded(item.notifiedAt, pending.acknowledgedAt)) {
+      return true;
+    }
+    changed = true;
+    return false;
+  });
+  return changed ? next : assignedIssues;
+};
+
+export const reconcileProjectsWithPendingAcknowledges = (
+  projects: ProjectSummary[],
+  rawAssignedIssues: AssignedIssueSummary[],
+  pendingAcknowledges: Iterable<PendingIssueAcknowledge>,
+): ProjectSummary[] => {
+  const byIssue = new Map<string, PendingIssueAcknowledge>();
+  for (const pending of pendingAcknowledges) {
+    const prev = byIssue.get(pending.issueId);
+    if (!prev || pending.acknowledgedAt >= prev.acknowledgedAt) {
+      byIssue.set(pending.issueId, pending);
+    }
+  }
+  if (byIssue.size === 0) return projects;
+
+  const suppressedUnreadByProject = new Map<string, number>();
+  for (const item of rawAssignedIssues) {
+    if (!item.isUnread || !item.isNotified) continue;
+    const pending = byIssue.get(item.id);
+    if (!pending) continue;
+    if (isAcknowledgeSuperseded(item.notifiedAt, pending.acknowledgedAt)) {
+      continue;
+    }
+    suppressedUnreadByProject.set(
+      item.projectId,
+      (suppressedUnreadByProject.get(item.projectId) ?? 0) + 1,
+    );
+  }
+  if (suppressedUnreadByProject.size === 0) return projects;
+
+  return projects.map((p) => {
+    const delta = suppressedUnreadByProject.get(p.id) ?? 0;
+    if (delta <= 0) return p;
+    return {
+      ...p,
+      unreadIssuesCount: Math.max(0, p.unreadIssuesCount - delta),
+    };
   });
 };

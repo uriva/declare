@@ -1331,23 +1331,43 @@ export const acknowledgeIssueNotification = async (
   },
 ): Promise<{ acknowledged: boolean; lastReadAt: number }> => {
   const normalized = input.userEmail.trim().toLowerCase();
-  const existing = await db
-    .prepare(
-      "SELECT 1 FROM issue_notifications WHERE user_email = ? AND issue_id = ? LIMIT 1",
-    )
-    .bind(normalized, input.issueId)
-    .first();
-  const lastReadAt = await markIssueRead(db, {
-    userEmail: normalized,
-    projectId: input.projectId,
-    issueId: input.issueId,
-  });
-  await db
-    .prepare(
-      "DELETE FROM issue_notifications WHERE user_email = ? AND issue_id = ?",
-    )
-    .bind(normalized, input.issueId)
-    .run();
+  const [existing, issue] = await Promise.all([
+    db
+      .prepare(
+        "SELECT 1 FROM issue_notifications WHERE user_email = ? AND issue_id = ? LIMIT 1",
+      )
+      .bind(normalized, input.issueId)
+      .first(),
+    db
+      .prepare(
+        "SELECT updated_at FROM issues WHERE id = ? AND project_id = ? LIMIT 1",
+      )
+      .bind(input.issueId, input.projectId)
+      .first(),
+  ]);
+  if (!issue) throw new Error(`Issue ${input.issueId} not found`);
+
+  const updatedAt = Number((issue as Row).updated_at ?? 0);
+  const lastReadAt = Math.max(Date.now(), updatedAt);
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO issue_reads (user_email, issue_id, project_id, last_read_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_email, issue_id) DO UPDATE SET last_read_at = excluded.last_read_at`,
+      )
+      .bind(normalized, input.issueId, input.projectId, lastReadAt),
+    db
+      .prepare(
+        "DELETE FROM pending_issue_emails WHERE user_email = ? AND issue_id = ?",
+      )
+      .bind(normalized, input.issueId),
+    db
+      .prepare(
+        "DELETE FROM issue_notifications WHERE user_email = ? AND issue_id = ?",
+      )
+      .bind(normalized, input.issueId),
+  ]);
   return { acknowledged: Boolean(existing), lastReadAt };
 };
 

@@ -10,7 +10,18 @@ import {
   applyOptimisticReplyToDetail,
   applyServerReplyToDetail,
 } from "../src/lib/comments";
-import type { Issue, Project, ProjectDetail } from "../src/types";
+import {
+  reconcileAssignedIssuesWithPendingAcknowledges,
+  reconcileDetailWithPendingAcknowledges,
+  reconcileProjectsWithPendingAcknowledges,
+} from "../src/lib/issues";
+import type {
+  AssignedIssueSummary,
+  Issue,
+  Project,
+  ProjectDetail,
+  ProjectSummary,
+} from "../src/types";
 
 const makeProject = (overrides: Partial<Project> = {}): Project => ({
   id: "prj_1",
@@ -297,5 +308,106 @@ describe("issue notifications and acknowledge flow", () => {
     });
     expect(confirmed.issues[0].isNotified).toBe(false);
     expect(confirmed.issues[0].isUnread).toBe(false);
+  });
+
+  it("suppresses stale polled notifications while an acknowledge is in flight, without hiding newer notifications", () => {
+    const project = makeProject();
+    const staleNotified = makeIssue({
+      id: "iss_13",
+      isNotified: true,
+      notifiedAt: 3000,
+      notifiedCommentId: "cmt_9",
+      isUnread: true,
+    });
+    const newerNotified = makeIssue({
+      id: "iss_14",
+      number: 14,
+      isNotified: true,
+      notifiedAt: 6000,
+      notifiedCommentId: "cmt_10",
+      isUnread: true,
+    });
+    const detail: ProjectDetail = {
+      project,
+      viewerRole: "admin",
+      members: [],
+      versions: [],
+      issues: [staleNotified, newerNotified],
+      secrets: [],
+      runs: [],
+      events: [],
+      movieHighlights: [],
+    };
+    const pending = [
+      { projectId: project.id, issueId: "iss_13", acknowledgedAt: 5000 },
+      { projectId: project.id, issueId: "iss_14", acknowledgedAt: 5000 },
+    ];
+
+    const reconciledDetail = reconcileDetailWithPendingAcknowledges(
+      detail,
+      pending,
+      "owner@example.com",
+    );
+    expect(reconciledDetail.issues[0].isNotified).toBe(false);
+    expect(reconciledDetail.issues[0].isUnread).toBe(false);
+    expect(reconciledDetail.issues[0].notifiedAt).toBeNull();
+    // Newer notification arriving after acknowledgedAt is preserved
+    expect(reconciledDetail.issues[1].isNotified).toBe(true);
+    expect(reconciledDetail.issues[1].isUnread).toBe(true);
+
+    const rawAssigned: AssignedIssueSummary[] = [
+      {
+        id: "iss_13",
+        projectId: project.id,
+        projectSlug: project.slug,
+        projectName: project.name,
+        number: 13,
+        title: staleNotified.title,
+        kind: "goal_blocker",
+        createdAt: 1000,
+        updatedAt: 2000,
+        isUnread: true,
+        isNotified: true,
+        notifiedAt: 3000,
+        notifiedCommentId: "cmt_9",
+      },
+      {
+        id: "iss_14",
+        projectId: project.id,
+        projectSlug: project.slug,
+        projectName: project.name,
+        number: 14,
+        title: newerNotified.title,
+        kind: "goal_blocker",
+        createdAt: 1000,
+        updatedAt: 2000,
+        isUnread: true,
+        isNotified: true,
+        notifiedAt: 6000,
+        notifiedCommentId: "cmt_10",
+      },
+    ];
+    const reconciledAssigned = reconcileAssignedIssuesWithPendingAcknowledges(
+      rawAssigned,
+      pending,
+    );
+    expect(reconciledAssigned.map((i) => i.id)).toEqual(["iss_14"]);
+
+    const projects: ProjectSummary[] = [
+      {
+        ...project,
+        latestVersion: 1,
+        openIssuesCount: 2,
+        humanIssuesCount: 0,
+        unreadIssuesCount: 2,
+        viewerRole: "admin",
+      },
+    ];
+    const reconciledProjects = reconcileProjectsWithPendingAcknowledges(
+      projects,
+      rawAssigned,
+      pending,
+    );
+    expect(reconciledProjects[0].unreadIssuesCount).toBe(1);
   });
 });
