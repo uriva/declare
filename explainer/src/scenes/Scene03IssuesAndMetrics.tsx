@@ -141,7 +141,7 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
               frame >= pickingCue - 12
                 ? "Claire: working on #104, #105"
                 : frame >= createsCue
-                  ? "Claire: creating issues from spec"
+                  ? "Claire: creating issues from wiki"
                   : "Live State · No Chat Logs"
             }
             color={frame >= driftCue ? COLORS.emerald : COLORS.amber}
@@ -186,7 +186,7 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
                   backgroundColor: "rgba(244, 241, 234, 0.06)",
                 }}
               >
-                auto-created from spec v14
+                auto-created from wiki v14
               </span>
             </div>
             <span
@@ -226,7 +226,7 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
                   CURRENT STATE · NOT CHAT HISTORY
                 </span>
                 <span style={{ fontSize: 17, color: COLORS.inkSoft }}>
-                  Claire diffs spec constraints against live production telemetry...
+                  Claire diffs wiki constraints against live production telemetry...
                 </span>
               </div>
               <span

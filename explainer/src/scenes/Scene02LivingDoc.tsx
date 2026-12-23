@@ -15,7 +15,7 @@ export const Scene02LivingDoc: React.FC = () => {
   const controlCue = cueFrame(scene, /control/i, 0.41);
   const reconcilesCue = cueFrame(scene, /reconciles/i, 0.45);
   const declareBrandCue = cueFrame(scene, /^Declare$/, 0.52);
-  const writeCue = cueFrame(scene, /write/i, 0.7);
+  const writeCue = cueFrame(scene, /maintain|wiki/i, 0.7);
   const constraintsCue = cueFrame(scene, /Constraints/i, 0.78);
   const goalsCue = cueFrame(scene, /Goals/i, 0.81);
   const claireCue = cueFrame(scene, /Claire/i, 0.85);
@@ -165,7 +165,7 @@ export const Scene02LivingDoc: React.FC = () => {
               fontWeight={700}
               opacity={labelOpacity}
             >
-              {isMorphed ? "Living Spec" : "Desired"}
+              {isMorphed ? "Living Wiki" : "Desired"}
             </text>
             <text
               x={0}
@@ -176,7 +176,7 @@ export const Scene02LivingDoc: React.FC = () => {
               fontSize={18}
               opacity={labelOpacity}
             >
-              {isMorphed ? "MARKDOWN" : "YAML"}
+              {isMorphed ? "WIKI + ISSUES" : "YAML"}
             </text>
           </g>
 
@@ -283,8 +283,8 @@ export const Scene02LivingDoc: React.FC = () => {
               <StatusPill
                 label={
                   isReconciling
-                    ? "Claire: reconciling spec..."
-                    : "Claire: watching spec"
+                    ? "Claire: reconciling wiki..."
+                    : "Claire: watching wiki"
                 }
                 color={isReconciling ? COLORS.emerald : COLORS.muted}
                 bg={
@@ -321,7 +321,7 @@ export const Scene02LivingDoc: React.FC = () => {
                 <span style={{ color: COLORS.muted, fontFamily: FONTS.mono, fontWeight: 500, marginRight: 10 }}>
                   #
                 </span>
-                Project Spec
+                Project Wiki
               </div>
               <span
                 style={{
@@ -331,7 +331,7 @@ export const Scene02LivingDoc: React.FC = () => {
                   letterSpacing: "0.08em",
                 }}
               >
-                LIVING MARKDOWN SPEC
+                LIVING PROJECT WIKI
               </span>
             </div>
 
@@ -536,10 +536,10 @@ export const Scene02LivingDoc: React.FC = () => {
               }}
             >
               <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: COLORS.muted }}>
-                14:04 · SPEC
+                14:04 · WIKI
               </span>
               <span style={{ fontSize: 15, color: COLORS.inkSoft, lineHeight: 1.38 }}>
-                Document v13 synced with GitHub &amp; prod monitors.
+                Wiki v13 synced with GitHub &amp; prod monitors.
               </span>
             </div>
 
@@ -582,7 +582,7 @@ export const Scene02LivingDoc: React.FC = () => {
                   14:05 · CLAIRE WOKE UP
                 </span>
                 <span style={{ fontSize: 15, color: COLORS.ink, fontWeight: 500, lineHeight: 1.38 }}>
-                  Comparing spec against live prod logs &amp; conversion funnel...
+                  Comparing wiki against live prod logs &amp; conversion funnel...
                 </span>
               </div>
             )}

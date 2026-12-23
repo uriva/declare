@@ -47,17 +47,17 @@
     },
     {
       "id": "02-living-doc",
-      "title": "The Living Spec",
+      "title": "The Living Wiki",
       "leadInSec": 0.20,
       "tailSec": 0.36,
-      "narration": "Infrastructure solved this years ago. In Kubernetes, you don't restart crashed pods by hand. You declare a desired state, and a control plane reconciles reality. Declare is Kubernetes for companies. Instead of chat threads, you write one living Markdown spec of Constraints and Goals, and Claire starts reconciling immediately."
+      "narration": "Infrastructure solved this years ago. In Kubernetes, you don't restart crashed pods by hand. You declare a desired state, and a control plane reconciles reality. Declare is Kubernetes for companies. Instead of juggling chat threads, you maintain a living project wiki of Constraints and Goals, and Claire starts reconciling in parallel immediately."
     },
     {
       "id": "03-issues-and-metrics",
       "title": "Issues & Live Metrics",
       "leadInSec": 0.20,
       "tailSec": 0.36,
-      "narration": "Chat threads are history logs, not current state. From your living spec, Claire detects drift and creates issues automatically: fixing the checkout crash, adding regression tests, verifying staging. She embeds live SafeScript graphs beside your rules, watching real metrics as zero-token triggers while picking up every ticket."
+      "narration": "Chat threads are history logs, not current state. From your living wiki, Claire detects drift and creates issues automatically: fixing the checkout crash, adding regression tests, verifying staging. She embeds live SafeScript graphs beside your rules, watching real metrics as zero-token triggers while picking up every ticket in parallel."
     },
     {
       "id": "04-human-resource",

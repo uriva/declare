@@ -319,14 +319,14 @@ export const LoginView = ({
               How it works
             </span>
             <span className="text-xs font-mono tabular-nums text-neutral-400 dark:text-neutral-500">
-              1:35
+              1:36
             </span>
           </div>
           <div className="relative aspect-video rounded-2xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800/90 bg-[#0a0a0a] shadow-sm">
             <video
               ref={videoRef}
-              src="/declare-explainer.mp4?v=0.3.1"
-              poster="/declare-explainer-poster.jpg?v=0.3.1"
+              src="/declare-explainer.mp4?v=0.3.2"
+              poster="/declare-explainer-poster.jpg?v=0.3.2"
               controls={videoStarted}
               playsInline
               preload="none"

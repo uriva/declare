@@ -5,8 +5,8 @@
   "transitionFrames": 10,
   "endCardTransitionFrames": 12,
   "endCardFrames": 78,
-  "totalFrames": 2821,
-  "totalSec": 94.03,
+  "totalFrames": 2884,
+  "totalSec": 96.13,
   "music": "audio/music-bed.mp3",
   "sfx": {
     "tick": "audio/sfx-tick.mp3",
@@ -324,328 +324,335 @@
     },
     {
       "id": "02-living-doc",
-      "title": "The Living Spec",
-      "narration": "Infrastructure solved this years ago. In Kubernetes, you don't restart crashed pods by hand. You declare a desired state, and a control plane reconciles reality. Declare is Kubernetes for companies. Instead of chat threads, you write one living Markdown spec of Constraints and Goals, and Claire starts reconciling immediately.",
+      "title": "The Living Wiki",
+      "narration": "Infrastructure solved this years ago. In Kubernetes, you don't restart crashed pods by hand. You declare a desired state, and a control plane reconciles reality. Declare is Kubernetes for companies. Instead of juggling chat threads, you maintain a living project wiki of Constraints and Goals, and Claire starts reconciling in parallel immediately.",
       "audio": "audio/02-living-doc.mp3",
       "leadInSec": 0.2,
       "leadInFrames": 6,
-      "speechSec": 20.088,
-      "durationFrames": 630,
-      "durationSec": 21,
+      "speechSec": 20.741,
+      "durationFrames": 650,
+      "durationSec": 21.667,
       "words": [
         {
           "word": "Infrastructure",
-          "startSec": 0.223,
-          "endSec": 0.92,
+          "startSec": 0.246,
+          "endSec": 0.943,
           "startFrame": 7,
           "endFrame": 28
         },
         {
           "word": "solved",
-          "startSec": 0.955,
-          "endSec": 1.222,
+          "startSec": 0.978,
+          "endSec": 1.257,
           "startFrame": 29,
-          "endFrame": 37
+          "endFrame": 38
         },
         {
           "word": "this",
-          "startSec": 1.245,
-          "endSec": 1.454,
-          "startFrame": 37,
-          "endFrame": 44
+          "startSec": 1.28,
+          "endSec": 1.431,
+          "startFrame": 38,
+          "endFrame": 43
         },
         {
           "word": "years",
-          "startSec": 1.558,
-          "endSec": 1.814,
-          "startFrame": 47,
-          "endFrame": 54
+          "startSec": 1.489,
+          "endSec": 1.744,
+          "startFrame": 45,
+          "endFrame": 52
         },
         {
           "word": "ago.",
-          "startSec": 1.849,
-          "endSec": 2.359,
-          "startFrame": 55,
-          "endFrame": 71
+          "startSec": 1.791,
+          "endSec": 2.336,
+          "startFrame": 54,
+          "endFrame": 70
         },
         {
           "word": "In",
-          "startSec": 3.114,
-          "endSec": 3.242,
-          "startFrame": 93,
-          "endFrame": 97
+          "startSec": 2.743,
+          "endSec": 2.87,
+          "startFrame": 82,
+          "endFrame": 86
         },
         {
           "word": "Kubernetes,",
-          "startSec": 3.3,
-          "endSec": 4.043,
-          "startFrame": 99,
-          "endFrame": 121
+          "startSec": 2.917,
+          "endSec": 3.497,
+          "startFrame": 88,
+          "endFrame": 105
         },
         {
           "word": "you",
-          "startSec": 4.182,
-          "endSec": 4.275,
-          "startFrame": 125,
-          "endFrame": 128
+          "startSec": 3.52,
+          "endSec": 3.59,
+          "startFrame": 106,
+          "endFrame": 108
         },
         {
           "word": "don't",
-          "startSec": 4.322,
-          "endSec": 4.472,
-          "startFrame": 130,
-          "endFrame": 134
+          "startSec": 3.648,
+          "endSec": 3.811,
+          "startFrame": 109,
+          "endFrame": 114
         },
         {
           "word": "restart",
-          "startSec": 4.507,
-          "endSec": 4.844,
-          "startFrame": 135,
-          "endFrame": 145
+          "startSec": 3.857,
+          "endSec": 4.24,
+          "startFrame": 116,
+          "endFrame": 127
         },
         {
           "word": "crashed",
-          "startSec": 4.89,
-          "endSec": 5.216,
-          "startFrame": 147,
-          "endFrame": 156
+          "startSec": 4.275,
+          "endSec": 4.577,
+          "startFrame": 128,
+          "endFrame": 137
         },
         {
           "word": "pods",
-          "startSec": 5.25,
-          "endSec": 5.506,
-          "startFrame": 158,
-          "endFrame": 165
+          "startSec": 4.612,
+          "endSec": 4.914,
+          "startFrame": 138,
+          "endFrame": 147
         },
         {
           "word": "by",
-          "startSec": 5.541,
-          "endSec": 5.645,
-          "startFrame": 166,
-          "endFrame": 169
+          "startSec": 4.96,
+          "endSec": 5.076,
+          "startFrame": 149,
+          "endFrame": 152
         },
         {
           "word": "hand.",
-          "startSec": 5.715,
-          "endSec": 6.214,
-          "startFrame": 171,
-          "endFrame": 186
+          "startSec": 5.146,
+          "endSec": 5.703,
+          "startFrame": 154,
+          "endFrame": 171
         },
         {
           "word": "You",
-          "startSec": 6.62,
-          "endSec": 6.736,
-          "startFrame": 199,
-          "endFrame": 202
+          "startSec": 5.866,
+          "endSec": 5.97,
+          "startFrame": 176,
+          "endFrame": 179
         },
         {
           "word": "declare",
-          "startSec": 6.794,
-          "endSec": 7.085,
-          "startFrame": 204,
-          "endFrame": 213
+          "startSec": 6.028,
+          "endSec": 6.33,
+          "startFrame": 181,
+          "endFrame": 190
         },
         {
           "word": "a",
-          "startSec": 7.108,
-          "endSec": 7.158,
-          "startFrame": 213,
-          "endFrame": 215
+          "startSec": 6.353,
+          "endSec": 6.403,
+          "startFrame": 191,
+          "endFrame": 192
         },
         {
           "word": "desired",
-          "startSec": 7.178,
-          "endSec": 7.572,
-          "startFrame": 215,
-          "endFrame": 227
+          "startSec": 6.423,
+          "endSec": 6.818,
+          "startFrame": 193,
+          "endFrame": 205
         },
         {
           "word": "state,",
-          "startSec": 7.63,
-          "endSec": 8.141,
-          "startFrame": 229,
-          "endFrame": 244
+          "startSec": 6.876,
+          "endSec": 7.445,
+          "startFrame": 206,
+          "endFrame": 223
         },
         {
           "word": "and",
-          "startSec": 8.443,
-          "endSec": 8.652,
-          "startFrame": 253,
-          "endFrame": 260
+          "startSec": 7.549,
+          "endSec": 7.688,
+          "startFrame": 226,
+          "endFrame": 231
         },
         {
           "word": "a",
-          "startSec": 8.699,
-          "endSec": 8.749,
-          "startFrame": 261,
-          "endFrame": 262
+          "startSec": 7.735,
+          "endSec": 7.785,
+          "startFrame": 232,
+          "endFrame": 234
         },
         {
           "word": "control",
-          "startSec": 8.768,
-          "endSec": 9.058,
-          "startFrame": 263,
-          "endFrame": 272
+          "startSec": 7.793,
+          "endSec": 8.141,
+          "startFrame": 234,
+          "endFrame": 244
         },
         {
           "word": "plane",
-          "startSec": 9.105,
-          "endSec": 9.337,
-          "startFrame": 273,
-          "endFrame": 280
+          "startSec": 8.188,
+          "endSec": 8.397,
+          "startFrame": 246,
+          "endFrame": 252
         },
         {
           "word": "reconciles",
-          "startSec": 9.372,
-          "endSec": 9.929,
-          "startFrame": 281,
-          "endFrame": 298
+          "startSec": 8.455,
+          "endSec": 9.07,
+          "startFrame": 254,
+          "endFrame": 272
         },
         {
           "word": "reality.",
-          "startSec": 9.976,
-          "endSec": 10.672,
-          "startFrame": 299,
-          "endFrame": 320
+          "startSec": 9.128,
+          "endSec": 9.883,
+          "startFrame": 274,
+          "endFrame": 296
         },
         {
           "word": "Declare",
-          "startSec": 11.079,
-          "endSec": 11.555,
-          "startFrame": 332,
-          "endFrame": 347
+          "startSec": 10.44,
+          "endSec": 10.858,
+          "startFrame": 313,
+          "endFrame": 326
         },
         {
           "word": "is",
-          "startSec": 11.624,
-          "endSec": 11.729,
-          "startFrame": 349,
-          "endFrame": 352
+          "startSec": 10.893,
+          "endSec": 10.974,
+          "startFrame": 327,
+          "endFrame": 329
         },
         {
           "word": "Kubernetes",
-          "startSec": 11.787,
-          "endSec": 12.263,
-          "startFrame": 354,
-          "endFrame": 368
+          "startSec": 11.044,
+          "endSec": 11.613,
+          "startFrame": 331,
+          "endFrame": 348
         },
         {
           "word": "for",
-          "startSec": 12.298,
-          "endSec": 12.39,
-          "startFrame": 369,
-          "endFrame": 372
+          "startSec": 11.671,
+          "endSec": 11.775,
+          "startFrame": 350,
+          "endFrame": 353
         },
         {
           "word": "companies.",
-          "startSec": 12.449,
-          "endSec": 13.203,
-          "startFrame": 373,
-          "endFrame": 396
+          "startSec": 11.833,
+          "endSec": 12.599,
+          "startFrame": 355,
+          "endFrame": 378
         },
         {
           "word": "Instead",
-          "startSec": 13.563,
-          "endSec": 13.888,
-          "startFrame": 407,
-          "endFrame": 417
+          "startSec": 12.959,
+          "endSec": 13.284,
+          "startFrame": 389,
+          "endFrame": 399
         },
         {
           "word": "of",
-          "startSec": 13.923,
-          "endSec": 13.973,
-          "startFrame": 418,
-          "endFrame": 419
+          "startSec": 13.319,
+          "endSec": 13.369,
+          "startFrame": 400,
+          "endFrame": 401
+        },
+        {
+          "word": "juggling",
+          "startSec": 13.412,
+          "endSec": 13.748,
+          "startFrame": 402,
+          "endFrame": 412
         },
         {
           "word": "chat",
-          "startSec": 14.016,
-          "endSec": 14.225,
-          "startFrame": 420,
-          "endFrame": 427
+          "startSec": 13.795,
+          "endSec": 14.004,
+          "startFrame": 414,
+          "endFrame": 420
         },
         {
           "word": "threads,",
-          "startSec": 14.271,
-          "endSec": 14.643,
-          "startFrame": 428,
-          "endFrame": 439
+          "startSec": 14.05,
+          "endSec": 14.41,
+          "startFrame": 422,
+          "endFrame": 432
         },
         {
           "word": "you",
-          "startSec": 14.677,
-          "endSec": 14.747,
-          "startFrame": 440,
-          "endFrame": 442
+          "startSec": 14.433,
+          "endSec": 14.503,
+          "startFrame": 433,
+          "endFrame": 435
         },
         {
-          "word": "write",
-          "startSec": 14.794,
-          "endSec": 14.968,
-          "startFrame": 444,
-          "endFrame": 449
+          "word": "maintain",
+          "startSec": 14.561,
+          "endSec": 14.921,
+          "startFrame": 437,
+          "endFrame": 448
         },
         {
-          "word": "one",
-          "startSec": 15.003,
-          "endSec": 15.188,
-          "startFrame": 450,
-          "endFrame": 456
+          "word": "a",
+          "startSec": 14.967,
+          "endSec": 15.017,
+          "startFrame": 449,
+          "endFrame": 451
         },
         {
           "word": "living",
-          "startSec": 15.235,
-          "endSec": 15.467,
-          "startFrame": 457,
-          "endFrame": 464
+          "startSec": 15.037,
+          "endSec": 15.258,
+          "startFrame": 451,
+          "endFrame": 458
         },
         {
-          "word": "Markdown",
-          "startSec": 15.537,
-          "endSec": 15.943,
-          "startFrame": 466,
-          "endFrame": 478
+          "word": "project",
+          "startSec": 15.316,
+          "endSec": 15.676,
+          "startFrame": 459,
+          "endFrame": 470
         },
         {
-          "word": "spec",
-          "startSec": 15.989,
-          "endSec": 16.245,
-          "startFrame": 480,
-          "endFrame": 487
+          "word": "wiki",
+          "startSec": 15.722,
+          "endSec": 15.989,
+          "startFrame": 472,
+          "endFrame": 480
         },
         {
           "word": "of",
-          "startSec": 16.303,
-          "endSec": 16.373,
-          "startFrame": 489,
-          "endFrame": 491
+          "startSec": 16.059,
+          "endSec": 16.14,
+          "startFrame": 482,
+          "endFrame": 484
         },
         {
           "word": "Constraints",
-          "startSec": 16.442,
-          "endSec": 16.965,
-          "startFrame": 493,
-          "endFrame": 509
+          "startSec": 16.21,
+          "endSec": 16.744,
+          "startFrame": 486,
+          "endFrame": 502
         },
         {
           "word": "and",
-          "startSec": 16.988,
-          "endSec": 17.069,
-          "startFrame": 510,
-          "endFrame": 512
+          "startSec": 16.779,
+          "endSec": 16.86,
+          "startFrame": 503,
+          "endFrame": 506
         },
         {
           "word": "Goals,",
-          "startSec": 17.116,
-          "endSec": 17.568,
-          "startFrame": 513,
-          "endFrame": 527
+          "startSec": 16.918,
+          "endSec": 17.417,
+          "startFrame": 508,
+          "endFrame": 523
         },
         {
           "word": "and",
-          "startSec": 17.626,
-          "endSec": 17.766,
-          "startFrame": 529,
+          "startSec": 17.615,
+          "endSec": 17.777,
+          "startFrame": 528,
           "endFrame": 533
         },
         {
@@ -657,7 +664,7 @@
         },
         {
           "word": "starts",
-          "startSec": 18.126,
+          "startSec": 18.125,
           "endSec": 18.358,
           "startFrame": 544,
           "endFrame": 551
@@ -665,358 +672,386 @@
         {
           "word": "reconciling",
           "startSec": 18.404,
-          "endSec": 18.962,
+          "endSec": 18.984,
           "startFrame": 552,
-          "endFrame": 569
+          "endFrame": 570
+        },
+        {
+          "word": "in",
+          "startSec": 19.031,
+          "endSec": 19.089,
+          "startFrame": 571,
+          "endFrame": 573
+        },
+        {
+          "word": "parallel",
+          "startSec": 19.135,
+          "endSec": 19.588,
+          "startFrame": 574,
+          "endFrame": 588
         },
         {
           "word": "immediately.",
-          "startSec": 19.008,
-          "endSec": 19.763,
-          "startFrame": 570,
-          "endFrame": 593
+          "startSec": 19.669,
+          "endSec": 20.436,
+          "startFrame": 590,
+          "endFrame": 613
         }
       ]
     },
     {
       "id": "03-issues-and-metrics",
       "title": "Issues & Live Metrics",
-      "narration": "Chat threads are history logs, not current state. From your living spec, Claire detects drift and creates issues automatically: fixing the checkout crash, adding regression tests, verifying staging. She embeds live SafeScript graphs beside your rules, watching real metrics as zero-token triggers while picking up every ticket.",
+      "narration": "Chat threads are history logs, not current state. From your living wiki, Claire detects drift and creates issues automatically: fixing the checkout crash, adding regression tests, verifying staging. She embeds live SafeScript graphs beside your rules, watching real metrics as zero-token triggers while picking up every ticket in parallel.",
       "audio": "audio/03-issues-and-metrics.mp3",
       "leadInSec": 0.2,
       "leadInFrames": 6,
-      "speechSec": 19.879,
-      "durationFrames": 624,
-      "durationSec": 20.8,
+      "speechSec": 21.316,
+      "durationFrames": 667,
+      "durationSec": 22.233,
       "words": [
         {
           "word": "Chat",
           "startSec": 0.246,
-          "endSec": 0.49,
+          "endSec": 0.502,
           "startFrame": 7,
           "endFrame": 15
         },
         {
           "word": "threads",
-          "startSec": 0.525,
-          "endSec": 0.839,
+          "startSec": 0.548,
+          "endSec": 0.897,
           "startFrame": 16,
-          "endFrame": 25
+          "endFrame": 27
         },
         {
           "word": "are",
-          "startSec": 0.862,
-          "endSec": 0.955,
-          "startFrame": 26,
-          "endFrame": 29
+          "startSec": 0.955,
+          "endSec": 1.071,
+          "startFrame": 29,
+          "endFrame": 32
         },
         {
           "word": "history",
-          "startSec": 0.989,
-          "endSec": 1.326,
-          "startFrame": 30,
-          "endFrame": 40
+          "startSec": 1.129,
+          "endSec": 1.5,
+          "startFrame": 34,
+          "endFrame": 45
         },
         {
           "word": "logs,",
-          "startSec": 1.384,
-          "endSec": 1.86,
-          "startFrame": 42,
-          "endFrame": 56
+          "startSec": 1.547,
+          "endSec": 1.895,
+          "startFrame": 46,
+          "endFrame": 57
         },
         {
           "word": "not",
-          "startSec": 1.941,
-          "endSec": 2.127,
+          "startSec": 1.93,
+          "endSec": 2.092,
           "startFrame": 58,
-          "endFrame": 64
+          "endFrame": 63
         },
         {
           "word": "current",
-          "startSec": 2.174,
-          "endSec": 2.464,
+          "startSec": 2.15,
+          "endSec": 2.452,
           "startFrame": 65,
           "endFrame": 74
         },
         {
           "word": "state.",
           "startSec": 2.499,
-          "endSec": 2.998,
+          "endSec": 3.102,
           "startFrame": 75,
-          "endFrame": 90
+          "endFrame": 93
         },
         {
           "word": "From",
-          "startSec": 3.474,
-          "endSec": 3.637,
-          "startFrame": 104,
-          "endFrame": 109
-        },
-        {
-          "word": "your",
-          "startSec": 3.671,
-          "endSec": 3.776,
-          "startFrame": 110,
-          "endFrame": 113
-        },
-        {
-          "word": "living",
-          "startSec": 3.822,
-          "endSec": 4.043,
-          "startFrame": 115,
+          "startSec": 3.857,
+          "endSec": 4.02,
+          "startFrame": 116,
           "endFrame": 121
         },
         {
-          "word": "spec,",
-          "startSec": 4.089,
-          "endSec": 4.484,
-          "startFrame": 123,
-          "endFrame": 135
+          "word": "your",
+          "startSec": 4.055,
+          "endSec": 4.171,
+          "startFrame": 122,
+          "endFrame": 125
+        },
+        {
+          "word": "living",
+          "startSec": 4.205,
+          "endSec": 4.414,
+          "startFrame": 126,
+          "endFrame": 132
+        },
+        {
+          "word": "wiki,",
+          "startSec": 4.461,
+          "endSec": 4.925,
+          "startFrame": 134,
+          "endFrame": 148
         },
         {
           "word": "Claire",
-          "startSec": 4.542,
-          "endSec": 4.786,
-          "startFrame": 136,
-          "endFrame": 144
+          "startSec": 5.007,
+          "endSec": 5.262,
+          "startFrame": 150,
+          "endFrame": 158
         },
         {
           "word": "detects",
-          "startSec": 4.821,
-          "endSec": 5.123,
-          "startFrame": 145,
-          "endFrame": 154
+          "startSec": 5.297,
+          "endSec": 5.587,
+          "startFrame": 159,
+          "endFrame": 168
         },
         {
           "word": "drift",
-          "startSec": 5.181,
-          "endSec": 5.517,
-          "startFrame": 155,
-          "endFrame": 166
+          "startSec": 5.645,
+          "endSec": 5.982,
+          "startFrame": 169,
+          "endFrame": 179
         },
         {
           "word": "and",
-          "startSec": 5.575,
-          "endSec": 5.68,
-          "startFrame": 167,
-          "endFrame": 170
+          "startSec": 6.051,
+          "endSec": 6.144,
+          "startFrame": 182,
+          "endFrame": 184
         },
         {
           "word": "creates",
-          "startSec": 5.75,
-          "endSec": 6.086,
-          "startFrame": 173,
-          "endFrame": 183
+          "startSec": 6.202,
+          "endSec": 6.504,
+          "startFrame": 186,
+          "endFrame": 195
         },
         {
           "word": "issues",
-          "startSec": 6.133,
-          "endSec": 6.481,
-          "startFrame": 184,
-          "endFrame": 194
+          "startSec": 6.574,
+          "endSec": 6.876,
+          "startFrame": 197,
+          "endFrame": 206
         },
         {
           "word": "automatically:",
-          "startSec": 6.527,
-          "endSec": 7.526,
-          "startFrame": 196,
-          "endFrame": 226
+          "startSec": 6.911,
+          "endSec": 7.793,
+          "startFrame": 207,
+          "endFrame": 234
         },
         {
           "word": "fixing",
-          "startSec": 8.083,
-          "endSec": 8.397,
-          "startFrame": 242,
-          "endFrame": 252
+          "startSec": 8.35,
+          "endSec": 8.687,
+          "startFrame": 251,
+          "endFrame": 261
         },
         {
           "word": "the",
-          "startSec": 8.443,
-          "endSec": 8.513,
-          "startFrame": 253,
-          "endFrame": 255
+          "startSec": 8.722,
+          "endSec": 8.791,
+          "startFrame": 262,
+          "endFrame": 264
         },
         {
           "word": "checkout",
-          "startSec": 8.548,
-          "endSec": 8.873,
-          "startFrame": 256,
-          "endFrame": 266
+          "startSec": 8.826,
+          "endSec": 9.163,
+          "startFrame": 265,
+          "endFrame": 275
         },
         {
           "word": "crash,",
-          "startSec": 8.919,
-          "endSec": 9.43,
-          "startFrame": 268,
-          "endFrame": 283
+          "startSec": 9.209,
+          "endSec": 9.778,
+          "startFrame": 276,
+          "endFrame": 293
         },
         {
           "word": "adding",
-          "startSec": 9.651,
-          "endSec": 9.918,
-          "startFrame": 290,
-          "endFrame": 298
+          "startSec": 9.918,
+          "endSec": 10.161,
+          "startFrame": 298,
+          "endFrame": 305
         },
         {
           "word": "regression",
-          "startSec": 9.964,
-          "endSec": 10.359,
-          "startFrame": 299,
-          "endFrame": 311
+          "startSec": 10.208,
+          "endSec": 10.591,
+          "startFrame": 306,
+          "endFrame": 318
         },
         {
           "word": "tests,",
-          "startSec": 10.417,
-          "endSec": 10.986,
-          "startFrame": 313,
-          "endFrame": 330
+          "startSec": 10.649,
+          "endSec": 11.357,
+          "startFrame": 319,
+          "endFrame": 341
         },
         {
           "word": "verifying",
-          "startSec": 11.125,
-          "endSec": 11.601,
-          "startFrame": 334,
-          "endFrame": 348
+          "startSec": 11.497,
+          "endSec": 12.007,
+          "startFrame": 345,
+          "endFrame": 360
         },
         {
           "word": "staging.",
-          "startSec": 11.671,
-          "endSec": 12.367,
-          "startFrame": 350,
-          "endFrame": 371
+          "startSec": 12.077,
+          "endSec": 12.785,
+          "startFrame": 362,
+          "endFrame": 384
         },
         {
           "word": "She",
-          "startSec": 12.843,
-          "endSec": 12.983,
-          "startFrame": 385,
-          "endFrame": 389
+          "startSec": 13.54,
+          "endSec": 13.679,
+          "startFrame": 406,
+          "endFrame": 410
         },
         {
           "word": "embeds",
-          "startSec": 13.029,
-          "endSec": 13.343,
-          "startFrame": 391,
-          "endFrame": 400
+          "startSec": 13.737,
+          "endSec": 14.086,
+          "startFrame": 412,
+          "endFrame": 423
         },
         {
           "word": "live",
-          "startSec": 13.401,
-          "endSec": 13.645,
-          "startFrame": 402,
-          "endFrame": 409
+          "startSec": 14.155,
+          "endSec": 14.422,
+          "startFrame": 425,
+          "endFrame": 433
         },
         {
           "word": "SafeScript",
-          "startSec": 13.691,
-          "endSec": 14.155,
-          "startFrame": 411,
-          "endFrame": 425
+          "startSec": 14.48,
+          "endSec": 15.014,
+          "startFrame": 434,
+          "endFrame": 450
         },
         {
           "word": "graphs",
-          "startSec": 14.19,
-          "endSec": 14.504,
-          "startFrame": 426,
-          "endFrame": 435
+          "startSec": 15.049,
+          "endSec": 15.339,
+          "startFrame": 451,
+          "endFrame": 460
         },
         {
           "word": "beside",
-          "startSec": 14.562,
-          "endSec": 14.898,
-          "startFrame": 437,
-          "endFrame": 447
+          "startSec": 15.386,
+          "endSec": 15.676,
+          "startFrame": 462,
+          "endFrame": 470
         },
         {
           "word": "your",
-          "startSec": 14.922,
-          "endSec": 15.026,
-          "startFrame": 448,
-          "endFrame": 451
+          "startSec": 15.711,
+          "endSec": 15.815,
+          "startFrame": 471,
+          "endFrame": 474
         },
         {
           "word": "rules,",
-          "startSec": 15.061,
-          "endSec": 15.63,
-          "startFrame": 452,
-          "endFrame": 469
-        },
-        {
-          "word": "watching",
-          "startSec": 15.792,
-          "endSec": 16.118,
-          "startFrame": 474,
-          "endFrame": 484
-        },
-        {
-          "word": "real",
-          "startSec": 16.187,
-          "endSec": 16.385,
-          "startFrame": 486,
+          "startSec": 15.85,
+          "endSec": 16.384,
+          "startFrame": 476,
           "endFrame": 492
         },
         {
+          "word": "watching",
+          "startSec": 16.524,
+          "endSec": 16.826,
+          "startFrame": 496,
+          "endFrame": 505
+        },
+        {
+          "word": "real",
+          "startSec": 16.884,
+          "endSec": 17.069,
+          "startFrame": 507,
+          "endFrame": 512
+        },
+        {
           "word": "metrics",
-          "startSec": 16.443,
-          "endSec": 16.861,
-          "startFrame": 493,
-          "endFrame": 506
+          "startSec": 17.127,
+          "endSec": 17.534,
+          "startFrame": 514,
+          "endFrame": 526
         },
         {
           "word": "as",
-          "startSec": 16.907,
-          "endSec": 17.011,
-          "startFrame": 507,
-          "endFrame": 510
+          "startSec": 17.569,
+          "endSec": 17.65,
+          "startFrame": 527,
+          "endFrame": 530
         },
         {
           "word": "zero-token",
-          "startSec": 17.07,
-          "endSec": 17.627,
-          "startFrame": 512,
-          "endFrame": 529
+          "startSec": 17.696,
+          "endSec": 18.23,
+          "startFrame": 531,
+          "endFrame": 547
         },
         {
           "word": "triggers",
-          "startSec": 17.673,
-          "endSec": 18.045,
-          "startFrame": 530,
-          "endFrame": 541
+          "startSec": 18.277,
+          "endSec": 18.672,
+          "startFrame": 548,
+          "endFrame": 560
         },
         {
           "word": "while",
-          "startSec": 18.091,
-          "endSec": 18.254,
-          "startFrame": 543,
-          "endFrame": 548
+          "startSec": 18.718,
+          "endSec": 18.869,
+          "startFrame": 562,
+          "endFrame": 566
         },
         {
           "word": "picking",
-          "startSec": 18.289,
-          "endSec": 18.544,
-          "startFrame": 549,
-          "endFrame": 556
+          "startSec": 18.904,
+          "endSec": 19.136,
+          "startFrame": 567,
+          "endFrame": 574
         },
         {
           "word": "up",
-          "startSec": 18.602,
-          "endSec": 18.695,
-          "startFrame": 558,
-          "endFrame": 561
+          "startSec": 19.194,
+          "endSec": 19.298,
+          "startFrame": 576,
+          "endFrame": 579
         },
         {
           "word": "every",
-          "startSec": 18.765,
-          "endSec": 18.985,
-          "startFrame": 563,
-          "endFrame": 570
+          "startSec": 19.368,
+          "endSec": 19.624,
+          "startFrame": 581,
+          "endFrame": 589
         },
         {
-          "word": "ticket.",
-          "startSec": 19.032,
-          "endSec": 19.519,
-          "startFrame": 571,
-          "endFrame": 586
+          "word": "ticket",
+          "startSec": 19.682,
+          "endSec": 19.949,
+          "startFrame": 590,
+          "endFrame": 598
+        },
+        {
+          "word": "in",
+          "startSec": 19.983,
+          "endSec": 20.041,
+          "startFrame": 599,
+          "endFrame": 601
+        },
+        {
+          "word": "parallel.",
+          "startSec": 20.1,
+          "endSec": 20.715,
+          "startFrame": 603,
+          "endFrame": 621
         }
       ]
     },
