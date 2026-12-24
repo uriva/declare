@@ -11,17 +11,24 @@ export const computeIssueUnread = (
     | "comments"
     | "isNotified"
     | "notifiedAt"
+    | "snoozedUntil"
   >,
   viewerEmail: string,
   lastReadAt: number | null,
+  options?: { now?: number; expiredSnoozeAt?: number | null },
 ): boolean => {
-  if (!isInUserQueue(issue, viewerEmail)) return false;
+  const now = options?.now ?? Date.now();
+  if (!isInUserQueue(issue, viewerEmail, now)) return false;
   if (lastReadAt === 0) return true;
 
   const viewer = viewerEmail.trim().toLowerCase();
   const comments = issue.comments ?? [];
 
-  let latestOtherActivityAt = Math.max(issue.createdAt, issue.notifiedAt ?? 0);
+  let latestOtherActivityAt = Math.max(
+    issue.createdAt,
+    issue.notifiedAt ?? 0,
+    options?.expiredSnoozeAt ?? 0,
+  );
   let latestViewerCommentAt = 0;
 
   for (const c of comments) {

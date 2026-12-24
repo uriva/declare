@@ -756,6 +756,7 @@ export const listProjects = async (
   viewerEmail: string,
 ): Promise<ProjectSummary[]> => {
   const normalizedViewer = viewerEmail.trim().toLowerCase();
+  const now = Date.now();
   const { results } = await db
     .prepare(
       `SELECT p.*,
@@ -769,8 +770,11 @@ export const listProjects = async (
              ON ir.issue_id = i.id AND ir.user_email = ?
            LEFT JOIN issue_notifications n
              ON n.issue_id = i.id AND n.user_email = ?
+           LEFT JOIN issue_snoozes s
+             ON s.issue_id = i.id AND s.user_email = ?
           WHERE i.project_id = p.id
             AND i.status = 'open'
+            AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?)
             AND (
               (i.assignee_type = 'human' AND (i.assignee_label NOT LIKE '%@%' OR lower(i.assignee_label) = ?))
               OR n.issue_id IS NOT NULL
@@ -782,6 +786,7 @@ export const listProjects = async (
                 AND MAX(
                   i.created_at,
                   COALESCE(n.notified_at, 0),
+                  CASE WHEN s.snoozed_until IS NOT NULL AND s.snoozed_until <= ? THEN s.snoozed_until ELSE 0 END,
                   COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
                 ) > ir.last_read_at
               )
@@ -790,6 +795,7 @@ export const listProjects = async (
                 AND MAX(
                   i.created_at,
                   COALESCE(n.notified_at, 0),
+                  CASE WHEN s.snoozed_until IS NOT NULL AND s.snoozed_until <= ? THEN s.snoozed_until ELSE 0 END,
                   COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
                 ) > COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) = ?), 0)
               )
@@ -806,7 +812,11 @@ export const listProjects = async (
       normalizedViewer,
       normalizedViewer,
       normalizedViewer,
+      now,
       normalizedViewer,
+      now,
+      normalizedViewer,
+      now,
       normalizedViewer,
       normalizedViewer,
       normalizedViewer,
@@ -829,6 +839,7 @@ export const listAssignedIssues = async (
   viewerEmail: string,
 ): Promise<AssignedIssueSummary[]> => {
   const normalizedViewer = viewerEmail.trim().toLowerCase();
+  const now = Date.now();
   const { results } = await db
     .prepare(
       `SELECT
@@ -854,6 +865,7 @@ export const listAssignedIssues = async (
             AND MAX(
               i.created_at,
               COALESCE(n.notified_at, 0),
+              CASE WHEN s.snoozed_until IS NOT NULL AND s.snoozed_until <= ? THEN s.snoozed_until ELSE 0 END,
               COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
             ) > ir.last_read_at
           )
@@ -862,6 +874,7 @@ export const listAssignedIssues = async (
             AND MAX(
               i.created_at,
               COALESCE(n.notified_at, 0),
+              CASE WHEN s.snoozed_until IS NOT NULL AND s.snoozed_until <= ? THEN s.snoozed_until ELSE 0 END,
               COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) != ?), 0)
             ) > COALESCE((SELECT MAX(c.created_at) FROM issue_comments c WHERE c.issue_id = i.id AND lower(c.author) = ?), 0)
           )
@@ -872,6 +885,8 @@ export const listAssignedIssues = async (
          ON ir.issue_id = i.id AND ir.user_email = ?
        LEFT JOIN issue_notifications n
          ON n.issue_id = i.id AND n.user_email = ?
+       LEFT JOIN issue_snoozes s
+         ON s.issue_id = i.id AND s.user_email = ?
        WHERE (
          lower(p.owner_email) = ?
          OR EXISTS (
@@ -881,6 +896,7 @@ export const listAssignedIssues = async (
        )
          AND p.status != 'killed'
          AND i.status = 'open'
+         AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?)
          AND (
            (i.assignee_type = 'human' AND (i.assignee_label NOT LIKE '%@%' OR lower(i.assignee_label) = ?))
            OR n.issue_id IS NOT NULL
@@ -888,6 +904,9 @@ export const listAssignedIssues = async (
        ORDER BY is_unread DESC, i.updated_at DESC, i.number DESC`,
     )
     .bind(
+      now,
+      normalizedViewer,
+      now,
       normalizedViewer,
       normalizedViewer,
       normalizedViewer,
@@ -895,6 +914,7 @@ export const listAssignedIssues = async (
       normalizedViewer,
       normalizedViewer,
       normalizedViewer,
+      now,
       normalizedViewer,
     )
     .all();
@@ -1220,7 +1240,8 @@ export const getIssuesWithComments = async (
   viewerEmail?: string | null,
 ): Promise<Issue[]> => {
   const normalizedViewer = viewerEmail?.trim().toLowerCase() || null;
-  const [issuesRes, commentsRes, readsRes, notifsRes] = await Promise.all([
+  const now = Date.now();
+  const [issuesRes, commentsRes, readsRes, notifsRes, snoozesRes] = await Promise.all([
     db
       .prepare(
         `SELECT * FROM issues WHERE project_id = ?
@@ -1250,6 +1271,15 @@ export const getIssuesWithComments = async (
           .bind(projectId, normalizedViewer)
           .all()
       : Promise.resolve({ results: [] as Row[] }),
+    normalizedViewer
+      ? db
+          .prepare(
+            "SELECT issue_id, snoozed_until FROM issue_snoozes WHERE project_id = ? AND user_email = ?",
+          )
+          .bind(projectId, normalizedViewer)
+          .all()
+          .catch(() => ({ results: [] as Row[] }))
+      : Promise.resolve({ results: [] as Row[] }),
   ]);
 
   const byIssue = new Map<string, IssueComment[]>();
@@ -1273,6 +1303,14 @@ export const getIssuesWithComments = async (
     });
   }
 
+  const snoozeMap = new Map<string, number>();
+  for (const row of snoozesRes.results as Row[]) {
+    const until = Number(row.snoozed_until);
+    if (Number.isFinite(until) && until > 0) {
+      snoozeMap.set(String(row.issue_id), until);
+    }
+  }
+
   return (issuesRes.results as Row[]).map((r) => {
     const issue = mapIssue(r);
     issue.comments = byIssue.get(issue.id) ?? [];
@@ -1281,11 +1319,24 @@ export const getIssuesWithComments = async (
       issue.isNotified = issue.status === "open" && Boolean(notif);
       issue.notifiedAt = issue.isNotified ? (notif?.notifiedAt ?? null) : null;
       issue.notifiedCommentId = issue.isNotified ? (notif?.commentId ?? null) : null;
+      const rawSnoozedUntil = snoozeMap.get(issue.id) ?? null;
+      const activeSnoozedUntil =
+        issue.status === "open" && rawSnoozedUntil != null && rawSnoozedUntil > now
+          ? rawSnoozedUntil
+          : null;
+      const expiredSnoozeAt =
+        issue.status === "open" && rawSnoozedUntil != null && rawSnoozedUntil <= now
+          ? rawSnoozedUntil
+          : null;
+      issue.snoozedUntil = activeSnoozedUntil;
       const lastReadAt = readMap.has(issue.id)
         ? (readMap.get(issue.id) ?? null)
         : null;
       issue.lastReadAt = lastReadAt;
-      issue.isUnread = computeIssueUnread(issue, normalizedViewer, lastReadAt);
+      issue.isUnread = computeIssueUnread(issue, normalizedViewer, lastReadAt, {
+        now,
+        expiredSnoozeAt,
+      });
     }
     return issue;
   });
@@ -1397,6 +1448,111 @@ export const clearAllIssueNotifications = async (
     .run();
 };
 
+export const snoozeIssueForUser = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    userEmail: string;
+    snoozedUntil: number;
+    now?: number;
+  },
+): Promise<{ snoozedUntil: number; lastReadAt: number }> => {
+  const normalized = input.userEmail.trim().toLowerCase();
+  const now = input.now ?? Date.now();
+  const snoozedUntil = Math.round(input.snoozedUntil);
+  if (!Number.isFinite(snoozedUntil) || snoozedUntil <= now) {
+    throw new Error("Snooze time must be in the future.");
+  }
+
+  const issue = await db
+    .prepare(
+      "SELECT status, updated_at FROM issues WHERE id = ? AND project_id = ? LIMIT 1",
+    )
+    .bind(input.issueId, input.projectId)
+    .first();
+  if (!issue) throw new Error(`Issue ${input.issueId} not found`);
+  if (String((issue as Row).status ?? "open") !== "open") {
+    throw new Error("Only open issues can be snoozed.");
+  }
+
+  const updatedAt = Number((issue as Row).updated_at ?? 0);
+  const lastReadAt = Math.max(now, updatedAt);
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO issue_snoozes (user_email, issue_id, project_id, snoozed_until, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_email, issue_id) DO UPDATE SET
+           snoozed_until = excluded.snoozed_until,
+           created_at = excluded.created_at`,
+      )
+      .bind(normalized, input.issueId, input.projectId, snoozedUntil, now),
+    db
+      .prepare(
+        `INSERT INTO issue_reads (user_email, issue_id, project_id, last_read_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_email, issue_id) DO UPDATE SET last_read_at = excluded.last_read_at`,
+      )
+      .bind(normalized, input.issueId, input.projectId, lastReadAt),
+    db
+      .prepare(
+        "DELETE FROM pending_issue_emails WHERE user_email = ? AND issue_id = ?",
+      )
+      .bind(normalized, input.issueId),
+  ]);
+  return { snoozedUntil, lastReadAt };
+};
+
+export const unsnoozeIssueForUser = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    userEmail: string;
+  },
+): Promise<void> => {
+  const normalized = input.userEmail.trim().toLowerCase();
+  const issue = await db
+    .prepare("SELECT id FROM issues WHERE id = ? AND project_id = ? LIMIT 1")
+    .bind(input.issueId, input.projectId)
+    .first();
+  if (!issue) throw new Error(`Issue ${input.issueId} not found`);
+
+  await db
+    .prepare(
+      "DELETE FROM issue_snoozes WHERE user_email = ? AND issue_id = ?",
+    )
+    .bind(normalized, input.issueId)
+    .run();
+};
+
+export const clearIssueSnoozeForUser = async (
+  db: D1Database,
+  input: {
+    issueId: string;
+    userEmail: string;
+  },
+): Promise<void> => {
+  const normalized = input.userEmail.trim().toLowerCase();
+  await db
+    .prepare("DELETE FROM issue_snoozes WHERE user_email = ? AND issue_id = ?")
+    .bind(normalized, input.issueId)
+    .run()
+    .catch(() => {});
+};
+
+export const clearAllIssueSnoozes = async (
+  db: D1Database,
+  issueId: string,
+): Promise<void> => {
+  await db
+    .prepare("DELETE FROM issue_snoozes WHERE issue_id = ?")
+    .bind(issueId)
+    .run()
+    .catch(() => {});
+};
+
 export const resolveNotificationTargetEmail = async (
   db: D1Database,
   project: Project,
@@ -1470,14 +1626,18 @@ export const markIssueUnread = async (
     .first();
   if (!issue) throw new Error(`Issue ${input.issueId} not found`);
 
-  await db
-    .prepare(
-      `INSERT INTO issue_reads (user_email, issue_id, project_id, last_read_at)
-       VALUES (?, ?, ?, 0)
-       ON CONFLICT(user_email, issue_id) DO UPDATE SET last_read_at = 0`,
-    )
-    .bind(normalized, input.issueId, input.projectId)
-    .run();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO issue_reads (user_email, issue_id, project_id, last_read_at)
+         VALUES (?, ?, ?, 0)
+         ON CONFLICT(user_email, issue_id) DO UPDATE SET last_read_at = 0`,
+      )
+      .bind(normalized, input.issueId, input.projectId),
+    db
+      .prepare("DELETE FROM issue_snoozes WHERE user_email = ? AND issue_id = ?")
+      .bind(normalized, input.issueId),
+  ]);
 };
 
 export const markAllIssuesRead = async (
@@ -1896,6 +2056,12 @@ export const addIssueComment = async (
       userEmail: nextAssigneeLabel,
     });
   }
+  if (input.author.includes("@")) {
+    await clearIssueSnoozeForUser(db, {
+      issueId: input.issueId,
+      userEmail: input.author,
+    });
+  }
 
   const wakeSuffix =
     clampedHours != null ? ` in ${formatWaitShort(clampedHours)}` : "";
@@ -2039,6 +2205,7 @@ const recordIssueClosure = async (
     .run();
 
   await clearAllIssueNotifications(db, input.issue.id);
+  await clearAllIssueSnoozes(db, input.issue.id);
 
   await db
     .prepare(
@@ -2213,6 +2380,7 @@ export const overrideIssueByHuman = async (
     .run();
 
   await clearAllIssueNotifications(db, existing.id);
+  await clearAllIssueSnoozes(db, existing.id);
 
   await db
     .prepare(

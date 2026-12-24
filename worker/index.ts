@@ -166,6 +166,8 @@ import {
   clearIssueNotificationForUser,
   closeIssueByHuman,
   reopenIssueByHuman,
+  snoozeIssueForUser,
+  unsnoozeIssueForUser,
   commitDocVersion,
   consumeMagicLinkQuota,
   countActiveOwnedProjects,
@@ -3580,6 +3582,78 @@ app.post("/api/projects/:id/issues/:issueId/acknowledge", async (c) => {
       issueId: existing.id,
     });
     return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      404,
+    );
+  }
+});
+
+app.post("/api/projects/:id/issues/:issueId/snooze", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    snoozedUntil?: unknown;
+  };
+  const snoozedUntil = Number(body.snoozedUntil);
+  const now = Date.now();
+  const maxSnoozeMs = 366 * 24 * 3600_000;
+  if (
+    !Number.isFinite(snoozedUntil) ||
+    snoozedUntil <= now ||
+    snoozedUntil > now + maxSnoozeMs
+  ) {
+    return c.json(
+      { error: "snoozedUntil must be a future timestamp within 1 year" },
+      400,
+    );
+  }
+  try {
+    const res = await snoozeIssueForUser(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: existing.id,
+      snoozedUntil,
+      now,
+    });
+    return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400,
+    );
+  }
+});
+
+app.post("/api/projects/:id/issues/:issueId/unsnooze", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const project = await getOwnedProject(c, c.req.param("id"));
+  if (!project) return c.json({ error: "Project not found" }, 404);
+  const existing = await resolveIssueByRef(
+    c.env.DB,
+    project.id,
+    c.req.param("issueId"),
+  );
+  if (!existing) {
+    return c.json({ error: `Issue ${c.req.param("issueId")} not found` }, 404);
+  }
+  try {
+    await unsnoozeIssueForUser(c.env.DB, {
+      userEmail: actorEmail,
+      projectId: project.id,
+      issueId: existing.id,
+    });
+    return c.json({ ok: true });
   } catch (err) {
     return c.json(
       { error: err instanceof Error ? err.message : String(err) },

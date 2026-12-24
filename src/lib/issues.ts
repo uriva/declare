@@ -34,14 +34,29 @@ export const isAssignedToOwner = (
   return label === viewer;
 };
 
+export const isSnoozedForViewer = (
+  issue: Pick<Issue, "status" | "snoozedUntil">,
+  now = Date.now(),
+): boolean =>
+  issue.status === "open" &&
+  typeof issue.snoozedUntil === "number" &&
+  issue.snoozedUntil > now;
+
 export const isNotifiedToViewer = (
   issue: Pick<Issue, "status" | "isNotified">,
 ): boolean => issue.status === "open" && Boolean(issue.isNotified);
 
 export const isAcknowledgeableByViewer = (
-  issue: Pick<Issue, "status" | "assigneeType" | "assigneeLabel" | "isNotified">,
+  issue: Pick<
+    Issue,
+    "status" | "assigneeType" | "assigneeLabel" | "isNotified" | "snoozedUntil"
+  >,
   viewerEmail?: string | null,
-): boolean => isNotifiedToViewer(issue) && !isAssignedToOwner(issue, viewerEmail);
+  now = Date.now(),
+): boolean =>
+  !isSnoozedForViewer(issue, now) &&
+  isNotifiedToViewer(issue) &&
+  !isAssignedToOwner(issue, viewerEmail);
 
 export const shouldShowIssueReplyComposer = (options: {
   canAcknowledge: boolean;
@@ -51,9 +66,16 @@ export const shouldShowIssueReplyComposer = (options: {
   !options.canAcknowledge || options.isComposerOpen || options.hasDraftOrUpload;
 
 export const isInUserQueue = (
-  issue: Pick<Issue, "status" | "assigneeType" | "assigneeLabel" | "isNotified">,
+  issue: Pick<
+    Issue,
+    "status" | "assigneeType" | "assigneeLabel" | "isNotified" | "snoozedUntil"
+  >,
   viewerEmail?: string | null,
-): boolean => isAssignedToOwner(issue, viewerEmail) || isNotifiedToViewer(issue);
+  now = Date.now(),
+): boolean => {
+  if (isSnoozedForViewer(issue, now)) return false;
+  return isAssignedToOwner(issue, viewerEmail) || isNotifiedToViewer(issue);
+};
 
 export const filterAndSortIssues = (
   issues: Issue[],

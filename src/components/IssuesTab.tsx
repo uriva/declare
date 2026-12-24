@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, Check, FileAudio, Film, Link2, MessageSquare, RotateCcw, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, Clock, FileAudio, Film, Link2, MessageSquare, RotateCcw, X } from "lucide-react";
 import type { AgentRun, DocVersion, Issue, IssueAction, VaultSecret } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
@@ -35,11 +35,13 @@ import {
   isAcknowledgeableByViewer,
   isAssignedToOwner,
   isInUserQueue,
+  isSnoozedForViewer,
   shouldShowIssueReplyComposer,
   sortSubIssues,
   type IssueFilter,
   type IssueTreeNode,
 } from "../lib/issues";
+import { formatSnoozeUntil } from "../lib/snooze";
 import {
   getTagBadgePresentation,
   resolveIssueTag,
@@ -66,6 +68,7 @@ import {
 import { useMediaUpload } from "../lib/useMediaUpload";
 import { Markdown } from "./Markdown";
 import { MediaAttachButton } from "./MediaAttachButton";
+import { SnoozeIssueModal } from "./SnoozeIssueModal";
 import { VoiceInputButton } from "./VoiceInputButton";
 
 interface IssuesTabProps {
@@ -96,6 +99,8 @@ interface IssuesTabProps {
   onMarkRead: (issueId: string) => void;
   onMarkUnread: (issueId: string) => void;
   onAcknowledge?: (issueId: string) => void;
+  onSnooze?: (issueId: string, snoozedUntil: number) => Promise<void> | void;
+  onUnsnooze?: (issueId: string) => Promise<void> | void;
   onMarkAllRead: (issueIds: string[]) => void;
   onTriggerKill?: () => void;
 }
@@ -335,10 +340,13 @@ export const IssuesTab = ({
   onMarkRead,
   onMarkUnread,
   onAcknowledge,
+  onSnooze,
+  onUnsnooze,
   onMarkAllRead,
   onTriggerKill,
 }: IssuesTabProps) => {
   const [filter, setFilter] = useState<IssueFilter>(DEFAULT_ISSUE_FILTER);
+  const [snoozeModalIssue, setSnoozeModalIssue] = useState<Issue | null>(null);
   const [replyText, setReplyText] = useState("");
   const [isReplyComposerOpen, setIsReplyComposerOpen] = useState(false);
   const [reassignToClaire, setReassignToClaire] = useState(true);
@@ -464,6 +472,7 @@ export const IssuesTab = ({
   useEffect(() => {
     setReplyText("");
     setIsReplyComposerOpen(false);
+    setSnoozeModalIssue(null);
     clearUploadError();
     setIsDraggingOver(false);
     setShowAllComments(false);
@@ -1167,7 +1176,32 @@ export const IssuesTab = ({
                   </button>
                 )}
 
-              {isInUserQueue(selectedIssue, viewerEmail) && (
+              {onSnooze &&
+                selectedIssue.status === "open" &&
+                (isInUserQueue(selectedIssue, viewerEmail, now) ||
+                  isSnoozedForViewer(selectedIssue, now)) && (
+                  <button
+                    type="button"
+                    onClick={() => setSnoozeModalIssue(selectedIssue)}
+                    title={
+                      isSnoozedForViewer(selectedIssue, now)
+                        ? `Snoozed until ${formatSnoozeUntil(selectedIssue.snoozedUntil!, now)}`
+                        : "Snooze this issue until later"
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                      isSnoozedForViewer(selectedIssue, now)
+                        ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15"
+                        : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    {isSnoozedForViewer(selectedIssue, now)
+                      ? "Snoozed"
+                      : "Snooze"}
+                  </button>
+                )}
+
+              {isInUserQueue(selectedIssue, viewerEmail, now) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1286,6 +1320,15 @@ export const IssuesTab = ({
                     {selectedIssue.closedAt && (
                       <span title={`Closed ${formatFullTimestamp(selectedIssue.closedAt)}`}>
                         · closed {formatTimestamp(selectedIssue.closedAt)}
+                      </span>
+                    )}
+                    {isSnoozedForViewer(selectedIssue, now) && (
+                      <span
+                        title={`Snoozed until ${formatFullTimestamp(selectedIssue.snoozedUntil!)}`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                      >
+                        <Clock className="w-3 h-3" />
+                        snoozed until {formatSnoozeUntil(selectedIssue.snoozedUntil!, now)}
                       </span>
                     )}
                   </div>
@@ -1853,6 +1896,26 @@ export const IssuesTab = ({
             </div>
           )}
         </div>
+
+        {snoozeModalIssue && onSnooze && (
+          <SnoozeIssueModal
+            issueNumber={snoozeModalIssue.number}
+            issueTitle={snoozeModalIssue.title}
+            currentSnoozedUntil={snoozeModalIssue.snoozedUntil}
+            onClose={() => setSnoozeModalIssue(null)}
+            onSnooze={async (snoozedUntil) => {
+              await onSnooze(snoozeModalIssue.id, snoozedUntil);
+              onSelectIssueNumber(null);
+            }}
+            onUnsnooze={
+              onUnsnooze && isSnoozedForViewer(snoozeModalIssue, now)
+                ? async () => {
+                    await onUnsnooze(snoozeModalIssue.id);
+                  }
+                : undefined
+            }
+          />
+        )}
       </div>
     );
   }
@@ -2033,6 +2096,15 @@ export const IssuesTab = ({
                           {notifiedToMe && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-blue-500/12 text-blue-600 dark:text-blue-400">
                               notified
+                            </span>
+                          )}
+                          {isSnoozedForViewer(issue, now) && (
+                            <span
+                              title={`Snoozed until ${formatFullTimestamp(issue.snoozedUntil!)}`}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                            >
+                              <Clock className="w-3 h-3" />
+                              {formatSnoozeUntil(issue.snoozedUntil!, now)}
                             </span>
                           )}
                           {parent && (

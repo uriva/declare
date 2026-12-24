@@ -42,6 +42,7 @@ import type {
   SharedFile,
 } from "./types";
 import { formatTokenCount, formatUserHandle } from "./lib/format";
+import { formatSnoozeUntil } from "./lib/snooze";
 import {
   buildProjectHighlightsFeed,
   resolveHighlightClickTarget,
@@ -1382,6 +1383,146 @@ export const App = () => {
         });
     },
     [userEmail, flash, loadProjects, loadDetail],
+  );
+
+  const handleSnoozeIssue = useCallback(
+    (projectId: string, issueId: string, snoozedUntil: number) => {
+      const now = Date.now();
+      projectMutationVersionRef.current.set(
+        projectId,
+        (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+      );
+      projectsMutationVersionRef.current += 1;
+
+      const currentAssigned = assignedIssuesRef.current.find(
+        (item) => item.id === issueId,
+      );
+      const currentDetailIssue =
+        detailRef.current?.project.id === projectId
+          ? detailRef.current.issues.find((i) => i.id === issueId)
+          : detailCacheRef.current
+              .get(projectId)
+              ?.detail.issues.find((i) => i.id === issueId);
+      const wasUnread = Boolean(
+        currentAssigned?.isUnread || currentDetailIssue?.isUnread,
+      );
+
+      setAssignedIssues((prev) => prev.filter((item) => item.id !== issueId));
+
+      const applySnooze = (prev: ProjectDetail): ProjectDetail => ({
+        ...prev,
+        issues: prev.issues.map((i) =>
+          i.id === issueId
+            ? {
+                ...i,
+                snoozedUntil,
+                isUnread: false,
+                lastReadAt: Math.max(i.lastReadAt ?? 0, now, i.updatedAt),
+              }
+            : i,
+        ),
+      });
+
+      setDetail((prev) =>
+        prev && prev.project.id === projectId ? applySnooze(prev) : prev,
+      );
+      updateCachedProjectDetail(
+        detailCacheRef.current,
+        projectId,
+        applySnooze,
+      );
+
+      if (wasUnread) {
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === projectId
+              ? { ...p, unreadIssuesCount: Math.max(0, p.unreadIssuesCount - 1) }
+              : p,
+          ),
+        );
+      }
+
+      flash(`Snoozed until ${formatSnoozeUntil(snoozedUntil, now)}`);
+      void api
+        .snoozeIssue(projectId, issueId, snoozedUntil)
+        .then(() => {
+          projectMutationVersionRef.current.set(
+            projectId,
+            (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+          );
+          projectsMutationVersionRef.current += 1;
+        })
+        .catch((err) => {
+          projectMutationVersionRef.current.set(
+            projectId,
+            (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+          );
+          projectsMutationVersionRef.current += 1;
+          flash(
+            err instanceof Error ? err.message : "Failed to snooze issue",
+          );
+          void loadProjects().catch(() => {});
+          if (
+            selectedIdRef.current === projectId &&
+            !isCrossProjectViewRef.current
+          ) {
+            void loadDetail(projectId, false).catch(() => {});
+          }
+        });
+    },
+    [flash, loadProjects, loadDetail],
+  );
+
+  const handleUnsnoozeIssue = useCallback(
+    (projectId: string, issueId: string) => {
+      projectMutationVersionRef.current.set(
+        projectId,
+        (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+      );
+      projectsMutationVersionRef.current += 1;
+
+      const clearSnooze = (prev: ProjectDetail): ProjectDetail => ({
+        ...prev,
+        issues: prev.issues.map((i) =>
+          i.id === issueId ? { ...i, snoozedUntil: null } : i,
+        ),
+      });
+
+      setDetail((prev) =>
+        prev && prev.project.id === projectId ? clearSnooze(prev) : prev,
+      );
+      updateCachedProjectDetail(
+        detailCacheRef.current,
+        projectId,
+        clearSnooze,
+      );
+
+      flash("Unsnoozed");
+      void api
+        .unsnoozeIssue(projectId, issueId)
+        .then(() => {
+          void loadProjects().catch(() => {});
+          if (
+            selectedIdRef.current === projectId &&
+            !isCrossProjectViewRef.current
+          ) {
+            void loadDetail(projectId, false).catch(() => {});
+          }
+        })
+        .catch((err) => {
+          flash(
+            err instanceof Error ? err.message : "Failed to unsnooze issue",
+          );
+          void loadProjects().catch(() => {});
+          if (
+            selectedIdRef.current === projectId &&
+            !isCrossProjectViewRef.current
+          ) {
+            void loadDetail(projectId, false).catch(() => {});
+          }
+        });
+    },
+    [flash, loadProjects, loadDetail],
   );
 
   const handleMarkAllIssuesRead = useCallback(
@@ -3257,6 +3398,9 @@ export const App = () => {
           onAcknowledgeIssue={(issue) =>
             handleAcknowledgeIssue(issue.projectId, issue.id)
           }
+          onSnoozeIssue={(issue, snoozedUntil) =>
+            handleSnoozeIssue(issue.projectId, issue.id, snoozedUntil)
+          }
           onMarkAllRead={handleMarkAllAssignedIssuesRead}
           onNewProject={() => setShowNewModal(true)}
           onOpenBroadcast={() => setShowCommandPalette(true)}
@@ -3777,6 +3921,12 @@ export const App = () => {
                 onMarkUnread={handleMarkIssueUnread}
                 onAcknowledge={(issueId) =>
                   handleAcknowledgeIssue(project.id, issueId)
+                }
+                onSnooze={(issueId, snoozedUntil) =>
+                  handleSnoozeIssue(project.id, issueId, snoozedUntil)
+                }
+                onUnsnooze={(issueId) =>
+                  handleUnsnoozeIssue(project.id, issueId)
                 }
                 onMarkAllRead={handleMarkAllIssuesRead}
                 onVaultRequestCompleted={async (message) => {

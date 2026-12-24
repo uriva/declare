@@ -502,6 +502,19 @@ export const api = {
       `/api/projects/${projectId}/issues/${issueId}/acknowledge`,
       { method: "POST" },
     ),
+  snoozeIssue: (projectId: string, issueId: string, snoozedUntil: number) =>
+    request<{ ok: boolean; snoozedUntil: number; lastReadAt: number }>(
+      `/api/projects/${projectId}/issues/${issueId}/snooze`,
+      {
+        method: "POST",
+        body: JSON.stringify({ snoozedUntil }),
+      },
+    ),
+  unsnoozeIssue: (projectId: string, issueId: string) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${projectId}/issues/${issueId}/unsnooze`,
+      { method: "POST" },
+    ),
   markIssueUnread: (projectId: string, issueId: string) =>
     request<{ ok: boolean }>(
       `/api/projects/${projectId}/issues/${issueId}/unread`,

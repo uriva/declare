@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowUpRight, Check, Link2, MessageSquare, Pause, Play } from "lucide-react";
+import { ArrowUpRight, Check, Clock, Link2, MessageSquare, Pause, Play } from "lucide-react";
 import type {
   AssignedIssueSummary,
   HighlightFeedItem,
@@ -20,6 +20,7 @@ import {
 import { buildIssuePath, buildIssueUrl, type WorkspaceTab } from "../lib/urls";
 import { HighlightsFeed } from "./HighlightsFeed";
 import { SharedFilesView } from "./SharedFilesView";
+import { SnoozeIssueModal } from "./SnoozeIssueModal";
 
 export type CrossProjectTab = "highlights" | "issues" | "projects" | "shared";
 
@@ -50,6 +51,10 @@ interface AssignedIssuesPageProps {
   onPrefetchIssue?: (issue: AssignedIssueSummary) => void;
   onCopyLink: (issue: AssignedIssueSummary) => void;
   onAcknowledgeIssue?: (issue: AssignedIssueSummary) => void;
+  onSnoozeIssue?: (
+    issue: AssignedIssueSummary,
+    snoozedUntil: number,
+  ) => Promise<void> | void;
   onMarkAllRead: (issues: AssignedIssueSummary[]) => void;
   onNewProject: () => void;
   onOpenBroadcast: () => void;
@@ -132,6 +137,7 @@ export const AssignedIssuesPage = ({
   onPrefetchIssue,
   onCopyLink,
   onAcknowledgeIssue,
+  onSnoozeIssue,
   onMarkAllRead,
   onNewProject,
   onOpenBroadcast,
@@ -146,6 +152,9 @@ export const AssignedIssuesPage = ({
   onSetSharedFileProjects,
 }: AssignedIssuesPageProps) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [snoozeTarget, setSnoozeTarget] = useState<AssignedIssueSummary | null>(
+    null,
+  );
   const [usageWindow, setUsageWindow] = useState<"24h" | "7d" | "all">("7d");
   const [togglingProjectId, setTogglingProjectId] = useState<string | null>(
     null,
@@ -644,6 +653,21 @@ export const AssignedIssuesPage = ({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
+                      {onSnoozeIssue && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSnoozeTarget(issue);
+                          }}
+                          title="Snooze issue"
+                          aria-label={`Snooze ${issue.projectName} issue #${issue.number}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-600 dark:hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span className="hidden sm:inline">Snooze</span>
+                        </button>
+                      )}
                       {issue.isNotified && onAcknowledgeIssue && (
                         <button
                           type="button"
@@ -696,6 +720,17 @@ export const AssignedIssuesPage = ({
           )}
           </div>
         </main>
+      )}
+
+      {snoozeTarget && onSnoozeIssue && (
+        <SnoozeIssueModal
+          issueNumber={snoozeTarget.number}
+          issueTitle={snoozeTarget.title}
+          onClose={() => setSnoozeTarget(null)}
+          onSnooze={(snoozedUntil) =>
+            onSnoozeIssue(snoozeTarget, snoozedUntil)
+          }
+        />
       )}
     </div>
   );

@@ -142,6 +142,7 @@ export interface Issue {
   isNotified?: boolean;
   notifiedAt?: number | null;
   notifiedCommentId?: string | null;
+  snoozedUntil?: number | null;
 }
 
 export interface LedgerEvent {
@@ -283,6 +284,7 @@ export interface AssignedIssueSummary {
   isNotified?: boolean;
   notifiedAt?: number | null;
   notifiedCommentId?: string | null;
+  snoozedUntil?: number | null;
 }
 
 export interface VaultSecretOAuthInfo {

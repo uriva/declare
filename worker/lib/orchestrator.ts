@@ -196,6 +196,16 @@ export const deleteProject = async (
     .bind(project.id)
     .run()
     .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM issue_snoozes WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM issue_notifications WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
 };
 
 export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => {
@@ -306,6 +316,51 @@ export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => 
         },
         taskDescription: schedule.prompt,
       });
+    }
+    // 3. Clean up expired human snoozes and surface them as unread again
+    try {
+      const { results: expiredSnoozeRows } = await env.DB
+        .prepare(
+          `SELECT s.user_email, s.issue_id, i.status
+           FROM issue_snoozes s
+           INNER JOIN issues i ON i.id = s.issue_id
+           WHERE s.project_id = ?
+             AND s.snoozed_until <= ?`,
+        )
+        .bind(project.id, now)
+        .all();
+
+      for (const row of expiredSnoozeRows as Array<{
+        user_email: string;
+        issue_id: string;
+        status: string;
+      }>) {
+        if (row.status === "open") {
+          await env.DB.batch([
+            env.DB
+              .prepare(
+                `INSERT INTO issue_reads (user_email, issue_id, project_id, last_read_at)
+                 VALUES (?, ?, ?, 0)
+                 ON CONFLICT(user_email, issue_id) DO UPDATE SET last_read_at = 0`,
+              )
+              .bind(row.user_email, row.issue_id, project.id),
+            env.DB
+              .prepare(
+                "DELETE FROM issue_snoozes WHERE user_email = ? AND issue_id = ?",
+              )
+              .bind(row.user_email, row.issue_id),
+          ]);
+        } else {
+          await env.DB
+            .prepare(
+              "DELETE FROM issue_snoozes WHERE user_email = ? AND issue_id = ?",
+            )
+            .bind(row.user_email, row.issue_id)
+            .run();
+        }
+      }
+    } catch {
+      // Table may not exist yet during rolling migration
     }
   }
 };

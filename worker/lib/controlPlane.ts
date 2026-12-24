@@ -80,7 +80,7 @@ const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   { method: "POST", match: /^\/api\/projects\/[^/]+\/issues\/read-all$/ },
   {
     method: "POST",
-    match: /^\/api\/projects\/[^/]+\/issues\/[^/]+\/(comments|close|reopen|override|read|unread|acknowledge)$/,
+    match: /^\/api\/projects\/[^/]+\/issues\/[^/]+\/(comments|close|reopen|override|read|unread|acknowledge|snooze|unsnooze)$/,
   },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/(wake|claire\/wake)$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/widgets\/run$/ },
