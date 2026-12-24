@@ -10,20 +10,21 @@ export const Scene02LivingDoc: React.FC = () => {
   const scene = getScene("02-living-doc");
 
   // Paragraph 1 cues — strict reveal-with-audio (zero spoilers at frame 0!)
-  const createCue = cueFrame(scene, /create/i, 0.16);
-  const forkCue = cueFrame(scene, /fork/i, 0.20);
-  const archiveCue = cueFrame(scene, /archive/i, 0.25);
-  const declareRulesCue = cueFrame(scene, /rules/i, 0.35);
-  const goalsCue = cueFrame(scene, /goals/i, 0.39);
-  const constraintsCue = cueFrame(scene, /constraints/i, 0.43);
+  const createCue = cueFrame(scene, /create/i, 0.12);
+  const forkCue = cueFrame(scene, /fork/i, 0.15);
+  const archiveCue = cueFrame(scene, /archive/i, 0.19);
+  const declareRulesCue = cueFrame(scene, /rules/i, 0.25);
+  const greenCue = cueFrame(scene, /main/i, 0.36);
+  const conversionCue = cueFrame(scene, /conversion/i, 0.42);
+  const errorsCue = cueFrame(scene, /zero/i, 0.49);
 
   // Paragraph 2 cues (after 0.75s paragraph pause)
-  const orchestrationCue = cueFrame(scene, /orchestration/i, 0.56);
-  const wakesCue = cueFrame(scene, /wakes/i, 0.65);
-  const reconcilesCue = cueFrame(scene, /reconciles/i, 0.73);
-  const threadsCue = cueFrame(scene, /threads/i, 0.87, 1);
+  const orchestrationCue = cueFrame(scene, /orchestration/i, 0.64);
+  const wakesCue = cueFrame(scene, /wakes/i, 0.72);
+  const reconcilesCue = cueFrame(scene, /reconciles/i, 0.78);
+  const threadsCue = cueFrame(scene, /threads/i, 0.90, 1);
 
-  const beat2BSwitch = Math.max(orchestrationCue - 8, constraintsCue + 30);
+  const beat2BSwitch = Math.max(orchestrationCue - 12, errorsCue + 42);
 
   // Beat 2A: Start ONLY with manual thread chores -> strike them out on create/fork/archive -> reveal zoomed Wiki Card on rules/goals/constraints
   const wikiRevealStart = declareRulesCue - 8;
@@ -45,7 +46,7 @@ export const Scene02LivingDoc: React.FC = () => {
       bg: c.tagEmeraldBg,
       fg: c.tagEmeraldFg,
       text: "GitHub main stays green across every pull request.",
-      cue: declareRulesCue - 4,
+      cue: greenCue - 6,
     },
     {
       kind: "GOAL",
@@ -53,7 +54,7 @@ export const Scene02LivingDoc: React.FC = () => {
       bg: c.tagAmberBg,
       fg: c.tagAmberFg,
       text: "Weekly checkout conversion grows to 5.0%.",
-      cue: goalsCue - 4,
+      cue: conversionCue - 6,
     },
     {
       kind: "CONSTRAINT",
@@ -61,7 +62,7 @@ export const Scene02LivingDoc: React.FC = () => {
       bg: c.tagCoralBg,
       fg: c.tagCoralFg,
       text: "Zero unhandled 500 errors in production.",
-      cue: constraintsCue - 4,
+      cue: errorsCue - 6,
     },
   ];
 

@@ -273,104 +273,25 @@ export const Scene01Hook: React.FC = () => {
         <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.22} />
       </Sequence>
 
-      {/* Beat 1A-0: Laptop says "IN FLOW" while phone scrolls TikTok cat videos -> sudden email alert */}
+      {/* Beat 1A-0: "Deep in flow on one project" -> phone scrolling TikTok cat videos -> email notification hits */}
       <BeatStage fromFrame={0} toFrame={chatEnterFrame - 2}>
         <div
           style={{
             position: "relative",
-            width: 1080,
-            height: 620,
+            width: 440,
+            height: 650,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            gap: 28,
           }}
         >
-          {/* Left: Laptop editor faithfully claiming "IN FLOW" */}
-          <div
-            style={{
-              width: 650,
-              height: 450,
-              borderRadius: 20,
-              backgroundColor: c.chatWindowBg,
-              border: `1.5px solid ${c.subtleLine}`,
-              boxShadow: c.windowShadow,
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-              opacity: interpolate(emailToastProg, [0, 1], [0.78, 0.42]),
-            }}
-          >
-            <div
-              style={{
-                height: 48,
-                padding: "0 18px",
-                borderBottom: `1px solid ${c.hairline}`,
-                backgroundColor: c.chatHeaderBg,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                <span style={{ width: 8, height: 8, borderRadius: "50%", backgroundColor: c.emerald }} />
-                <span style={{ fontFamily: FONTS.mono, fontSize: 13, fontWeight: 600, color: c.ink }}>
-                  billing-v2 / pricingEngine.ts
-                </span>
-              </div>
-              <span
-                style={{
-                  fontFamily: FONTS.mono,
-                  fontSize: 11,
-                  padding: "3px 10px",
-                  borderRadius: 999,
-                  backgroundColor: c.emeraldSoft,
-                  color: c.emerald,
-                  fontWeight: 600,
-                }}
-              >
-                IN FLOW
-              </span>
-            </div>
-
-            <div
-              style={{
-                flex: 1,
-                padding: "26px 28px",
-                fontFamily: FONTS.mono,
-                fontSize: 15,
-                lineHeight: 1.9,
-                color: c.mutedLight,
-              }}
-            >
-              <div><span style={{ color: c.muted }}>42</span>  export function calculateTier(usage: number) &#123;</div>
-              <div><span style={{ color: c.muted }}>43</span>    const base = usage &gt; 10_000 ? 49 : 19;</div>
-              <div><span style={{ color: c.muted }}>44</span>    const discount = resolveAnnualRate(usage);</div>
-              <div style={{ color: c.ink, fontWeight: 600 }}>
-                <span style={{ color: c.muted, fontWeight: 400 }}>45</span>    return Math.round(base * (1 - discount));
-                <span
-                  style={{
-                    display: "inline-block",
-                    width: 2.5,
-                    height: 17,
-                    backgroundColor: c.emerald,
-                    marginLeft: 4,
-                    verticalAlign: "-3px",
-                    opacity: cursorBlink ? 1 : 0,
-                  }}
-                />
-              </div>
-              <div><span style={{ color: c.muted }}>46</span>  &#125;</div>
-            </div>
-          </div>
-
-          {/* Right: Phone scrolling TikTok cat videos */}
+          {/* Centered phone scrolling TikTok cat videos */}
           <div
             style={{
               position: "relative",
-              width: 326,
-              height: 600,
-              borderRadius: 42,
+              width: 356,
+              height: 644,
+              borderRadius: 46,
               backgroundColor: "#0B0B0F",
               border: `6px solid ${c.mode === "dark" ? "#26262C" : "#1D1D22"}`,
               boxShadow: c.windowShadow,
@@ -384,11 +305,11 @@ export const Scene01Hook: React.FC = () => {
             <div
               style={{
                 position: "absolute",
-                top: 10,
+                top: 11,
                 left: "50%",
                 transform: "translateX(-50%)",
-                width: 88,
-                height: 22,
+                width: 96,
+                height: 24,
                 borderRadius: 999,
                 backgroundColor: "#000000",
                 zIndex: 10,
@@ -399,15 +320,15 @@ export const Scene01Hook: React.FC = () => {
             <div
               style={{
                 position: "absolute",
-                top: 40,
+                top: 44,
                 left: 0,
                 right: 0,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 18,
+                gap: 20,
                 zIndex: 8,
-                fontSize: 13,
+                fontSize: 14,
                 fontWeight: 700,
                 textShadow: "0 1px 6px rgba(0,0,0,0.65)",
               }}
@@ -443,7 +364,7 @@ export const Scene01Hook: React.FC = () => {
                     overflow: "hidden",
                   }}
                 >
-                  <svg width={314} height={540} viewBox="0 0 314 540" style={{ display: "block" }}>
+                  <svg width={344} height={580} viewBox="0 0 314 540" style={{ display: "block" }}>
                     {/* Cozy rug floor */}
                     <ellipse cx={157} cy={386} rx={118} ry={26} fill="rgba(0,0,0,0.34)" />
                     {/* Wagging tail behind box */}
@@ -498,12 +419,12 @@ export const Scene01Hook: React.FC = () => {
                   <div
                     style={{
                       position: "absolute",
-                      right: 12,
-                      bottom: 84,
+                      right: 14,
+                      bottom: 92,
                       display: "flex",
                       flexDirection: "column",
                       alignItems: "center",
-                      gap: 14,
+                      gap: 15,
                       color: "#FFFFFF",
                       fontFamily: FONTS.mono,
                       fontSize: 10,
@@ -512,7 +433,7 @@ export const Scene01Hook: React.FC = () => {
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
                       <span
                         style={{
-                          fontSize: 24,
+                          fontSize: 26,
                           color: cat1Liked ? "#FF4D6D" : "#FFFFFF",
                           transform: `scale(${heartPopScale})`,
                           lineHeight: 1,
@@ -523,11 +444,11 @@ export const Scene01Hook: React.FC = () => {
                       <span>{cat1Liked ? "482.2K" : "482.1K"}</span>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                      <span style={{ fontSize: 20, lineHeight: 1 }}>●</span>
+                      <span style={{ fontSize: 21, lineHeight: 1 }}>●</span>
                       <span>3,412</span>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                      <span style={{ fontSize: 20, lineHeight: 1 }}>↗</span>
+                      <span style={{ fontSize: 21, lineHeight: 1 }}>↗</span>
                       <span>12.9K</span>
                     </div>
                   </div>
@@ -536,17 +457,17 @@ export const Scene01Hook: React.FC = () => {
                   <div
                     style={{
                       position: "absolute",
-                      left: 14,
-                      right: 68,
-                      bottom: 18,
+                      left: 16,
+                      right: 74,
+                      bottom: 20,
                       display: "flex",
                       flexDirection: "column",
                       gap: 4,
                       color: "#FFFFFF",
                     }}
                   >
-                    <span style={{ fontSize: 13, fontWeight: 700 }}>@loaf_daily</span>
-                    <span style={{ fontSize: 12, color: "rgba(255,255,255,0.88)", lineHeight: 1.35 }}>
+                    <span style={{ fontSize: 14, fontWeight: 700 }}>@loaf_daily</span>
+                    <span style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", lineHeight: 1.35 }}>
                       he fits he sits #catsoftiktok #cats
                     </span>
                     <span style={{ fontFamily: FONTS.mono, fontSize: 10, color: "rgba(255,255,255,0.68)" }}>
@@ -565,7 +486,7 @@ export const Scene01Hook: React.FC = () => {
                     overflow: "hidden",
                   }}
                 >
-                  <svg width={314} height={540} viewBox="0 0 314 540" style={{ display: "block" }}>
+                  <svg width={344} height={580} viewBox="0 0 314 540" style={{ display: "block" }}>
                     {/* Floor shadow */}
                     <ellipse cx={148} cy={340} rx={96} ry={22} fill="rgba(0,0,0,0.38)" />
                     {/* Bouncing red laser dot */}
@@ -608,27 +529,27 @@ export const Scene01Hook: React.FC = () => {
                   <div
                     style={{
                       position: "absolute",
-                      right: 12,
-                      bottom: 84,
+                      right: 14,
+                      bottom: 92,
                       display: "flex",
                       flexDirection: "column",
                       alignItems: "center",
-                      gap: 14,
+                      gap: 15,
                       color: "#FFFFFF",
                       fontFamily: FONTS.mono,
                       fontSize: 10,
                     }}
                   >
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                      <span style={{ fontSize: 24, color: "#FFFFFF", lineHeight: 1 }}>♥</span>
+                      <span style={{ fontSize: 26, color: "#FFFFFF", lineHeight: 1 }}>♥</span>
                       <span>1.2M</span>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                      <span style={{ fontSize: 20, lineHeight: 1 }}>●</span>
+                      <span style={{ fontSize: 21, lineHeight: 1 }}>●</span>
                       <span>14.8K</span>
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                      <span style={{ fontSize: 20, lineHeight: 1 }}>↗</span>
+                      <span style={{ fontSize: 21, lineHeight: 1 }}>↗</span>
                       <span>31.4K</span>
                     </div>
                   </div>
@@ -637,17 +558,17 @@ export const Scene01Hook: React.FC = () => {
                   <div
                     style={{
                       position: "absolute",
-                      left: 14,
-                      right: 68,
-                      bottom: 18,
+                      left: 16,
+                      right: 74,
+                      bottom: 20,
                       display: "flex",
                       flexDirection: "column",
                       gap: 4,
                       color: "#FFFFFF",
                     }}
                   >
-                    <span style={{ fontSize: 13, fontWeight: 700 }}>@tiny_paws</span>
-                    <span style={{ fontSize: 12, color: "rgba(255,255,255,0.88)", lineHeight: 1.35 }}>
+                    <span style={{ fontSize: 14, fontWeight: 700 }}>@tiny_paws</span>
+                    <span style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", lineHeight: 1.35 }}>
                       3am zoomies unlocked #catsoftiktok
                     </span>
                     <span style={{ fontFamily: FONTS.mono, fontSize: 10, color: "rgba(255,255,255,0.68)" }}>
@@ -664,8 +585,8 @@ export const Scene01Hook: React.FC = () => {
                     position: "absolute",
                     left: "52%",
                     top: "52%",
-                    width: 44,
-                    height: 44,
+                    width: 46,
+                    height: 46,
                     borderRadius: "50%",
                     backgroundColor: "rgba(255,255,255,0.22)",
                     border: "2px solid rgba(255,255,255,0.65)",
@@ -676,13 +597,13 @@ export const Scene01Hook: React.FC = () => {
                 />
               )}
 
-              {/* Inner dim scrim when email banner interrupts (keeps phone bezel crisp in light mode) */}
+              {/* Inner dim scrim when email banner interrupts */}
               {emailToastProg > 0.01 && (
                 <div
                   style={{
                     position: "absolute",
                     inset: 0,
-                    backgroundColor: `rgba(0,0,0,${(emailToastProg * 0.38).toFixed(3)})`,
+                    backgroundColor: `rgba(0,0,0,${(emailToastProg * 0.36).toFixed(3)})`,
                     pointerEvents: "none",
                   }}
                 />
@@ -692,7 +613,7 @@ export const Scene01Hook: React.FC = () => {
             {/* TikTok bottom nav bar */}
             <div
               style={{
-                height: 46,
+                height: 48,
                 backgroundColor: "#000000",
                 borderTop: "1px solid rgba(255,255,255,0.12)",
                 display: "flex",
@@ -708,7 +629,7 @@ export const Scene01Hook: React.FC = () => {
               <span>Friends</span>
               <span
                 style={{
-                  padding: "2px 11px",
+                  padding: "2px 12px",
                   borderRadius: 7,
                   backgroundColor: "#FFFFFF",
                   color: "#000000",
@@ -724,39 +645,39 @@ export const Scene01Hook: React.FC = () => {
             </div>
           </div>
 
-          {/* Sudden email notification dropping in on cue */}
+          {/* Mobile push notification dropping down over the top of the phone */}
           {emailToastProg > 0.01 && (
             <div
               style={{
                 position: "absolute",
-                top: 26,
-                right: 12,
-                width: 500,
-                borderRadius: 18,
+                top: 48,
+                left: "50%",
+                width: 420,
+                borderRadius: 20,
                 backgroundColor: c.popoverBg,
                 border: `1.5px solid ${c.coralBorder}`,
                 borderLeft: `4px solid ${c.coral}`,
                 boxShadow: c.popoverShadow,
-                padding: "16px 20px",
+                padding: "14px 18px",
                 display: "flex",
                 flexDirection: "column",
-                gap: 6,
+                gap: 5,
                 opacity: emailToastProg,
-                transform: `translateY(${interpolate(emailToastProg, [0, 1], [-22, 0])}px)`,
+                transform: `translate(-50%, ${interpolate(emailToastProg, [0, 1], [-26, 0])}px)`,
                 zIndex: 20,
               }}
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontFamily: FONTS.mono, fontSize: 11 }}>
                 <span style={{ color: c.coral, fontWeight: 700, letterSpacing: "0.08em" }}>
-                  NEW EMAIL · GITHUB ACTIONS
+                  MAIL · GITHUB ACTIONS
                 </span>
                 <span style={{ color: c.muted }}>now</span>
               </div>
-              <div style={{ fontSize: 18, fontWeight: 700, color: c.ink }}>
+              <div style={{ fontSize: 16, fontWeight: 700, color: c.ink, lineHeight: 1.28 }}>
                 [checkout-app] Run failed: main CI pipeline
               </div>
-              <div style={{ fontSize: 14, color: c.mutedLight }}>
-                Checkout integration suite failed on PR #418 (another project)
+              <div style={{ fontSize: 13, color: c.mutedLight }}>
+                Checkout integration suite failed on PR #418
               </div>
             </div>
           )}

@@ -5,8 +5,8 @@
   "transitionFrames": 10,
   "endCardTransitionFrames": 12,
   "endCardFrames": 84,
-  "totalFrames": 3210,
-  "totalSec": 107,
+  "totalFrames": 3345,
+  "totalSec": 111.5,
   "music": "audio/music-bed.mp3",
   "sfx": {
     "tick": "audio/sfx-tick.mp3",
@@ -531,329 +531,441 @@
     {
       "id": "02-living-doc",
       "title": "Declare Desired State",
-      "narration": "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki.\n\nAn orchestration agent, Claire, wakes on events, reconciles reality against that wiki, and manages her own threads automatically.",
+      "narration": "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki: like main stays green, conversion hits five percent, and zero unhandled five hundred errors in production.\n\nYour orchestration agent Claire wakes on events, reconciles reality against that wiki, and manages her own threads automatically.",
       "paragraphs": [
-        "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki.",
-        "An orchestration agent, Claire, wakes on events, reconciles reality against that wiki, and manages her own threads automatically."
+        "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki: like main stays green, conversion hits five percent, and zero unhandled five hundred errors in production.",
+        "Your orchestration agent Claire wakes on events, reconciles reality against that wiki, and manages her own threads automatically."
       ],
       "paragraphStartsSec": [
         0.4,
-        10.508
+        16.394
       ],
       "audio": "audio/02-living-doc.mp3",
       "leadInSec": 0.4,
       "leadInFrames": 12,
-      "speechSec": 19.551,
-      "durationFrames": 632,
-      "durationSec": 21.067,
+      "speechSec": 24.073,
+      "durationFrames": 767,
+      "durationSec": 25.567,
       "words": [
         {
           "word": "Declare",
-          "startSec": 0.44,
-          "endSec": 0.8,
+          "startSec": 0.423,
+          "endSec": 0.83,
           "startFrame": 13,
-          "endFrame": 24
+          "endFrame": 25
         },
         {
           "word": "flips",
-          "startSec": 0.824,
-          "endSec": 1.079,
-          "startFrame": 25,
-          "endFrame": 32
+          "startSec": 0.864,
+          "endSec": 1.155,
+          "startFrame": 26,
+          "endFrame": 35
         },
         {
           "word": "the",
-          "startSec": 1.125,
-          "endSec": 1.195,
-          "startFrame": 34,
-          "endFrame": 36
+          "startSec": 1.201,
+          "endSec": 1.271,
+          "startFrame": 36,
+          "endFrame": 38
         },
         {
           "word": "model.",
-          "startSec": 1.23,
-          "endSec": 1.752,
-          "startFrame": 37,
-          "endFrame": 53
+          "startSec": 1.306,
+          "endSec": 1.805,
+          "startFrame": 39,
+          "endFrame": 54
         },
         {
           "word": "Instead",
-          "startSec": 2.031,
-          "endSec": 2.391,
-          "startFrame": 61,
-          "endFrame": 72
+          "startSec": 2.316,
+          "endSec": 2.664,
+          "startFrame": 69,
+          "endFrame": 80
         },
         {
           "word": "of",
-          "startSec": 2.426,
-          "endSec": 2.476,
-          "startFrame": 73,
-          "endFrame": 74
+          "startSec": 2.699,
+          "endSec": 2.749,
+          "startFrame": 81,
+          "endFrame": 82
         },
         {
           "word": "deciding",
-          "startSec": 2.53,
-          "endSec": 2.937,
-          "startFrame": 76,
-          "endFrame": 88
+          "startSec": 2.792,
+          "endSec": 3.221,
+          "startFrame": 84,
+          "endFrame": 97
         },
         {
           "word": "when",
-          "startSec": 2.983,
-          "endSec": 3.122,
-          "startFrame": 89,
-          "endFrame": 94
+          "startSec": 3.268,
+          "endSec": 3.395,
+          "startFrame": 98,
+          "endFrame": 102
         },
         {
           "word": "to",
-          "startSec": 3.192,
-          "endSec": 3.262,
-          "startFrame": 96,
-          "endFrame": 98
+          "startSec": 3.442,
+          "endSec": 3.5,
+          "startFrame": 103,
+          "endFrame": 105
         },
         {
           "word": "create,",
-          "startSec": 3.331,
-          "endSec": 3.854,
-          "startFrame": 100,
-          "endFrame": 116
+          "startSec": 3.546,
+          "endSec": 3.999,
+          "startFrame": 106,
+          "endFrame": 120
         },
         {
           "word": "fork,",
-          "startSec": 4.028,
-          "endSec": 4.423,
-          "startFrame": 121,
+          "startSec": 4.115,
+          "endSec": 4.44,
+          "startFrame": 123,
           "endFrame": 133
         },
         {
           "word": "or",
-          "startSec": 4.492,
-          "endSec": 4.62,
-          "startFrame": 135,
-          "endFrame": 139
+          "startSec": 4.463,
+          "endSec": 4.533,
+          "startFrame": 134,
+          "endFrame": 136
         },
         {
           "word": "archive",
-          "startSec": 4.69,
-          "endSec": 5.015,
-          "startFrame": 141,
+          "startSec": 4.591,
+          "endSec": 5.009,
+          "startFrame": 138,
           "endFrame": 150
         },
         {
           "word": "chat",
-          "startSec": 5.05,
-          "endSec": 5.235,
-          "startFrame": 152,
+          "startSec": 5.032,
+          "endSec": 5.241,
+          "startFrame": 151,
           "endFrame": 157
         },
         {
           "word": "threads,",
-          "startSec": 5.282,
-          "endSec": 5.932,
+          "startSec": 5.276,
+          "endSec": 5.845,
           "startFrame": 158,
-          "endFrame": 178
+          "endFrame": 175
         },
         {
           "word": "you",
-          "startSec": 6.176,
-          "endSec": 6.257,
-          "startFrame": 185,
-          "endFrame": 188
+          "startSec": 6.019,
+          "endSec": 6.112,
+          "startFrame": 181,
+          "endFrame": 183
         },
         {
           "word": "declare",
-          "startSec": 6.315,
-          "endSec": 6.605,
-          "startFrame": 189,
-          "endFrame": 198
+          "startSec": 6.17,
+          "endSec": 6.484,
+          "startFrame": 185,
+          "endFrame": 195
         },
         {
           "word": "rules,",
-          "startSec": 6.663,
-          "endSec": 7.047,
-          "startFrame": 200,
-          "endFrame": 211
+          "startSec": 6.542,
+          "endSec": 6.994,
+          "startFrame": 196,
+          "endFrame": 210
         },
         {
           "word": "goals,",
-          "startSec": 7.093,
-          "endSec": 7.557,
-          "startFrame": 213,
+          "startSec": 7.029,
+          "endSec": 7.459,
+          "startFrame": 211,
+          "endFrame": 224
+        },
+        {
+          "word": "and",
+          "startSec": 7.482,
+          "endSec": 7.552,
+          "startFrame": 224,
           "endFrame": 227
         },
         {
-          "word": "and",
-          "startSec": 7.581,
-          "endSec": 7.72,
-          "startFrame": 227,
-          "endFrame": 232
-        },
-        {
           "word": "constraints",
-          "startSec": 7.778,
-          "endSec": 8.324,
-          "startFrame": 233,
-          "endFrame": 250
+          "startSec": 7.61,
+          "endSec": 8.155,
+          "startFrame": 228,
+          "endFrame": 245
         },
         {
           "word": "in",
-          "startSec": 8.358,
-          "endSec": 8.428,
-          "startFrame": 251,
-          "endFrame": 253
+          "startSec": 8.202,
+          "endSec": 8.272,
+          "startFrame": 246,
+          "endFrame": 248
         },
         {
           "word": "a",
-          "startSec": 8.475,
-          "endSec": 8.525,
-          "startFrame": 254,
-          "endFrame": 256
+          "startSec": 8.318,
+          "endSec": 8.368,
+          "startFrame": 250,
+          "endFrame": 251
         },
         {
           "word": "living",
-          "startSec": 8.544,
-          "endSec": 8.765,
-          "startFrame": 256,
-          "endFrame": 263
+          "startSec": 8.399,
+          "endSec": 8.631,
+          "startFrame": 252,
+          "endFrame": 259
         },
         {
           "word": "project",
-          "startSec": 8.811,
-          "endSec": 9.171,
-          "startFrame": 264,
-          "endFrame": 275
+          "startSec": 8.678,
+          "endSec": 9.049,
+          "startFrame": 260,
+          "endFrame": 271
         },
         {
-          "word": "wiki.",
-          "startSec": 9.218,
-          "endSec": 9.798,
-          "startFrame": 277,
-          "endFrame": 294
+          "word": "wiki:",
+          "startSec": 9.096,
+          "endSec": 9.618,
+          "startFrame": 273,
+          "endFrame": 289
         },
         {
-          "word": "An",
-          "startSec": 10.548,
-          "endSec": 10.688,
-          "startFrame": 316,
-          "endFrame": 321
+          "word": "like",
+          "startSec": 9.862,
+          "endSec": 10.025,
+          "startFrame": 296,
+          "endFrame": 301
         },
         {
-          "word": "orchestration",
-          "startSec": 10.746,
-          "endSec": 11.35,
-          "startFrame": 322,
-          "endFrame": 341
+          "word": "main",
+          "startSec": 10.059,
+          "endSec": 10.245,
+          "startFrame": 302,
+          "endFrame": 307
         },
         {
-          "word": "agent,",
-          "startSec": 11.408,
-          "endSec": 12.023,
-          "startFrame": 342,
-          "endFrame": 361
+          "word": "stays",
+          "startSec": 10.292,
+          "endSec": 10.559,
+          "startFrame": 309,
+          "endFrame": 317
         },
         {
-          "word": "Claire,",
-          "startSec": 12.406,
-          "endSec": 13.056,
-          "startFrame": 372,
-          "endFrame": 392
+          "word": "green,",
+          "startSec": 10.617,
+          "endSec": 11.104,
+          "startFrame": 319,
+          "endFrame": 333
         },
         {
-          "word": "wakes",
-          "startSec": 13.869,
-          "endSec": 14.148,
-          "startFrame": 416,
-          "endFrame": 424
+          "word": "conversion",
+          "startSec": 11.162,
+          "endSec": 11.615,
+          "startFrame": 335,
+          "endFrame": 348
         },
         {
-          "word": "on",
-          "startSec": 14.194,
-          "endSec": 14.264,
-          "startFrame": 426,
-          "endFrame": 428
+          "word": "hits",
+          "startSec": 11.662,
+          "endSec": 11.847,
+          "startFrame": 350,
+          "endFrame": 355
         },
         {
-          "word": "events,",
-          "startSec": 14.31,
-          "endSec": 14.937,
-          "startFrame": 429,
-          "endFrame": 448
+          "word": "five",
+          "startSec": 11.894,
+          "endSec": 12.114,
+          "startFrame": 357,
+          "endFrame": 363
         },
         {
-          "word": "reconciles",
-          "startSec": 15.146,
-          "endSec": 15.75,
-          "startFrame": 454,
-          "endFrame": 473
-        },
-        {
-          "word": "reality",
-          "startSec": 15.796,
-          "endSec": 16.261,
-          "startFrame": 474,
-          "endFrame": 488
-        },
-        {
-          "word": "against",
-          "startSec": 16.319,
-          "endSec": 16.609,
-          "startFrame": 490,
-          "endFrame": 498
-        },
-        {
-          "word": "that",
-          "startSec": 16.644,
-          "endSec": 16.76,
-          "startFrame": 499,
-          "endFrame": 503
-        },
-        {
-          "word": "wiki,",
-          "startSec": 16.806,
-          "endSec": 17.433,
-          "startFrame": 504,
-          "endFrame": 523
+          "word": "percent,",
+          "startSec": 12.149,
+          "endSec": 12.672,
+          "startFrame": 364,
+          "endFrame": 380
         },
         {
           "word": "and",
-          "startSec": 17.712,
-          "endSec": 17.874,
-          "startFrame": 531,
-          "endFrame": 536
+          "startSec": 12.718,
+          "endSec": 12.869,
+          "startFrame": 382,
+          "endFrame": 386
+        },
+        {
+          "word": "zero",
+          "startSec": 12.95,
+          "endSec": 13.217,
+          "startFrame": 389,
+          "endFrame": 397
+        },
+        {
+          "word": "unhandled",
+          "startSec": 13.287,
+          "endSec": 13.798,
+          "startFrame": 399,
+          "endFrame": 414
+        },
+        {
+          "word": "five",
+          "startSec": 13.856,
+          "endSec": 14.1,
+          "startFrame": 416,
+          "endFrame": 423
+        },
+        {
+          "word": "hundred",
+          "startSec": 14.135,
+          "endSec": 14.39,
+          "startFrame": 424,
+          "endFrame": 432
+        },
+        {
+          "word": "errors",
+          "startSec": 14.436,
+          "endSec": 14.762,
+          "startFrame": 433,
+          "endFrame": 443
+        },
+        {
+          "word": "in",
+          "startSec": 14.808,
+          "endSec": 14.878,
+          "startFrame": 444,
+          "endFrame": 446
+        },
+        {
+          "word": "production.",
+          "startSec": 14.936,
+          "endSec": 15.667,
+          "startFrame": 448,
+          "endFrame": 470
+        },
+        {
+          "word": "Your",
+          "startSec": 16.417,
+          "endSec": 16.58,
+          "startFrame": 493,
+          "endFrame": 497
+        },
+        {
+          "word": "orchestration",
+          "startSec": 16.626,
+          "endSec": 17.276,
+          "startFrame": 499,
+          "endFrame": 518
+        },
+        {
+          "word": "agent",
+          "startSec": 17.334,
+          "endSec": 17.636,
+          "startFrame": 520,
+          "endFrame": 529
+        },
+        {
+          "word": "Claire",
+          "startSec": 17.683,
+          "endSec": 17.996,
+          "startFrame": 530,
+          "endFrame": 540
+        },
+        {
+          "word": "wakes",
+          "startSec": 18.054,
+          "endSec": 18.344,
+          "startFrame": 542,
+          "endFrame": 550
+        },
+        {
+          "word": "on",
+          "startSec": 18.391,
+          "endSec": 18.461,
+          "startFrame": 552,
+          "endFrame": 554
+        },
+        {
+          "word": "events,",
+          "startSec": 18.507,
+          "endSec": 19.146,
+          "startFrame": 555,
+          "endFrame": 574
+        },
+        {
+          "word": "reconciles",
+          "startSec": 19.587,
+          "endSec": 20.19,
+          "startFrame": 588,
+          "endFrame": 606
+        },
+        {
+          "word": "reality",
+          "startSec": 20.249,
+          "endSec": 20.69,
+          "startFrame": 607,
+          "endFrame": 621
+        },
+        {
+          "word": "against",
+          "startSec": 20.748,
+          "endSec": 21.05,
+          "startFrame": 622,
+          "endFrame": 632
+        },
+        {
+          "word": "that",
+          "startSec": 21.084,
+          "endSec": 21.212,
+          "startFrame": 633,
+          "endFrame": 636
+        },
+        {
+          "word": "wiki,",
+          "startSec": 21.259,
+          "endSec": 21.886,
+          "startFrame": 638,
+          "endFrame": 657
+        },
+        {
+          "word": "and",
+          "startSec": 22.164,
+          "endSec": 22.327,
+          "startFrame": 665,
+          "endFrame": 670
         },
         {
           "word": "manages",
-          "startSec": 17.932,
-          "endSec": 18.304,
-          "startFrame": 538,
-          "endFrame": 549
+          "startSec": 22.373,
+          "endSec": 22.803,
+          "startFrame": 671,
+          "endFrame": 684
         },
         {
           "word": "her",
-          "startSec": 18.35,
-          "endSec": 18.432,
-          "startFrame": 551,
-          "endFrame": 553
+          "startSec": 22.861,
+          "endSec": 22.93,
+          "startFrame": 686,
+          "endFrame": 688
         },
         {
           "word": "own",
-          "startSec": 18.49,
-          "endSec": 18.617,
-          "startFrame": 555,
-          "endFrame": 559
+          "startSec": 22.988,
+          "endSec": 23.116,
+          "startFrame": 690,
+          "endFrame": 693
         },
         {
           "word": "threads",
-          "startSec": 18.664,
-          "endSec": 18.966,
-          "startFrame": 560,
-          "endFrame": 569
+          "startSec": 23.163,
+          "endSec": 23.464,
+          "startFrame": 695,
+          "endFrame": 704
         },
         {
           "word": "automatically.",
-          "startSec": 18.989,
-          "endSec": 19.871,
-          "startFrame": 570,
-          "endFrame": 596
+          "startSec": 23.488,
+          "endSec": 24.393,
+          "startFrame": 705,
+          "endFrame": 732
         }
       ]
     },

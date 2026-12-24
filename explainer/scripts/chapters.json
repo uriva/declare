@@ -57,8 +57,8 @@
       "leadInSec": 0.40,
       "tailSec": 0.75,
       "paragraphs": [
-        "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki.",
-        "An orchestration agent, Claire, wakes on events, reconciles reality against that wiki, and manages her own threads automatically."
+        "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki: like main stays green, conversion hits five percent, and zero unhandled five hundred errors in production.",
+        "Your orchestration agent Claire wakes on events, reconciles reality against that wiki, and manages her own threads automatically."
       ]
     },
     {
