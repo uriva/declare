@@ -433,6 +433,23 @@ export const api = {
       body: JSON.stringify({ confirmName }),
     }),
 
+  openIssue: (
+    projectId: string,
+    input: {
+      title: string;
+      body?: string;
+      assignee?: "human" | "bot" | "claire";
+      wakeClaire?: boolean;
+    },
+  ) =>
+    request<{ issue: Issue; wokeClaire?: boolean }>(
+      `/api/projects/${projectId}/issues`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+
   commentIssue: (
     projectId: string,
     issueId: string,

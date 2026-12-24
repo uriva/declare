@@ -41,6 +41,7 @@ import {
   resolveHighlightClickTarget,
 } from "./lib/highlightsFeed";
 import {
+  deriveStarterChatTitle,
   isAssignedToOwner,
   isInUserQueue,
   reconcileAssignedIssuesWithPendingAcknowledges,
@@ -271,13 +272,6 @@ export const App = () => {
   const detailRef = useRef<ProjectDetail | null>(null);
   detailRef.current = detail;
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const draftRef = useRef("");
-  draftRef.current = draft;
-  const [draftBaseVersion, setDraftBaseVersion] = useState<number | null>(null);
-  const draftBaseVersionRef = useRef<number | null>(null);
-  draftBaseVersionRef.current = draftBaseVersion;
-  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const refreshInFlightRef = useRef(false);
   const detailCacheRef = useRef<ProjectDetailCache>(new Map());
   const prefetchInFlightRef = useRef<Set<string>>(new Set());
@@ -495,13 +489,7 @@ export const App = () => {
         requiredIssueNumber,
       );
       if (!cached) return false;
-      const latestContent = cached.versions[0]?.content ?? "";
-      const latestVersion = cached.versions[0]?.version ?? null;
       setDetail(cached);
-      draftRef.current = latestContent;
-      setDraft(latestContent);
-      setDraftBaseVersion(latestVersion);
-      setConflictNotice(null);
       return true;
     },
     [],
@@ -635,7 +623,7 @@ export const App = () => {
   ]);
 
   const loadDetail = useCallback(
-    async (id: string, syncDraftIfClean = false) => {
+    async (id: string, _syncDraftIfClean = false) => {
       const startMutationVersion =
         projectMutationVersionRef.current.get(id) ?? 0;
       const rawData = await api.getProject(id);
@@ -658,22 +646,7 @@ export const App = () => {
         return;
       }
       setDetailError(null);
-      setDetail((prev) => {
-        const prevLatest = prev?.versions[0]?.content;
-        const nextLatest = data.versions[0]?.content ?? "";
-        const nextLatestVersion = data.versions[0]?.version ?? null;
-        if (
-          !prev ||
-          prev.project.id !== id ||
-          (syncDraftIfClean && draftRef.current === prevLatest)
-        ) {
-          draftRef.current = nextLatest;
-          setDraft(nextLatest);
-          setDraftBaseVersion(nextLatestVersion);
-          setConflictNotice(null);
-        }
-        return data;
-      });
+      setDetail(data);
     },
     [],
   );
@@ -1713,7 +1686,6 @@ export const App = () => {
         ? formatProjectOptionLabel(selectedProjectOption)
         : "all projects";
   const latestDoc = activeDetail?.versions[0]?.content ?? "";
-  const isDocDirty = Boolean(project) && draft !== latestDoc;
   const openIssues = activeDetail?.issues.filter((i) => i.status === "open") ?? [];
   const myOpenIssuesCount = openIssues.filter((i) =>
     isInUserQueue(i, userEmail),
@@ -1774,34 +1746,48 @@ export const App = () => {
     }
   };
 
-  const handleCommitDoc = async (
-    content: string,
-  ): Promise<"saved" | "conflict"> => {
-    if (!project) return "saved";
-    const baseVersion =
-      draftBaseVersionRef.current ?? detail?.versions[0]?.version ?? null;
-    const res = await api.commitDoc(project.id, {
-      content,
-      baseVersion,
+  const handleStartStarterChat = async (message: string) => {
+    if (!project) return;
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    const projectId = project.id;
+    const res = await api.openIssue(projectId, {
+      title: deriveStarterChatTitle(trimmed),
+      body: trimmed,
+      assignee: "bot",
+      wakeClaire: true,
     });
-    if (res.status === "conflict") {
-      setDraft(res.mergedContent);
-      setDraftBaseVersion(res.latestVersion);
-      setConflictNotice(res.error);
-      await loadDetail(project.id, false);
-      return "conflict";
-    }
-    setConflictNotice(null);
-    setDraft(res.version.content);
-    setDraftBaseVersion(res.version.version);
-    await loadDetail(project.id, true);
-    await loadProjects();
-    flash(
-      res.merged && res.mergedWithVersion != null
-        ? `Merged with v${res.mergedWithVersion} & saved`
-        : "Saved",
+    projectMutationVersionRef.current.set(
+      projectId,
+      (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
     );
-    return "saved";
+    const createdIssue = {
+      ...res.issue,
+      isUnread: false,
+      lastReadAt: res.issue.createdAt,
+    };
+    const applyUpdate = (d: ProjectDetail): ProjectDetail => ({
+      ...d,
+      issues: [
+        createdIssue,
+        ...d.issues.filter((i) => i.id !== createdIssue.id),
+      ],
+    });
+    setDetail((prev) => (prev ? applyUpdate(prev) : prev));
+    updateCachedProjectDetail(detailCacheRef.current, projectId, applyUpdate);
+    setActiveTab("issues");
+    setSelectedIssueNumber(createdIssue.number);
+    syncUrl(project.slug, "issues", createdIssue.number, "push");
+    void loadDetail(projectId, false).catch(() => {});
+    void loadProjects().catch(() => {});
+    const hasWatcher = (activeDetail?.connectedWatchers?.length ?? 0) > 0;
+    flash(
+      project.status === "paused"
+        ? "Started chat (project paused)"
+        : hasWatcher
+          ? "Started chat with agent"
+          : "Started chat (no agent connected yet)",
+    );
   };
 
   const handleToggleProjectStatus = async (
@@ -1900,7 +1886,6 @@ export const App = () => {
       setDeleteConfirmName("");
       setDetail(null);
       setDetailError(null);
-      setDraft("");
       setActiveTab("doc");
       setSelectedIssueNumber(null);
       const res = await api.listProjects();
@@ -2321,7 +2306,6 @@ export const App = () => {
     setRecentProjectIds([]);
     setDetail(null);
     setDetailError(null);
-    setDraft("");
     setActiveTab("doc");
     setSelectedIssueNumber(null);
     setSelectedDocPage(null);
@@ -3271,7 +3255,7 @@ export const App = () => {
                     {
                       id: "doc" as const,
                       label: "State",
-                      badge: isDocDirty ? "edited" : null,
+                      badge: null as string | null,
                       emphasizeBadge: false,
                       hasNotificationDot: false,
                       hasActiveDot: false,
@@ -3463,14 +3447,9 @@ export const App = () => {
                     upcomingWakeups={upcomingWakeups}
                     isClaireActive={hasRunningAgents}
                     now={clockNow}
-                    draft={draft}
-                    draftBaseVersion={draftBaseVersion}
-                    conflictNotice={conflictNotice}
-                    onDraftChange={setDraft}
-                    onDraftBaseVersionChange={setDraftBaseVersion}
-                    onConflictNoticeChange={setConflictNotice}
                     isKilled={project.status === "killed"}
-                    onCommit={handleCommitDoc}
+                    isMac={isMac}
+                    onStartChat={handleStartStarterChat}
                     onOpenIssueNumber={(num) => {
                       setActiveTab("issues");
                       setSelectedIssueNumber(num);

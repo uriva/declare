@@ -27,7 +27,7 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
     targets: ["doc-canvas", "tab-doc"],
     title: "Your living document",
     description:
-      "Start here in the middle. Write what you're building, your Goals, and your Constraints — your connected agent reads this document and updates it as it learns.",
+      "Start here in the middle. Chat with your agent about what you're building, your Goals, and your Constraints — your connected agent drafts this document and keeps it updated as it learns.",
     preferredPlacement: "top",
   },
   {

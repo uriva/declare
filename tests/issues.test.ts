@@ -3,6 +3,7 @@ import type { Issue } from "../src/types";
 import {
   buildIssueTree,
   DEFAULT_ISSUE_FILTER,
+  deriveStarterChatTitle,
   filterAndSortIssues,
   isAssignedToOwner,
   isInUserQueue,
@@ -222,5 +223,25 @@ describe("issues filtering and sorting", () => {
     expect(
       filterAndSortIssues(issues, "open", "owner@example.com").map((i) => i.number),
     ).toEqual([13, 15, 14]);
+  });
+
+  it("derives clean starter chat titles from initial project messages", () => {
+    expect(
+      deriveStarterChatTitle("Build a habit tracker for runners\n\n# Goals\n- Ship MVP"),
+    ).toBe("Build a habit tracker for runners");
+    expect(deriveStarterChatTitle("\n\n  # Launch v1   with   Stripe  \nmore")).toBe(
+      "Launch v1 with Stripe",
+    );
+    expect(deriveStarterChatTitle("- First bullet item\n- Second")).toBe(
+      "First bullet item",
+    );
+    expect(
+      deriveStarterChatTitle("![screenshot](/api/projects/p1/media/m1)"),
+    ).toBe("Project kickoff");
+    expect(deriveStarterChatTitle("   \n  ")).toBe("Project kickoff");
+    const longLine = "A".repeat(100);
+    const derived = deriveStarterChatTitle(longLine);
+    expect(derived.length).toBeLessThanOrEqual(80);
+    expect(derived.endsWith("…")).toBe(true);
   });
 });

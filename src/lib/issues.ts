@@ -9,6 +9,19 @@ export type IssueFilter = "mine" | "open" | "closed";
 
 export const DEFAULT_ISSUE_FILTER: IssueFilter = "mine";
 
+export const deriveStarterChatTitle = (message: string): string => {
+  const withoutMedia = message.replace(/!\[[^\]]*\]\([^)]+\)/g, " ");
+  const firstLine =
+    withoutMedia
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*(?:#+\s*|[-*+]\s+)/, "").trim())
+      .find((line) => line.length > 0) ?? "";
+  const normalized = firstLine.replace(/\s+/g, " ").trim();
+  if (!normalized) return "Project kickoff";
+  if (normalized.length <= 80) return normalized;
+  return `${normalized.slice(0, 77).trimEnd()}…`;
+};
+
 export const isAssignedToOwner = (
   issue: Pick<Issue, "status" | "assigneeType" | "assigneeLabel">,
   viewerEmail?: string | null,

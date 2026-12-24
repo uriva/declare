@@ -1,17 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronDown, FileText, History, Pencil, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronDown,
+  FileAudio,
+  FileText,
+  Film,
+  History,
+  MessageSquare,
+  Send,
+  X,
+} from "lucide-react";
 import type {
   DocVersion,
   Issue,
+  ProjectMedia,
   ProjectStatus,
   ScheduledWakeup,
   SharedFile,
 } from "../types";
-import {
-  diffLines,
-  hasConflictMarkers,
-  mergeThreeWay,
-} from "../../worker/lib/diff";
+import { diffLines } from "../../worker/lib/diff";
 import {
   isStarterDocContent,
   parseDocGraph,
@@ -27,11 +35,7 @@ import {
 import { isAssignedToOwner } from "../lib/issues";
 import { getDocPillPresentation, resolveIssueTag } from "../lib/issueTag";
 import { buildIssuePath } from "../lib/urls";
-import {
-  extractMediaFilesFromDataTransfer,
-  insertMarkdownAtCursor,
-  replaceFirstExact,
-} from "../lib/media";
+import { extractMediaFilesFromDataTransfer } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
@@ -50,14 +54,9 @@ interface DocumentPaneProps {
   upcomingWakeups: ScheduledWakeup[];
   isClaireActive: boolean;
   now: number;
-  draft: string;
-  draftBaseVersion: number | null;
-  conflictNotice: string | null;
-  onDraftChange: (next: string) => void;
-  onDraftBaseVersionChange: (version: number | null) => void;
-  onConflictNoticeChange: (notice: string | null) => void;
   isKilled: boolean;
-  onCommit: (content: string) => Promise<"saved" | "conflict">;
+  isMac?: boolean;
+  onStartChat: (message: string) => Promise<void>;
   onOpenIssueNumber: (issueNumber: number) => void;
   onWakeClaire: () => void;
   activePageId?: string | null;
@@ -67,22 +66,6 @@ interface DocumentPaneProps {
   sharedFiles?: SharedFile[];
   onOpenSharedFile?: (sharedFileId: string) => void;
 }
-
-const capturePageSlice = (
-  fullMarkdown: string,
-  targetPageId?: string | null,
-): { prefix: string; suffix: string } | null => {
-  const normalized = fullMarkdown.replace(/\r\n/g, "\n");
-  const g = parseDocGraph(normalized);
-  if (g.pages.length <= 1) return null;
-  const target =
-    (targetPageId ? resolveDocPage(g, targetPageId) : null) ?? g.homePage;
-  if (!target) return null;
-  return {
-    prefix: normalized.slice(0, target.startOffset),
-    suffix: normalized.slice(target.endOffset),
-  };
-};
 
 export const DocumentPane = ({
   projectId,
@@ -94,14 +77,9 @@ export const DocumentPane = ({
   upcomingWakeups,
   isClaireActive,
   now,
-  draft,
-  draftBaseVersion,
-  conflictNotice,
-  onDraftChange,
-  onDraftBaseVersionChange,
-  onConflictNoticeChange,
   isKilled,
-  onCommit,
+  isMac = false,
+  onStartChat,
   onOpenIssueNumber,
   onWakeClaire,
   activePageId = null,
@@ -115,7 +93,6 @@ export const DocumentPane = ({
   const latestContent = latest?.content ?? "";
   const isStarterOnly =
     versions.length <= 1 && isStarterDocContent(latestContent);
-  const isDraftStarter = isStarterDocContent(draft);
 
   const openIssues = useMemo(
     () => issues.filter((i) => i.status === "open"),
@@ -126,79 +103,17 @@ export const DocumentPane = ({
     [latestContent, openIssues],
   );
 
-  const [mode, setMode] = useState<"view" | "edit">(
-    isStarterOnly && !isKilled ? "edit" : "view",
-  );
-  const [editScope, setEditScope] = useState<"page" | "full">("page");
-  const [pageSlice, setPageSlice] = useState<{
-    prefix: string;
-    suffix: string;
-  } | null>(null);
   const [showPagesMenu, setShowPagesMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [committing, setCommitting] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [selectedVerIdx, setSelectedVerIdx] = useState(0);
-  const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [chatInput, setChatInput] = useState("");
+  const [chatAttachments, setChatAttachments] = useState<ProjectMedia[]>([]);
+  const [sendingChat, setSendingChat] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const viewScrollRef = useRef<HTMLDivElement | null>(null);
   const pagesMenuRef = useRef<HTMLDivElement | null>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const placeholderSeqRef = useRef(0);
-  const placeholderByFileRef = useRef<WeakMap<File, string>>(new WeakMap());
-
-  const applyDraftUpdate = (next: string) => {
-    draftRef.current = next;
-    onDraftChange(next);
-    if (conflictNotice && !hasConflictMarkers(next)) {
-      onConflictNoticeChange(null);
-    }
-  };
-
-  const unresolvedConflicts = hasConflictMarkers(draft);
-  const draftGraph = useMemo(
-    () => parseDocGraph(draft.replace(/\r\n/g, "\n")),
-    [draft],
-  );
-  const normDraft = useMemo(() => draft.replace(/\r\n/g, "\n"), [draft]);
-  const activePage = useMemo(
-    () =>
-      (activePageId ? resolveDocPage(graph, activePageId) : null) ??
-      graph.homePage ??
-      null,
-    [graph, activePageId],
-  );
-  const canUsePageScope =
-    draftGraph.hasMultiplePages && !isStarterOnly && !unresolvedConflicts;
-  const hasValidPageSlice =
-    pageSlice !== null &&
-    normDraft.startsWith(pageSlice.prefix) &&
-    normDraft.endsWith(pageSlice.suffix) &&
-    normDraft.length >= pageSlice.prefix.length + pageSlice.suffix.length;
-  const effectiveEditScope: "page" | "full" =
-    canUsePageScope && editScope === "page" && hasValidPageSlice
-      ? "page"
-      : "full";
-  const editorValue =
-    effectiveEditScope === "page" && pageSlice
-      ? normDraft.slice(
-          pageSlice.prefix.length,
-          normDraft.length - pageSlice.suffix.length,
-        )
-      : draft;
-
-  const editorValueRef = useRef(editorValue);
-  editorValueRef.current = editorValue;
-
-  const applyEditorUpdate = (nextEditorValue: string) => {
-    if (effectiveEditScope === "page" && pageSlice) {
-      applyDraftUpdate(`${pageSlice.prefix}${nextEditorValue}${pageSlice.suffix}`);
-    } else {
-      applyDraftUpdate(nextEditorValue);
-    }
-  };
-  const applyEditorUpdateRef = useRef(applyEditorUpdate);
-  applyEditorUpdateRef.current = applyEditorUpdate;
 
   const {
     isUploading,
@@ -208,59 +123,25 @@ export const DocumentPane = ({
     uploadFiles,
   } = useMediaUpload({
     projectId,
-    onBeforeUpload: (file) => {
-      const seq = ++placeholderSeqRef.current;
-      const safeName = (file.name || "media").replace(/[\[\]()\r\n]/g, "");
-      const placeholder = `![Uploading ${safeName}...](#uploading-${seq})`;
-      placeholderByFileRef.current.set(file, placeholder);
-      const el = editorTextareaRef.current;
-      const selStart = el && document.activeElement === el ? el.selectionStart : undefined;
-      const selEnd = el && document.activeElement === el ? el.selectionEnd : undefined;
-      const inserted = insertMarkdownAtCursor(
-        editorValueRef.current,
-        placeholder,
-        selStart,
-        selEnd,
-      );
-      applyEditorUpdateRef.current(inserted.value);
-    },
-    onUploaded: (media, file) => {
-      const placeholder = placeholderByFileRef.current.get(file);
-      const curr = editorValueRef.current;
-      const next =
-        placeholder && curr.includes(placeholder)
-          ? replaceFirstExact(curr, placeholder, media.markdown)
-          : insertMarkdownAtCursor(curr, media.markdown).value;
-      applyEditorUpdateRef.current(next);
-    },
-    onFailed: (file) => {
-      const placeholder = placeholderByFileRef.current.get(file);
-      if (placeholder) {
-        applyEditorUpdateRef.current(
-          replaceFirstExact(editorValueRef.current, placeholder, ""),
-        );
-      }
+    onUploaded: (media) => {
+      setChatAttachments((prev) => [...prev, media]);
     },
   });
 
-  const focusEditorAtEnd = () => {
-    const el = editorTextareaRef.current;
-    if (!el) return;
-    el.focus();
-    const end = el.value.length;
-    try {
-      el.setSelectionRange(end, end);
-    } catch {
-      // ignore inputs that do not support setSelectionRange
-    }
-  };
+  const activePage = useMemo(
+    () =>
+      (activePageId ? resolveDocPage(graph, activePageId) : null) ??
+      graph.homePage ??
+      null,
+    [graph, activePageId],
+  );
 
   useEffect(() => {
-    setMode(isStarterOnly && !isKilled ? "edit" : "view");
-    setEditScope("page");
-    setPageSlice(null);
     setShowPagesMenu(false);
     setSearchQuery("");
+    setChatInput("");
+    setChatAttachments([]);
+    setChatError(null);
   }, [projectId]);
 
   useEffect(() => {
@@ -268,6 +149,17 @@ export const DocumentPane = ({
       viewScrollRef.current.scrollTop = 0;
     }
   }, [activePage?.id]);
+
+  const showStarterChatComposer =
+    isStarterOnly && !isKilled && !searchQuery.trim() && openIssues.length === 0;
+
+  useEffect(() => {
+    if (!showStarterChatComposer) return;
+    const raf = requestAnimationFrame(() => {
+      chatTextareaRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [projectId, showStarterChatComposer]);
 
   useEffect(() => {
     if (!showPagesMenu) return;
@@ -299,7 +191,6 @@ export const DocumentPane = ({
     if (focusDocVersion == null) return;
     const idx = versions.findIndex((v) => v.version === focusDocVersion);
     if (idx >= 0) {
-      setMode("view");
       setSelectedVerIdx(idx);
       setShowHistory(true);
     }
@@ -318,77 +209,6 @@ export const DocumentPane = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showHistory, onCloseFocusDocVersion]);
 
-  const isDirty = latest ? draft !== latest.content : draft.trim().length > 0;
-  const hasNewerVersion =
-    Boolean(latest) &&
-    draftBaseVersion != null &&
-    latest.version > draftBaseVersion;
-
-  const openEditMode = () => {
-    const currentDraft = draftRef.current;
-    const dGraph = parseDocGraph(currentDraft.replace(/\r\n/g, "\n"));
-    if (
-      dGraph.hasMultiplePages &&
-      !isStarterDocContent(currentDraft) &&
-      !hasConflictMarkers(currentDraft)
-    ) {
-      setEditScope("page");
-      setPageSlice(
-        capturePageSlice(currentDraft, activePage?.id ?? activePageId),
-      );
-    } else {
-      setEditScope("full");
-      setPageSlice(null);
-    }
-    setShowPagesMenu(false);
-    setMode("edit");
-  };
-
-  const handleMergeNow = () => {
-    if (!latest || draftBaseVersion == null) return;
-    const baseDoc = versions.find((v) => v.version === draftBaseVersion);
-    if (!baseDoc) {
-      onConflictNoticeChange(
-        `Could not locate v${draftBaseVersion} locally. Click Save to merge on the server.`,
-      );
-      return;
-    }
-    const result = mergeThreeWay(baseDoc.content, latest.content, draft, {
-      oursLabel: "Your draft",
-      theirsLabel: `v${latest.version} (${formatUserHandle(latest.author)})`,
-    });
-    onDraftChange(result.merged);
-    onDraftBaseVersionChange(latest.version);
-    if (result.hasConflicts) {
-      setEditScope("full");
-      setPageSlice(null);
-      onConflictNoticeChange(
-        `Merged with v${latest.version} (${formatUserHandle(latest.author)}) — resolve ${result.conflictCount} conflict${result.conflictCount === 1 ? "" : "s"} before saving.`,
-      );
-    } else {
-      if (editScope === "page") {
-        setPageSlice(
-          capturePageSlice(result.merged, activePage?.id ?? activePageId),
-        );
-      }
-      onConflictNoticeChange(null);
-    }
-  };
-
-  const handleCommit = async () => {
-    if (!isDirty || committing || unresolvedConflicts) return;
-    setCommitting(true);
-    try {
-      const outcome = await onCommit(draft);
-      if (outcome === "saved") {
-        setPageSlice(null);
-        setMode("view");
-      }
-    } finally {
-      setCommitting(false);
-    }
-  };
-
   const navigateToPage = (page: DocPage, push = true) => {
     setSearchQuery("");
     setShowPagesMenu(false);
@@ -401,6 +221,34 @@ export const DocumentPane = ({
     navigateToPage(page, true);
   };
 
+  const trimmedChat = chatInput.trim();
+  const canSendChat =
+    !sendingChat &&
+    !isUploading &&
+    (trimmedChat.length > 0 || chatAttachments.length > 0);
+
+  const handleStartChat = async () => {
+    if (!canSendChat) return;
+    setSendingChat(true);
+    setChatError(null);
+    const mediaMarkdown = chatAttachments.map((m) => m.markdown).join("\n");
+    const fullMessage =
+      trimmedChat && mediaMarkdown
+        ? `${trimmedChat}\n\n${mediaMarkdown}`
+        : trimmedChat || mediaMarkdown;
+    try {
+      await onStartChat(fullMessage);
+      setChatInput("");
+      setChatAttachments([]);
+    } catch (err) {
+      setChatError(
+        err instanceof Error ? err.message : "Could not start chat with agent.",
+      );
+    } finally {
+      setSendingChat(false);
+    }
+  };
+
   const searchResults = useMemo(() => {
     if (!searchQuery.trim()) return null;
     return searchDocGraph(graph, searchQuery);
@@ -408,19 +256,7 @@ export const DocumentPane = ({
 
   const selectedVersion = versions[selectedVerIdx] ?? latest;
   const previousVersion = versions[selectedVerIdx + 1] ?? null;
-
-  const activeMode = isKilled ? "view" : mode;
-  const showStarterFrame = isStarterOnly || isDraftStarter;
-  const showHeadingGhostPrompt = isDraftStarter && draft.trim().length > 0;
-
-  useEffect(() => {
-    if (activeMode !== "edit" || isKilled) return;
-    if (!isStarterDocContent(draftRef.current)) return;
-    const raf = requestAnimationFrame(() => {
-      focusEditorAtEnd();
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [projectId, activeMode, isKilled]);
+  const modEnterLabel = isMac ? "⌘↵" : "Ctrl+Enter";
 
   return (
     <div className="flex flex-col h-full bg-white dark:bg-[#0a0a0a]">
@@ -428,65 +264,17 @@ export const DocumentPane = ({
       <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 min-h-[52px] py-2.5 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-            {activeMode === "view" && (
-              <ToolbarSearchInput
-                value={searchQuery}
-                onChange={setSearchQuery}
-                placeholder="Search… (/)"
-                ariaLabel="Search state"
-                className="flex-1 min-w-0 sm:flex-none"
-              />
-            )}
-            {activeMode === "edit" &&
-              draftGraph.hasMultiplePages &&
-              !isStarterOnly && (
-                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
-                  <button
-                    type="button"
-                    disabled={unresolvedConflicts}
-                    onClick={() => {
-                      if (unresolvedConflicts) return;
-                      setEditScope("page");
-                      setPageSlice(
-                        capturePageSlice(
-                          draftRef.current,
-                          activePage?.id ?? activePageId,
-                        ),
-                      );
-                    }}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      effectiveEditScope === "page"
-                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                    }`}
-                  >
-                    This page
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditScope("full");
-                      setPageSlice(null);
-                    }}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
-                      effectiveEditScope === "full"
-                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                    }`}
-                  >
-                    Full doc
-                  </button>
-                </div>
-              )}
-            {isDirty && (
-              <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400 shrink-0">
-                edited
-              </span>
-            )}
+            <ToolbarSearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search… (/)"
+              ariaLabel="Search state"
+              className="flex-1 min-w-0 sm:flex-none"
+            />
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {activeMode === "view" && graph.hasMultiplePages && (
+            {graph.hasMultiplePages && (
               <div ref={pagesMenuRef} className="relative">
                 <button
                   type="button"
@@ -552,157 +340,214 @@ export const DocumentPane = ({
               <History className="w-3.5 h-3.5" />
               {versions.length}
             </button>
-
-            {!isKilled && (
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
-                <button
-                  onClick={() => setMode("view")}
-                  className={`px-2.5 sm:px-3 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
-                    activeMode === "view"
-                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                  }`}
-                >
-                  View
-                </button>
-                <button
-                  onClick={openEditMode}
-                  className={`px-2.5 sm:px-3 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
-                    activeMode === "edit"
-                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                  }`}
-                >
-                  Edit
-                </button>
-              </div>
-            )}
           </div>
         </div>
       </div>
 
       {/* Body */}
-      {activeMode === "edit" && !isKilled ? (
-        <div className="flex-1 flex flex-col min-h-0">
-          {(conflictNotice || unresolvedConflicts || hasNewerVersion) && (
-            <div className="border-b border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 shrink-0">
-              <div className="max-w-3xl mx-auto px-6 py-2.5 flex items-center justify-between gap-3 text-xs">
-                <span className="text-amber-900 dark:text-amber-200">
-                  {unresolvedConflicts
-                    ? conflictNotice ||
-                      "Resolve the <<<<<<< / ======= / >>>>>>> conflict markers below before saving."
-                    : conflictNotice
-                      ? conflictNotice
-                      : `v${latest?.version} was saved by ${formatUserHandle(latest?.author ?? "")} while you were editing. Saving will automatically merge your changes.`}
-                </span>
-                {hasNewerVersion && !unresolvedConflicts && (
-                  <button
-                    type="button"
-                    onClick={handleMergeNow}
-                    className="px-3 py-1 rounded-full bg-amber-900 text-white dark:bg-amber-200 dark:text-amber-950 font-medium shrink-0 hover:opacity-90 cursor-pointer"
-                  >
-                    Merge now
-                  </button>
-                )}
-              </div>
+      <div
+        ref={viewScrollRef}
+        className="flex-1 overflow-y-auto overflow-x-hidden"
+      >
+        <div
+          data-tour="doc-canvas"
+          className="max-w-3xl mx-auto px-6 py-6 min-w-0"
+        >
+          {projectStatus === "active" && !isClaireActive && (
+            <div className="md:hidden mb-4 -ml-2">
+              <NextWakeupBadge
+                upcomingWakeups={upcomingWakeups}
+                isClaireActive={isClaireActive}
+                now={now}
+                onOpenIssueNumber={onOpenIssueNumber}
+                onWakeClaire={onWakeClaire}
+                align="left"
+              />
             </div>
           )}
-          <div className="flex-1 min-h-0 flex justify-center">
-            <div
-              data-tour="doc-canvas"
-              className={`w-full max-w-3xl h-full flex flex-col min-h-0 ${
-                showStarterFrame ? "px-4 sm:px-6 pt-5 pb-4 gap-3" : ""
-              }`}
-            >
-              {isStarterOnly && (
-                <div
-                  onClick={focusEditorAtEnd}
-                  className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-neutral-100/80 dark:bg-[#151515] border border-neutral-200 dark:border-neutral-800 cursor-text shrink-0"
-                >
-                  <Pencil className="w-4 h-4 mt-0.5 text-neutral-700 dark:text-neutral-200 shrink-0" />
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-sm font-medium text-neutral-950 dark:text-white">
-                      {isDraftStarter
-                        ? "Start writing your project below"
-                        : "Ready when you are"}
-                    </p>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                      {isDraftStarter ? (
-                        <>
-                          Describe what you&apos;re building, your{" "}
-                          <span className="font-mono text-neutral-700 dark:text-neutral-300">
-                            # Goals
-                          </span>
-                          , and{" "}
-                          <span className="font-mono text-neutral-700 dark:text-neutral-300">
-                            # Constraints
-                          </span>{" "}
-                          — or click the mic to dictate. Save when ready so
-                          Claire can start.
-                        </>
-                      ) : (
-                        <>
-                          Keep editing, then click Save v
-                          {(latest?.version ?? 0) + 1} below to hand this to
-                          Claire.
-                        </>
-                      )}
-                    </p>
-                  </div>
+          <div className="min-w-0">
+            {searchResults ? (
+              searchResults.matchCount === 0 ? (
+                <div className="py-10 text-center text-sm text-neutral-400 dark:text-neutral-500">
+                  No matches for &ldquo;{searchQuery.trim()}&rdquo;.
                 </div>
-              )}
-
-              <div
-                onDragOver={(e) => {
-                  if (e.dataTransfer?.types?.includes("Files")) {
-                    e.preventDefault();
-                    setIsDraggingOver(true);
-                  }
-                }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setIsDraggingOver(false);
-                  }
-                }}
-                onDrop={(e) => {
-                  const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
-                  setIsDraggingOver(false);
-                  if (files.length > 0) {
-                    e.preventDefault();
-                    void uploadFiles(files);
-                  }
-                }}
-                className={`relative flex-1 min-h-0 flex flex-col transition-colors ${
-                  isDraggingOver
-                    ? "rounded-2xl border-2 border-dashed border-neutral-900 dark:border-neutral-200 bg-neutral-50/70 dark:bg-[#131313]"
-                    : isDraftStarter
-                      ? "rounded-2xl border-2 border-dashed border-neutral-300 dark:border-neutral-700 bg-neutral-50/40 dark:bg-[#111111]/60 focus-within:border-solid focus-within:border-neutral-900 dark:focus-within:border-neutral-200 focus-within:bg-white dark:focus-within:bg-[#0d0d0d]"
-                      : isStarterOnly
-                        ? "rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] focus-within:border-neutral-900 dark:focus-within:border-neutral-300"
-                        : ""
-                }`}
+              ) : (
+                <div className="space-y-2.5">
+                  {searchResults.matches.map(({ page, snippet }) => (
+                    <button
+                      key={page.id}
+                      type="button"
+                      onClick={() => navigateToPage(page, true)}
+                      className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] hover:border-neutral-400 dark:hover:border-neutral-600 px-4 py-3.5 space-y-1.5 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-sm font-semibold text-neutral-950 dark:text-white truncate">
+                            {page.title || "Overview"}
+                          </span>
+                          {page.isHome && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 shrink-0">
+                              Home
+                            </span>
+                          )}
+                        </div>
+                        {page.issues.length > 0 && (
+                          <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                            {page.issues.map((i) => `#${i.number}`).join(" ")}
+                          </span>
+                        )}
+                      </div>
+                      {snippet && (
+                        <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2 leading-relaxed">
+                          {snippet}
+                        </p>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : activePage ? (
+              <article
+                key={activePage.id}
+                id={`doc-section-${activePage.id}`}
+                className="min-w-0 space-y-4"
               >
-                {showHeadingGhostPrompt && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 px-6 py-6 pr-20 font-mono text-[15px] leading-8 overflow-hidden select-none"
-                  >
-                    <div className="invisible whitespace-pre-wrap break-words">
-                      {draft.trimEnd()}
-                    </div>
-                    <div className="mt-8 text-neutral-400/90 dark:text-neutral-500 whitespace-pre-wrap">
-                      {
-                        "Start writing here — what are you building?\n\n# Goals\n- ...\n\n# Constraints\n- ..."
-                      }
-                    </div>
+                {!activePage.isHome && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectPageId?.(null, true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-mono text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>{graph.homePage?.title || "Home"}</span>
+                    </button>
                   </div>
                 )}
+
+                {(activePage.title || activePage.issues.length > 0) && (
+                  <div className="flex items-baseline justify-between gap-4">
+                    {activePage.title && (
+                      <h1
+                        className={
+                          activePage.isHome
+                            ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
+                            : "text-2xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
+                        }
+                      >
+                        {activePage.title}
+                      </h1>
+                    )}
+                    {activePage.issues.length > 0 && (
+                      <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                        {activePage.issues.map((issue) => {
+                          const assignedToMe = isAssignedToOwner(
+                            issue,
+                            viewerEmail,
+                          );
+                          const tag = resolveIssueTag(issue);
+                          const pill = getDocPillPresentation(
+                            tag,
+                            assignedToMe,
+                          );
+                          return (
+                            <a
+                              key={issue.id}
+                              href={buildIssuePath(projectSlug, issue.number)}
+                              onClick={(e) => {
+                                if (
+                                  !e.metaKey &&
+                                  !e.ctrlKey &&
+                                  !e.shiftKey &&
+                                  !e.altKey
+                                ) {
+                                  e.preventDefault();
+                                  onOpenIssueNumber(issue.number);
+                                }
+                              }}
+                              title={`#${issue.number}${tag ? ` · ${tag.label}` : ""}${issue.isUnread ? " · unread" : ""} (${assignedToMe ? "assigned to you" : formatUserHandle(issue.assigneeLabel)}): ${issue.title}`}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-mono rounded-full hover:opacity-80 transition-opacity ${pill.className}`}
+                              style={pill.style}
+                            >
+                              {issue.isUnread && (
+                                <span
+                                  aria-hidden="true"
+                                  className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                                />
+                              )}
+                              #{issue.number}
+                            </a>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activePage.bodyMarkdown && (
+                  <Markdown
+                    content={activePage.bodyMarkdown}
+                    size="doc"
+                    projectId={projectId}
+                    projectSlug={projectSlug}
+                    issues={issues}
+                    onOpenIssueNumber={onOpenIssueNumber}
+                    onDocLinkClick={handleDocLinkJump}
+                    canResolveDocLink={(target) =>
+                      Boolean(resolveDocPage(graph, target))
+                    }
+                  />
+                )}
+              </article>
+            ) : null}
+          </div>
+
+          {showStarterChatComposer && (
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types?.includes("Files")) {
+                  e.preventDefault();
+                  setIsDraggingOver(true);
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setIsDraggingOver(false);
+                }
+              }}
+              onDrop={(e) => {
+                const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
+                setIsDraggingOver(false);
+                if (files.length > 0) {
+                  e.preventDefault();
+                  void uploadFiles(files);
+                }
+              }}
+              className={`mt-6 rounded-2xl border transition-colors p-5 space-y-4 ${
+                isDraggingOver
+                  ? "border-2 border-dashed border-neutral-900 dark:border-neutral-200 bg-neutral-50/70 dark:bg-[#131313]"
+                  : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111]/60"
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <MessageSquare className="w-4 h-4 mt-0.5 text-neutral-700 dark:text-neutral-200 shrink-0" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-medium text-neutral-950 dark:text-white">
+                    Start with a chat
+                  </p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    Tell your agent what you&apos;re building, your goals, and
+                    any constraints. It will draft the project document and take
+                    it from there.
+                  </p>
+                </div>
+              </div>
+
+              <div className="relative rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0a] focus-within:border-neutral-900 dark:focus-within:border-neutral-300 transition-colors">
                 <textarea
-                  ref={editorTextareaRef}
-                  value={editorValue}
-                  onChange={(e) => {
-                    applyEditorUpdate(e.target.value);
-                  }}
+                  ref={chatTextareaRef}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
                   onPaste={(e) => {
                     const files = extractMediaFilesFromDataTransfer(
                       e.clipboardData,
@@ -712,304 +557,173 @@ export const DocumentPane = ({
                       void uploadFiles(files);
                     }
                   }}
-                  spellCheck={false}
-                  className={`relative w-full flex-1 min-h-0 font-mono text-[15px] leading-8 text-neutral-900 dark:text-neutral-100 bg-transparent resize-none focus:outline-none ${
-                    showStarterFrame
-                      ? "px-6 py-6 pr-20"
-                      : "px-6 py-8 pr-20"
-                  }`}
-                  placeholder="# Project Name&#10;&#10;Start writing here — what are you building?&#10;&#10;# Goals&#10;- ...&#10;&#10;# Constraints&#10;- ..."
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      void handleStartChat();
+                    }
+                  }}
+                  disabled={sendingChat}
+                  rows={5}
+                  placeholder="What are you building? Share your goals, constraints, links, or paste screenshots…"
+                  aria-label="Message your agent to kick off this project"
+                  className="w-full resize-none bg-transparent px-4 py-3.5 pr-20 text-sm leading-relaxed text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none disabled:opacity-50"
                 />
-                <div className="absolute right-4 bottom-4 flex items-center gap-1 rounded-full bg-white/80 dark:bg-[#0a0a0a]/80 backdrop-blur-sm">
+                <div className="absolute right-2.5 bottom-2.5 flex items-center gap-0.5">
                   <MediaAttachButton
                     onFilesSelected={(files) => void uploadFiles(files)}
-                    disabled={committing}
+                    disabled={sendingChat}
                     uploading={isUploading}
-                    ariaLabel="Attach image, video, or audio to document"
+                    ariaLabel="Attach image, video, or audio"
                   />
                   <VoiceInputButton
                     key={projectId}
-                    value={editorValue}
-                    onChange={(next) => {
-                      applyEditorUpdate(next);
-                    }}
-                    inputRef={editorTextareaRef}
-                    disabled={committing}
-                    ariaLabel="Dictate into document"
+                    value={chatInput}
+                    onChange={setChatInput}
+                    inputRef={chatTextareaRef}
+                    disabled={sendingChat}
+                    ariaLabel="Dictate message"
                   />
                 </div>
               </div>
-            </div>
-          </div>
-          <div className="border-t border-neutral-100 dark:border-neutral-800/80 shrink-0">
-            <div className="max-w-3xl mx-auto px-6 py-3.5 flex items-center justify-between gap-3">
-              <div className="min-w-0 text-xs">
-                {uploadError ? (
-                  <span className="text-red-600 dark:text-red-400">
-                    {uploadError}
-                  </span>
-                ) : isUploading ? (
-                  <span className="text-neutral-400 dark:text-neutral-500 font-mono">
-                    Uploading media…
-                  </span>
-                ) : null}
-              </div>
-              <div className="flex items-center justify-end gap-3 shrink-0">
-              {isDirty && latest && (
-                <button
-                  onClick={() => {
-                    onDraftChange(latest.content);
-                    onDraftBaseVersionChange(latest.version);
-                    onConflictNoticeChange(null);
-                    setPageSlice(
-                      editScope === "page"
-                        ? capturePageSlice(
-                            latest.content,
-                            activePage?.id ?? activePageId,
-                          )
-                        : null,
-                    );
-                  }}
-                  className="px-3 py-1.5 text-sm text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
-                >
-                  Discard
-                </button>
-              )}
-              <button
-                onClick={handleCommit}
-                disabled={!isDirty || committing || unresolvedConflicts || isUploading}
-                className="px-5 py-2 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
-              >
-                {committing
-                  ? "Saving…"
-                  : isUploading
-                    ? "Uploading…"
-                    : hasNewerVersion
-                      ? `Merge & Save v${(latest?.version ?? 0) + 1}`
-                      : `Save v${(latest?.version ?? 0) + 1}`}
-              </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div
-          ref={viewScrollRef}
-          className="flex-1 overflow-y-auto overflow-x-hidden"
-        >
-          <div data-tour="doc-canvas" className="max-w-3xl mx-auto px-6 py-6 min-w-0">
-            {projectStatus === "active" && !isClaireActive && (
-              <div className="md:hidden mb-4 -ml-2">
-                <NextWakeupBadge
-                  upcomingWakeups={upcomingWakeups}
-                  isClaireActive={isClaireActive}
-                  now={now}
-                  onOpenIssueNumber={onOpenIssueNumber}
-                  onWakeClaire={onWakeClaire}
-                  align="left"
-                />
-              </div>
-            )}
-            <div className="min-w-0">
-              {searchResults ? (
-                searchResults.matchCount === 0 ? (
-                  <div className="py-10 text-center text-sm text-neutral-400 dark:text-neutral-500">
-                    No matches for &ldquo;{searchQuery.trim()}&rdquo;.
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {searchResults.matches.map(({ page, snippet }) => (
-                      <button
-                        key={page.id}
-                        type="button"
-                        onClick={() => navigateToPage(page, true)}
-                        className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] hover:border-neutral-400 dark:hover:border-neutral-600 px-4 py-3.5 space-y-1.5 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-sm font-semibold text-neutral-950 dark:text-white truncate">
-                              {page.title || "Overview"}
-                            </span>
-                            {page.isHome && (
-                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 shrink-0">
-                                Home
-                              </span>
-                            )}
-                          </div>
-                          {page.issues.length > 0 && (
-                            <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
-                              {page.issues.map((i) => `#${i.number}`).join(" ")}
-                            </span>
+
+              {chatAttachments.length > 0 && (
+                <div className="flex items-center flex-wrap gap-2">
+                  {chatAttachments.map((m) => (
+                    <div
+                      key={m.id}
+                      className="group relative inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#161616] overflow-hidden pr-1"
+                    >
+                      {m.mediaKind === "image" ? (
+                        <img
+                          src={m.url}
+                          alt={m.alt || m.filename}
+                          className="w-10 h-10 object-cover"
+                        />
+                      ) : (
+                        <div className="px-2 py-1.5 inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300 max-w-[170px]">
+                          {m.mediaKind === "video" ? (
+                            <Film className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                          ) : (
+                            <FileAudio className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
                           )}
+                          <span className="truncate">{m.filename}</span>
                         </div>
-                        {snippet && (
-                          <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2 leading-relaxed">
-                            {snippet}
-                          </p>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )
-              ) : activePage ? (
-                <article
-                  key={activePage.id}
-                  id={`doc-section-${activePage.id}`}
-                  className="min-w-0 space-y-4"
-                >
-                  {!activePage.isHome && (
-                    <div>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onSelectPageId?.(null, true)}
-                        className="inline-flex items-center gap-1.5 text-xs font-mono text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+                        onClick={() =>
+                          setChatAttachments((prev) =>
+                            prev.filter((item) => item.id !== m.id),
+                          )
+                        }
+                        title="Remove attachment"
+                        aria-label="Remove attachment"
+                        className={`${
+                          m.mediaKind === "image"
+                            ? "absolute top-0.5 right-0.5 p-0.5 rounded-full bg-black/65 text-white opacity-90 hover:opacity-100"
+                            : "p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white"
+                        } cursor-pointer transition-opacity`}
                       >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>{graph.homePage?.title || "Home"}</span>
+                        <X className="w-3 h-3" />
                       </button>
                     </div>
-                  )}
-
-                  {(activePage.title || activePage.issues.length > 0) && (
-                    <div className="flex items-baseline justify-between gap-4">
-                      {activePage.title && (
-                        <h1
-                          className={
-                            activePage.isHome
-                              ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
-                              : "text-2xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
-                          }
-                        >
-                          {activePage.title}
-                        </h1>
-                      )}
-                      {activePage.issues.length > 0 && (
-                        <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-                          {activePage.issues.map((issue) => {
-                            const assignedToMe = isAssignedToOwner(
-                              issue,
-                              viewerEmail,
-                            );
-                            const tag = resolveIssueTag(issue);
-                            const pill = getDocPillPresentation(
-                              tag,
-                              assignedToMe,
-                            );
-                            return (
-                              <a
-                                key={issue.id}
-                                href={buildIssuePath(
-                                  projectSlug,
-                                  issue.number,
-                                )}
-                                onClick={(e) => {
-                                  if (
-                                    !e.metaKey &&
-                                    !e.ctrlKey &&
-                                    !e.shiftKey &&
-                                    !e.altKey
-                                  ) {
-                                    e.preventDefault();
-                                    onOpenIssueNumber(issue.number);
-                                  }
-                                }}
-                                title={`#${issue.number}${tag ? ` · ${tag.label}` : ""}${issue.isUnread ? " · unread" : ""} (${assignedToMe ? "assigned to you" : formatUserHandle(issue.assigneeLabel)}): ${issue.title}`}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-mono rounded-full hover:opacity-80 transition-opacity ${pill.className}`}
-                                style={pill.style}
-                              >
-                                {issue.isUnread && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
-                                  />
-                                )}
-                                #{issue.number}
-                              </a>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {activePage.bodyMarkdown && (
-                    <Markdown
-                      content={activePage.bodyMarkdown}
-                      size="doc"
-                      projectId={projectId}
-                      projectSlug={projectSlug}
-                      issues={issues}
-                      onOpenIssueNumber={onOpenIssueNumber}
-                      onDocLinkClick={handleDocLinkJump}
-                      canResolveDocLink={(target) =>
-                        Boolean(resolveDocPage(graph, target))
-                      }
-                    />
-                  )}
-                </article>
-              ) : null}
-            </div>
-
-            {!isKilled &&
-              !searchQuery.trim() &&
-              isStarterDocContent(latestContent) && (
-                <div className="mt-6 rounded-2xl border-2 border-dashed border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111]/60 p-6 space-y-4">
-                  <div className="space-y-1">
-                    <p className="text-sm font-medium text-neutral-950 dark:text-white">
-                      Start writing your project
-                    </p>
-                    <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                      Add a short summary, your Goals, and your Constraints so
-                      Claire knows what to work on.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={openEditMode}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    Start writing
-                  </button>
+                  ))}
                 </div>
               )}
 
-            {sharedFiles.length > 0 && (
-              <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
-                <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                  Shared
+              {(chatError || uploadError) && (
+                <p className="text-xs text-red-600 dark:text-red-400">
+                  {chatError || uploadError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
+                  {isUploading
+                    ? "Uploading media…"
+                    : `${modEnterLabel} to send`}
                 </span>
-                {sharedFiles.map((sf) => (
-                  <button
-                    key={sf.id}
-                    type="button"
-                    onClick={() => onOpenSharedFile?.(sf.id)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors cursor-pointer"
-                  >
-                    <FileText className="w-3 h-3 opacity-60 shrink-0" />
-                    <span>{sf.title}</span>
-                    <span className="font-mono text-[10px] opacity-60">
-                      v{sf.version}
-                    </span>
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => void handleStartChat()}
+                  disabled={!canSendChat}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {sendingChat ? "Starting…" : "Start chat"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isStarterOnly &&
+            !isKilled &&
+            !searchQuery.trim() &&
+            openIssues.length > 0 && (
+              <div className="mt-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111]/60 p-5 space-y-3">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-medium text-neutral-950 dark:text-white">
+                    Kickoff chat in progress
+                  </p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    Your agent will draft this project document as you align in
+                    the thread below.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  {openIssues.map((issue) => (
+                    <button
+                      key={issue.id}
+                      type="button"
+                      onClick={() => onOpenIssueNumber(issue.number)}
+                      className="w-full text-left rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0a0a0a] hover:border-neutral-400 dark:hover:border-neutral-600 px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {issue.isUnread && (
+                          <span
+                            aria-hidden="true"
+                            className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                          />
+                        )}
+                        <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 shrink-0">
+                          #{issue.number}
+                        </span>
+                        <span className="text-sm text-neutral-900 dark:text-neutral-100 truncate">
+                          {issue.title}
+                        </span>
+                      </div>
+                      <ArrowRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
-            {!isKilled && isDirty && (
-              <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between text-sm text-neutral-500">
-                <span>Unsaved draft changes.</span>
+          {sharedFiles.length > 0 && (
+            <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                Shared
+              </span>
+              {sharedFiles.map((sf) => (
                 <button
-                  onClick={openEditMode}
-                  className="text-neutral-950 dark:text-white underline cursor-pointer"
+                  key={sf.id}
+                  type="button"
+                  onClick={() => onOpenSharedFile?.(sf.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors cursor-pointer"
                 >
-                  Open Draft
+                  <FileText className="w-3 h-3 opacity-60 shrink-0" />
+                  <span>{sf.title}</span>
+                  <span className="font-mono text-[10px] opacity-60">
+                    v{sf.version}
+                  </span>
                 </button>
-              </div>
-            )}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       {/* Version History Modal */}
       {showHistory && (
@@ -1111,7 +825,8 @@ export const DocumentPane = ({
                       {selectedVersion.commitMessage}
                     </p>
                     {selectedVersion.reason &&
-                      selectedVersion.reason !== selectedVersion.commitMessage && (
+                      selectedVersion.reason !==
+                        selectedVersion.commitMessage && (
                         <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
                           {selectedVersion.reason}
                         </p>
