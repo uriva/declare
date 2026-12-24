@@ -1,13 +1,20 @@
 import React from "react";
-import { COLORS, FONTS } from "../theme";
+import { FONTS, useExplainerTheme } from "../theme";
 
-export type DeclareTab = "Document" | "Issues" | "Vault" | "Log";
+export type DeclareTab = "State" | "Issues" | "Vault" | "Log";
 
 interface DeclareWindowProps {
   projectName?: string;
-  activeTab: DeclareTab;
+  activeTab?: DeclareTab;
   issueCount?: number;
-  rightSlot?: React.ReactNode;
+  vaultCount?: number;
+  logCount?: number;
+  myIssuesCount?: number;
+  myIssuesActive?: boolean;
+  nextWakeupLabel?: string;
+  tokenBadge?: string;
+  crossProjectBar?: React.ReactNode;
+  ctrlKActive?: boolean;
   width?: number;
   height?: number;
   opacity?: number;
@@ -15,29 +22,43 @@ interface DeclareWindowProps {
   children: React.ReactNode;
 }
 
-const TABS: DeclareTab[] = ["Document", "Issues", "Vault", "Log"];
-
 export const DeclareWindow: React.FC<DeclareWindowProps> = ({
   projectName = "checkout-app",
-  activeTab,
-  issueCount,
-  rightSlot,
-  width = 1240,
-  height = 684,
+  activeTab = "State",
+  issueCount = 3,
+  vaultCount = 3,
+  logCount = 42,
+  myIssuesCount = 4,
+  myIssuesActive = false,
+  nextWakeupLabel = "in 2 days",
+  tokenBadge = "1.8M / 24h",
+  crossProjectBar,
+  ctrlKActive = false,
+  width = 1360,
+  height = 736,
   opacity = 1,
   scale = 1,
   children,
 }) => {
+  const c = useExplainerTheme();
+
+  const tabs: Array<{ id: DeclareTab; label: string; count?: number }> = [
+    { id: "State", label: "State" },
+    { id: "Issues", label: "Issues", count: issueCount },
+    { id: "Vault", label: "Vault", count: vaultCount },
+    { id: "Log", label: "Log", count: logCount },
+  ];
+
   return (
     <div
       style={{
         position: "relative",
         width,
         height,
-        borderRadius: 22,
-        backgroundColor: "#141820",
-        border: "1.5px solid rgba(244, 241, 234, 0.14)",
-        boxShadow: "0 32px 96px rgba(0, 0, 0, 0.56)",
+        borderRadius: 18,
+        backgroundColor: c.bg,
+        border: `1px solid ${c.subtleLine}`,
+        boxShadow: c.windowShadow,
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
@@ -45,122 +66,235 @@ export const DeclareWindow: React.FC<DeclareWindowProps> = ({
         transform: `scale(${scale})`,
       }}
     >
-      {/* Top application bar */}
+      {/* Row 1: Authentic declare app top bar */}
       <div
         style={{
-          height: 60,
-          padding: "0 24px",
-          borderBottom: `1px solid ${COLORS.subtleLine}`,
-          backgroundColor: "rgba(11, 14, 18, 0.78)",
+          height: 50,
+          padding: "0 20px",
+          borderBottom: `1px solid ${c.hairline}`,
+          backgroundColor: c.bg,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           flexShrink: 0,
         }}
       >
-        {/* Left: declare mark + project breadcrumb + tabs */}
-        <div style={{ display: "flex", alignItems: "center", gap: 22 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <svg width={24} height={24} viewBox="0 0 64 64" fill="none">
-              <circle
-                cx="32"
-                cy="32"
-                r="30"
-                fill="#111419"
-                stroke="rgba(244, 241, 234, 0.25)"
-                strokeWidth="2.5"
-              />
-              <circle cx="28" cy="37" r="10.5" stroke={COLORS.ink} strokeWidth="4.6" />
-              <line
-                x1="38.5"
-                y1="16"
-                x2="38.5"
-                y2="47.5"
-                stroke={COLORS.ink}
-                strokeWidth="4.6"
-                strokeLinecap="round"
-              />
-              <circle cx="46.5" cy="46" r="3" fill={COLORS.emerald} />
-            </svg>
-            <span
-              style={{
-                fontSize: 18,
-                fontWeight: 700,
-                letterSpacing: "-0.02em",
-                color: COLORS.ink,
-              }}
-            >
-              declare
-            </span>
-            <span style={{ color: COLORS.muted, opacity: 0.45, fontSize: 16 }}>/</span>
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontSize: 15,
-                fontWeight: 500,
-                color: COLORS.inkSoft,
-              }}
-            >
-              {projectName}
-            </span>
-          </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span
+            style={{
+              fontSize: 16,
+              fontWeight: 600,
+              letterSpacing: "-0.025em",
+              color: c.ink,
+            }}
+          >
+            declare
+          </span>
+          <span style={{ color: c.subtleLine, fontSize: 15 }}>/</span>
+          <span
+            style={{
+              fontSize: 14,
+              fontWeight: 500,
+              color: c.inkSoft,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+            }}
+          >
+            <span>{projectName}</span>
+            <span style={{ fontSize: 10, color: c.muted }}>▾</span>
+          </span>
+          <span style={{ color: c.muted, fontSize: 15, marginLeft: 2 }}>+</span>
+
+          {!crossProjectBar && (
+            <>
+              <span
+                style={{
+                  marginLeft: 6,
+                  fontFamily: FONTS.mono,
+                  fontSize: 11,
+                  color: c.mutedLight,
+                  padding: "3px 9px",
+                  borderRadius: 999,
+                  border: `1px solid ${c.subtleLine}`,
+                }}
+              >
+                {tokenBadge}
+              </span>
+              <span
+                style={{
+                  fontSize: 11,
+                  color: c.mutedLight,
+                  padding: "3px 10px",
+                  borderRadius: 999,
+                  border: `1px solid ${c.subtleLine}`,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                }}
+              >
+                <span style={{ fontSize: 9 }}>❚❚</span>
+                <span>Pause</span>
+              </span>
+            </>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          {!crossProjectBar && (
+            <div style={{ display: "flex", alignItems: "center", gap: 12, color: c.muted, fontSize: 13 }}>
+              <span style={{ position: "relative", fontFamily: FONTS.mono, color: c.inkSoft }}>
+                &gt;_
+                <span
+                  style={{
+                    position: "absolute",
+                    top: -2,
+                    right: -5,
+                    width: 6,
+                    height: 6,
+                    borderRadius: "50%",
+                    backgroundColor: c.emerald,
+                  }}
+                />
+              </span>
+              <span style={{ width: 1, height: 14, backgroundColor: c.subtleLine }} />
+            </div>
+          )}
 
           <div
             style={{
-              width: 1,
-              height: 20,
-              backgroundColor: COLORS.subtleLine,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "4px 11px",
+              borderRadius: 999,
+              backgroundColor: myIssuesActive ? c.ink : "transparent",
+              border: `1px solid ${myIssuesActive ? c.ink : c.subtleLine}`,
+              color: myIssuesActive ? c.bg : c.inkSoft,
+              fontSize: 12,
+              fontWeight: 500,
             }}
-          />
-
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            {TABS.map((tab) => {
-              const isActive = tab === activeTab;
-              return (
-                <div
-                  key={tab}
-                  style={{
-                    padding: "6px 13px",
-                    borderRadius: 9,
-                    backgroundColor: isActive
-                      ? "rgba(244, 241, 234, 0.1)"
-                      : "transparent",
-                    color: isActive ? COLORS.ink : COLORS.muted,
-                    fontSize: 15,
-                    fontWeight: isActive ? 600 : 500,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 7,
-                  }}
-                >
-                  <span>{tab}</span>
-                  {tab === "Issues" && issueCount !== undefined && issueCount > 0 && (
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontSize: 12,
-                        fontWeight: 600,
-                        padding: "1px 7px",
-                        borderRadius: 999,
-                        backgroundColor: isActive
-                          ? "rgba(52, 211, 153, 0.2)"
-                          : "rgba(244, 241, 234, 0.1)",
-                        color: isActive ? COLORS.emerald : COLORS.inkSoft,
-                      }}
-                    >
-                      {issueCount}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+          >
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: "50%",
+                backgroundColor: c.blue,
+              }}
+            />
+            <span>My issues</span>
+            <span
+              style={{
+                fontFamily: FONTS.mono,
+                fontSize: 11,
+                fontWeight: 600,
+                opacity: myIssuesActive ? 0.85 : 1,
+              }}
+            >
+              {myIssuesCount}
+            </span>
           </div>
         </div>
+      </div>
 
-        {/* Right slot: live agent badge / shortcut hint */}
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          {rightSlot}
-        </div>
+      {/* Row 2: Project tab bar OR Cross-project tab bar */}
+      <div
+        style={{
+          height: 46,
+          padding: "0 20px",
+          borderBottom: `1px solid ${c.hairline}`,
+          backgroundColor: c.bg,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          position: "relative",
+          flexShrink: 0,
+        }}
+      >
+        {crossProjectBar ? (
+          crossProjectBar
+        ) : (
+          <div
+            style={{
+              width: "100%",
+              maxWidth: 940,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              {tabs.map((tab) => {
+                const isActive = tab.id === activeTab;
+                return (
+                  <div
+                    key={tab.id}
+                    style={{
+                      padding: "5px 13px",
+                      borderRadius: 999,
+                      backgroundColor: isActive ? c.ink : "transparent",
+                      color: isActive ? c.bg : c.mutedLight,
+                      fontSize: 13,
+                      fontWeight: isActive ? 600 : 500,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count !== undefined && tab.count > 0 && (
+                      <span
+                        style={{
+                          fontFamily: FONTS.mono,
+                          fontSize: 11,
+                          opacity: isActive ? 0.72 : 0.65,
+                        }}
+                      >
+                        {tab.count}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontFamily: FONTS.mono,
+                  fontSize: 12,
+                  color: c.mutedLight,
+                }}
+              >
+                <span style={{ opacity: 0.7 }}>◷</span>
+                <span>{nextWakeupLabel}</span>
+              </div>
+
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "4px 12px",
+                  borderRadius: 999,
+                  border: `1px solid ${ctrlKActive ? c.ink : c.subtleLine}`,
+                  backgroundColor: ctrlKActive ? c.chipBg : "transparent",
+                  fontSize: 12,
+                  color: ctrlKActive ? c.ink : c.mutedLight,
+                }}
+              >
+                <span>Ask agent</span>
+                <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.muted }}>
+                  Ctrl K
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main body */}
@@ -170,39 +304,3 @@ export const DeclareWindow: React.FC<DeclareWindowProps> = ({
     </div>
   );
 };
-
-export const StatusPill: React.FC<{
-  label: string;
-  color: string;
-  bg: string;
-  pulse?: boolean;
-}> = ({ label, color, bg, pulse = false }) => (
-  <div
-    style={{
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 8,
-      padding: "5px 13px",
-      borderRadius: 999,
-      backgroundColor: bg,
-      border: `1px solid ${color}55`,
-      fontFamily: FONTS.mono,
-      fontSize: 13,
-      fontWeight: 600,
-      letterSpacing: "0.06em",
-      color,
-      whiteSpace: "nowrap",
-    }}
-  >
-    <span
-      style={{
-        width: 8,
-        height: 8,
-        borderRadius: "50%",
-        backgroundColor: color,
-        boxShadow: pulse ? `0 0 10px ${color}` : undefined,
-      }}
-    />
-    {label}
-  </div>
-);

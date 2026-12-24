@@ -14,7 +14,7 @@ import {
 import { api } from "../api";
 import { formatUserHandle } from "../lib/format";
 import { DECLARE_PLANS } from "../lib/pricing";
-import { HOW_IT_WORKS_PATH, LANDING_PAGE_PATH } from "../lib/urls";
+import { BLOG_PATH, HOW_IT_WORKS_PATH, LANDING_PAGE_PATH } from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { LandingHeroCanvas, type HeroScene } from "./LandingHeroCanvas";
 
@@ -24,6 +24,7 @@ interface LoginViewProps {
   isAuthed?: boolean;
   userEmail?: string | null;
   onOpenWorkspace?: () => void;
+  onOpenBlog: () => void;
   onOpenHowItWorks: () => void;
   onAuthenticated: (email: string) => void;
 }
@@ -39,24 +40,24 @@ interface HeroSceneCopy {
 const HERO_SCENES: readonly HeroSceneCopy[] = [
   {
     id: "wiki",
-    label: "Living Wiki",
-    headlineTop: "RUN AGENTS",
-    headlineBottom: "IN PARALLEL",
-    lead: "Give a long-horizon project one living wiki of Goals, Constraints, Strategy, live metrics, and diagrams paired with a GitHub-style issue queue. Your coding agents work autonomously over weeks without you babysitting chat threads.",
+    label: "Desired State",
+    headlineTop: "STOP MANAGING",
+    headlineBottom: "CHAT THREADS",
+    lead: "Declare rules, goals, and constraints in a living project wiki. Your agent wakes on events, reconciles reality, and manages its own thread lifecycles across projects.",
   },
   {
     id: "issues",
-    label: "Issue Queue",
-    headlineTop: "ISSUES HOLD",
-    headlineBottom: "THE DEPTH",
-    lead: "Research, active workstreams, verified receipts, and wiki diffs live in numbered issues (#4, #7) linked directly from the document. Agents only assign an issue to you when they need a real decision or diff approval.",
+    label: "One-Message Issues",
+    headlineTop: "ONE MESSAGE,",
+    headlineBottom: "ZERO SCROLLING",
+    lead: "Chat threads assume you hold 12 hours of context in your head. Issues condense everything into one self-contained update, so you come back only to decisions and acknowledgments.",
   },
   {
     id: "watch",
-    label: "Parallel Watch",
-    headlineTop: "AUTONOMOUS",
-    headlineBottom: "BY DEFAULT",
-    lead: "Bring Antigravity, Claude Code, Codex, Gemini, or OpenCode with your existing subscription. Agents coordinate with cooperative TTL locks, wake on hosted webhooks and schedules, and stream updates via SSE.",
+    label: "Proactive Agent",
+    headlineTop: "THE HUMAN IS",
+    headlineBottom: "THE RESOURCE",
+    lead: "Throw in new ideas as plain text to update the wiki and open work. Bring Antigravity, Claude Code, Codex, Gemini, or OpenCode on your own subscription while maintenance stays handled.",
   },
 ] as const;
 
@@ -69,6 +70,7 @@ const getNextPath = (): string | undefined => {
   if (
     !path ||
     path === "/" ||
+    path === BLOG_PATH ||
     path === HOW_IT_WORKS_PATH ||
     path === LANDING_PAGE_PATH
   ) {
@@ -414,6 +416,7 @@ export const LoginView = ({
   isAuthed = false,
   userEmail = null,
   onOpenWorkspace,
+  onOpenBlog,
   onOpenHowItWorks,
   onAuthenticated,
 }: LoginViewProps) => {
@@ -435,6 +438,15 @@ export const LoginView = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
+
+  const explainerVideoSrc =
+    theme === "dark"
+      ? "/declare-explainer.mp4?v=0.3.3"
+      : "/declare-explainer-light.mp4?v=0.3.3";
+  const explainerPosterSrc =
+    theme === "dark"
+      ? "/declare-explainer-poster.jpg?v=0.3.3"
+      : "/declare-explainer-light-poster.jpg?v=0.3.3";
 
   const activeScene =
     HERO_SCENES.find((item) => item.id === scene) ?? HERO_SCENES[0];
@@ -473,6 +485,13 @@ export const LoginView = ({
       target.scrollIntoView({ behavior: "smooth", block: "center" });
     }
     startExplainerVideo();
+  };
+
+  const handleBlogClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      onOpenBlog();
+    }
   };
 
   const handleHowItWorksClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -580,6 +599,13 @@ export const LoginView = ({
 
           <div className="flex items-center gap-3 sm:gap-6 text-sm text-white/85">
             <a
+              href={BLOG_PATH}
+              onClick={handleBlogClick}
+              className="hidden sm:inline-block hover:text-white transition-colors whitespace-nowrap"
+            >
+              Blog
+            </a>
+            <a
               href={HOW_IT_WORKS_PATH}
               onClick={handleHowItWorksClick}
               className="hidden md:inline-block hover:text-white transition-colors whitespace-nowrap"
@@ -654,7 +680,7 @@ export const LoginView = ({
                 onClick={scrollToDemoAndPlay}
                 className="lp-secondary-pill"
               >
-                Watch 1:36 walkthrough
+                Watch 1:37 walkthrough
               </button>
             </div>
           </div>
@@ -713,19 +739,20 @@ export const LoginView = ({
                   Product walkthrough
                 </p>
                 <h2 className="lp-editorial text-2xl sm:text-3xl font-semibold tracking-tight mt-1">
-                  See the living wiki and issue queue in 96 seconds.
+                  See how initiative flips from you to the agent.
                 </h2>
               </div>
               <span className="text-xs font-mono tabular-nums text-[var(--lp-ink-faint)] shrink-0">
-                1:36
+                1:37
               </span>
             </div>
 
-            <div className="relative aspect-video rounded-2xl overflow-hidden border border-[var(--lp-hairline)] bg-[#0a0a0c] shadow-sm">
+            <div className="relative aspect-video rounded-2xl overflow-hidden border border-[var(--lp-hairline)] bg-[#f6f5f1] dark:bg-[#0a0a0c] shadow-sm">
               <video
+                key={theme}
                 ref={videoRef}
-                src="/declare-explainer.mp4?v=0.3.2"
-                poster="/declare-explainer-poster.jpg?v=0.3.2"
+                src={explainerVideoSrc}
+                poster={explainerPosterSrc}
                 controls={videoStarted}
                 playsInline
                 preload="none"
@@ -737,7 +764,7 @@ export const LoginView = ({
                   type="button"
                   onClick={startExplainerVideo}
                   aria-label="Play declare explainer video"
-                  className="group absolute inset-0 flex items-center justify-center bg-black/25 hover:bg-black/35 transition-colors cursor-pointer"
+                  className="group absolute inset-0 flex items-center justify-center bg-black/15 dark:bg-black/25 hover:bg-black/25 dark:hover:bg-black/35 transition-colors cursor-pointer"
                 >
                   <span className="w-16 h-16 rounded-full bg-white/95 text-[#0a0a0c] shadow-lg flex items-center justify-center group-hover:scale-105 transition-transform">
                     <Play className="w-6 h-6 ml-0.5 fill-current" />
@@ -748,18 +775,29 @@ export const LoginView = ({
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <p className="text-sm text-[var(--lp-ink-muted)] max-w-[54ch]">
-                Most project context stays in the versioned wiki and numbered
-                issues, so any agent can pick up a workstream cold without
-                replaying chat history.
+                Across 12 projects, a flat list of agent chat threads becomes
+                unreadable. Declare moves durable state into a living wiki and
+                condenses every update into one issue, so thread lifecycles are
+                no longer your job.
               </p>
-              <a
-                href={HOW_IT_WORKS_PATH}
-                onClick={handleHowItWorksClick}
-                className="inline-flex items-center gap-1 text-sm font-medium text-[var(--lp-ink)] hover:opacity-70 transition-opacity whitespace-nowrap"
-              >
-                How the wiki &amp; issue queue work
-                <ArrowUpRight className="w-4 h-4" />
-              </a>
+              <div className="flex flex-wrap items-center gap-4">
+                <a
+                  href={BLOG_PATH}
+                  onClick={handleBlogClick}
+                  className="inline-flex items-center gap-1 text-sm font-medium text-[var(--lp-ink)] hover:opacity-70 transition-opacity whitespace-nowrap"
+                >
+                  Read the blog post
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+                <a
+                  href={HOW_IT_WORKS_PATH}
+                  onClick={handleHowItWorksClick}
+                  className="inline-flex items-center gap-1 text-sm text-[var(--lp-ink-muted)] hover:text-[var(--lp-ink)] transition-colors whitespace-nowrap"
+                >
+                  How it works
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+              </div>
             </div>
           </div>
 
@@ -921,16 +959,38 @@ export const LoginView = ({
 
       {/* ── 3. Full-Bleed Expanding Vertical Pillar Columns ── */}
       <section aria-label="Core capabilities" className="w-full pt-4 pb-16 sm:pb-24">
-        <div className="w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-8 sm:pb-10">
-          <p className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)] mb-3">
-            Built for long-horizon work
-          </p>
-          <h2 className="lp-editorial text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.04]">
-            <span className="block">Four primitives.</span>
-            <span className="block text-[var(--lp-ink-muted)]">
-              One control plane.
-            </span>
-          </h2>
+        <div className="w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-8 sm:pb-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div>
+            <p className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)] mb-3">
+              From chat sidebars to desired state
+            </p>
+            <h2 className="lp-editorial text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.04]">
+              <span className="block">Stop managing threads.</span>
+              <span className="block text-[var(--lp-ink-muted)]">
+                Come back to decisions.
+              </span>
+            </h2>
+          </div>
+
+          <a
+            href={BLOG_PATH}
+            onClick={handleBlogClick}
+            className="group max-w-md rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] px-5 py-4 flex items-start justify-between gap-4 hover:border-[var(--lp-ink-faint)] transition-colors"
+          >
+            <div className="space-y-1">
+              <p className="text-[11px] font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
+                Main blog post · 3 min read
+              </p>
+              <p className="text-sm font-semibold tracking-tight text-[var(--lp-ink)]">
+                Why I stopped managing agent chat threads
+              </p>
+              <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
+                From manual fixes and 12-hour automation threads across 12
+                projects to flipping initiative onto the agent.
+              </p>
+            </div>
+            <ArrowUpRight className="w-4 h-4 shrink-0 mt-1 text-[var(--lp-ink-muted)] group-hover:text-[var(--lp-ink)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+          </a>
         </div>
 
         <div className="lp-pillar-row">
@@ -958,9 +1018,9 @@ export const LoginView = ({
                 <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
               </div>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Goals, constraints, strategy, live Safescript metrics, and
-                Mermaid diagrams in one versioned Markdown document with
-                automatic 3-way merge.
+                Declare rules, goals, constraints, and live Safescript metrics
+                in one versioned wiki. Throw in new ideas as plain text and your
+                agent updates the wiki and opens the work.
               </p>
             </div>
           </article>
@@ -984,14 +1044,14 @@ export const LoginView = ({
             <div className="relative z-10 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  Issues hold the depth
+                  One-message issues
                 </h3>
                 <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
               </div>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Research, ongoing workstreams, wiki diffs, and verified receipts
-                live in numbered issues (#4, #7) linked right from the wiki,
-                never buried in chat logs.
+                Chats assume you remember 12 hours of scroll. Issues condense
+                the full context into one message by default, making context
+                switching across projects fast and clear.
               </p>
             </div>
           </article>
@@ -1015,14 +1075,14 @@ export const LoginView = ({
             <div className="relative z-10 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  Parallel autonomy
+                  No thread lifecycle
                 </h3>
                 <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
               </div>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Your agent watches the project, coordinates parallel subagents
-                with cooperative TTL locks, and only pings you when a real human
-                decision is needed.
+                Your agent wakes on webhooks and schedules, coordinates parallel
+                subagents with TTL locks, and creates, forks, or archives its
+                own threads automatically.
               </p>
             </div>
           </article>
@@ -1046,14 +1106,14 @@ export const LoginView = ({
             <div className="relative z-10 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  Vault, webhooks &amp; SSE
+                  Human as a resource
                 </h3>
                 <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
               </div>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Store secrets once with AES-256-GCM encryption, filter external
-                webhooks with Safescript, and wake local agents automatically on
-                schedules or live events.
+                Keep secrets host-scoped in an encrypted Vault. Deep dive or
+                pair program outside whenever you want, while maintenance and
+                rule checks stay handled until a real decision needs you.
               </p>
             </div>
           </article>
@@ -1182,7 +1242,7 @@ export const LoginView = ({
               </div>
 
               <p className="lp-editorial text-2xl sm:text-3xl font-semibold tracking-tight leading-[1.15] max-w-[22ch]">
-                One living wiki. Parallel agents. Zero chat thread babysitting.
+                Initiative flips to the agent. You come back to decisions.
               </p>
 
               <div className="pt-1">
@@ -1203,6 +1263,15 @@ export const LoginView = ({
                   Product
                 </h3>
                 <ul className="space-y-2.5 text-[var(--lp-ink-muted)]">
+                  <li>
+                    <a
+                      href={BLOG_PATH}
+                      onClick={handleBlogClick}
+                      className="hover:text-[var(--lp-ink)] transition-colors"
+                    >
+                      Blog
+                    </a>
+                  </li>
                   <li>
                     <a
                       href={HOW_IT_WORKS_PATH}

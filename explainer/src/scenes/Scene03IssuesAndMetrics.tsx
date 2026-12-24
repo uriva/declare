@@ -1,617 +1,555 @@
 import React from "react";
 import { Audio, interpolate, Sequence, staticFile, useCurrentFrame } from "remotion";
-import { SceneCanvas } from "../components/CanvasPrimitives";
-import { DeclareWindow, StatusPill } from "../components/DeclareWindow";
-import { CALM_SHARP, COLORS, FONTS } from "../theme";
+import { BeatStage, SceneCanvas } from "../components/CanvasPrimitives";
+import { DeclareWindow } from "../components/DeclareWindow";
+import { CALM_SHARP, FONTS, useExplainerTheme } from "../theme";
 import { cueFrame, getScene, TIMING } from "../timing";
 
-interface IssueSpec {
-  number: string;
-  title: string;
-  subtitle: string;
-  tag: string;
-  tagColor: string;
-  tagBg: string;
-  enterCue: number;
-  startWorkCue: number;
-  finalStatus: "In Progress" | "Queued";
-}
-
 export const Scene03IssuesAndMetrics: React.FC = () => {
+  const c = useExplainerTheme();
   const frame = useCurrentFrame();
   const scene = getScene("03-issues-and-metrics");
 
-  const driftCue = cueFrame(scene, /drift/i, 0.24);
-  const createsCue = cueFrame(scene, /creates/i, 0.28);
-  const fixingCue = cueFrame(scene, /fixing/i, 0.39);
-  const addingCue = cueFrame(scene, /adding/i, 0.46);
-  const verifyingCue = cueFrame(scene, /verifying/i, 0.54);
-  const embedsCue = cueFrame(scene, /embeds/i, 0.62);
-  const safescriptCue = cueFrame(scene, /SafeScript/i, 0.66);
-  const triggersCue = cueFrame(scene, /triggers/i, 0.85);
-  const pickingCue = cueFrame(scene, /picking/i, 0.88);
+  const condenseCue = cueFrame(scene, /condense/i, 0.28);
+  const switchingCue = cueFrame(scene, /switching/i, 0.44);
+  const opensCue = cueFrame(scene, /opens/i, 0.56);
+  const brokenCue = cueFrame(scene, /broken/i, 0.62);
+  const embedsCue = cueFrame(scene, /embeds/i, 0.72);
+  const metricCue = cueFrame(scene, /metric/i, 0.76);
+  const parallelCue = cueFrame(scene, /parallel/i, 0.92);
 
-  const issues: IssueSpec[] = [
+  const beat3BSwitch = Math.max(opensCue - 8, switchingCue + 24);
+
+  const assignedCards = [
     {
+      project: "checkout-app",
       number: "#104",
-      title: "Fix /api/checkout 500",
-      subtitle: "Constraint #1 · unhandled null Stripe webhook payload",
-      tag: "violation",
-      tagColor: COLORS.coral,
-      tagBg: "rgba(244, 63, 94, 0.16)",
-      enterCue: fixingCue - 8,
-      startWorkCue: Math.min(verifyingCue + 24, pickingCue - 40),
-      finalStatus: "In Progress",
+      tag: "needs decision",
+      tagBg: c.tagAmberBg,
+      tagColor: c.tagAmberFg,
+      time: "07:50 PM",
+      title: "Keep 7-day free trial or switch to usage-based starter tier?",
+      snippet: "Compared 14 days of conversion data: 7-day trial converts 2.1x faster with 0 support tickets...",
     },
     {
-      number: "#105",
-      title: "Add regression test",
-      subtitle: "Cover checkout null-event replay in CI suite",
-      tag: "constraint",
-      tagColor: COLORS.amber,
-      tagBg: "rgba(245, 158, 11, 0.16)",
-      enterCue: addingCue - 6,
-      startWorkCue: pickingCue - 12,
-      finalStatus: "In Progress",
+      project: "billing-api",
+      number: "#42",
+      tag: "vault secret",
+      tagBg: c.tagVioletBg,
+      tagColor: c.tagVioletFg,
+      time: "07:25 PM",
+      title: "Add Stripe webhook signing secret for staging replay",
+      snippet: "Fix passes locally; grant STRIPE_WEBHOOK_SECRET scoped to api.stripe.com so I can ship...",
     },
     {
-      number: "#106",
-      title: "Verify staging deploy",
-      subtitle: "Confirm 0% 500s & +5% conversion goal before closing",
-      tag: "goal",
-      tagColor: COLORS.emerald,
-      tagBg: "rgba(52, 211, 153, 0.16)",
-      enterCue: verifyingCue - 6,
-      startWorkCue: pickingCue + 6,
-      finalStatus: "Queued",
+      project: "docs-site",
+      number: "#19",
+      tag: "pull request",
+      tagBg: c.tagBlueBg,
+      tagColor: c.tagBlueFg,
+      time: "05:11 PM",
+      title: "Review quickstart rewrite and live curl verification",
+      snippet: "All 6 curl snippets verified against prod; diff removes 3 stale auth steps...",
+    },
+    {
+      project: "status-page",
+      number: "#7",
+      tag: "milestone",
+      tagBg: c.tagEmeraldBg,
+      tagColor: c.tagEmeraldFg,
+      time: "04:21 PM",
+      title: "Zero 500 errors for 7 consecutive days across all EU endpoints",
+      snippet: "FYI milestone: p95 latency dropped from 4.8s to 1.4s after connection pool fix. Acknowledge to dismiss.",
     },
   ];
 
-  const visibleCount = issues.filter((i) => frame >= i.enterCue + 4).length;
-
-  // Compact top banner contrasting chat logs vs live state (fades smoothly once Claire creates issues)
-  const contrastBannerOp = interpolate(
-    frame,
-    [0, 12, driftCue - 18, driftCue + 4],
-    [0.85, 1, 1, 0],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
-  );
-
-  // Live SafeScript chart draws across right column
-  const widgetFocus = interpolate(
-    frame,
-    [embedsCue - 12, safescriptCue + 10],
-    [0.45, 1],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
-  );
   const curveProgress = interpolate(
     frame,
-    [driftCue, triggersCue + 10],
-    [0.18, 1],
+    [beat3BSwitch + 4, parallelCue + 8],
+    [0.12, 1],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
   );
-  const driftDotOp = interpolate(frame, [driftCue + 6, driftCue + 22], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-    easing: CALM_SHARP,
-  });
-  const triggerBadgeOp = interpolate(
-    frame,
-    [triggersCue - 14, triggersCue + 4],
-    [0, 1],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
-  );
-
   const curvePath =
-    "M 18 96 C 68 88, 108 92, 150 82 C 186 74, 212 146, 248 162 C 284 176, 326 112, 376 72 C 402 52, 424 46, 444 42";
-  const curveLen = 580;
+    "M 24 128 L 70 84 L 112 84 L 146 98 L 194 148 L 246 148 L 296 106 L 348 112 L 392 80 L 434 102 L 478 68 L 520 68";
+  const curveLen = 680;
 
   return (
     <SceneCanvas scene={scene} chapterIndex={3} chapterTotal={5}>
       <Sequence from={scene.leadInFrames}>
         <Audio src={staticFile(scene.audio)} volume={1} />
       </Sequence>
-      <Sequence from={Math.max(0, driftCue)}>
-        <Audio src={staticFile(TIMING.sfx.alert)} volume={0.26} />
+      <Sequence from={Math.max(0, condenseCue)}>
+        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.28} />
       </Sequence>
-      <Sequence from={Math.max(0, fixingCue - 6)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.3} />
+      <Sequence from={Math.max(0, beat3BSwitch - 2)}>
+        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.26} />
       </Sequence>
-      <Sequence from={Math.max(0, addingCue - 4)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.3} />
+      <Sequence from={Math.max(0, brokenCue)}>
+        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.28} />
       </Sequence>
-      <Sequence from={Math.max(0, verifyingCue - 4)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.3} />
+      <Sequence from={Math.max(0, metricCue)}>
+        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.24} />
       </Sequence>
-      <Sequence from={Math.max(0, safescriptCue)}>
-        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.24} />
-      </Sequence>
-      <Sequence from={Math.max(0, pickingCue)}>
-        <Audio src={staticFile(TIMING.sfx.confirm)} volume={0.3} />
+      <Sequence from={Math.max(0, parallelCue)}>
+        <Audio src={staticFile(TIMING.sfx.confirm)} volume={0.32} />
       </Sequence>
 
-      <DeclareWindow
-        activeTab="Issues"
-        issueCount={visibleCount}
-        width={1268}
-        height={684}
-        rightSlot={
-          <StatusPill
-            label={
-              frame >= pickingCue - 12
-                ? "Claire: working on #104, #105"
-                : frame >= createsCue
-                  ? "Claire: creating issues from wiki"
-                  : "Live State · No Chat Logs"
-            }
-            color={frame >= driftCue ? COLORS.emerald : COLORS.amber}
-            bg={
-              frame >= driftCue
-                ? "rgba(52, 211, 153, 0.14)"
-                : "rgba(245, 158, 11, 0.14)"
-            }
-            pulse={frame >= createsCue}
-          />
-        }
-      >
-        {/* Left column: Issue Queue auto-populating from living spec */}
-        <div
-          style={{
-            flex: 1,
-            padding: "24px 28px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 16,
-            borderRight: `1px solid ${COLORS.subtleLine}`,
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <span style={{ fontSize: 22, fontWeight: 700, color: COLORS.ink }}>
-                Open Issues
-              </span>
-              <span
-                style={{
-                  fontFamily: FONTS.mono,
-                  fontSize: 13,
-                  color: COLORS.muted,
-                  padding: "3px 9px",
-                  borderRadius: 6,
-                  backgroundColor: "rgba(244, 241, 234, 0.06)",
-                }}
-              >
-                auto-created from wiki v14
-              </span>
-            </div>
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontSize: 13,
-                color: visibleCount > 0 ? COLORS.emerald : COLORS.muted,
-              }}
-            >
-              {visibleCount} / 3 ACTIVE
-            </span>
-          </div>
-
-          {/* Brief opening callout before issues cascade in */}
-          {contrastBannerOp > 0.02 && visibleCount === 0 && (
+      {/* Beat 3A: Authentic cross-project "Assigned to you" queue */}
+      <BeatStage fromFrame={0} toFrame={beat3BSwitch - 4}>
+        <DeclareWindow
+          projectName="all projects"
+          myIssuesCount={4}
+          myIssuesActive
+          crossProjectBar={
             <div
               style={{
-                padding: "16px 20px",
-                borderRadius: 14,
-                backgroundColor: "rgba(245, 158, 11, 0.08)",
-                border: "1px solid rgba(245, 158, 11, 0.28)",
+                width: "100%",
+                maxWidth: 880,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                opacity: contrastBannerOp,
               }}
             >
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 12, color: c.mutedLight, padding: "5px 10px" }}>
+                  Highlights
+                </span>
                 <span
                   style={{
-                    fontFamily: FONTS.mono,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "5px 13px",
+                    borderRadius: 999,
+                    backgroundColor: c.ink,
+                    color: c.bg,
                     fontSize: 12,
-                    color: COLORS.amber,
-                    letterSpacing: "0.1em",
+                    fontWeight: 600,
                   }}
                 >
-                  CURRENT STATE · NOT CHAT HISTORY
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: c.blue }} />
+                  <span>Assigned to you</span>
+                  <span style={{ fontFamily: FONTS.mono, fontSize: 11, opacity: 0.75 }}>4</span>
                 </span>
-                <span style={{ fontSize: 17, color: COLORS.inkSoft }}>
-                  Claire diffs wiki constraints against live production telemetry...
+                <span style={{ fontSize: 12, color: c.mutedLight, padding: "5px 10px" }}>
+                  Projects &amp; usage <span style={{ fontFamily: FONTS.mono, opacity: 0.65 }}>12</span>
+                </span>
+                <span style={{ fontSize: 12, color: c.mutedLight, padding: "5px 10px" }}>
+                  Shared <span style={{ fontFamily: FONTS.mono, opacity: 0.65 }}>2</span>
                 </span>
               </div>
-              <span
-                style={{
-                  fontFamily: FONTS.mono,
-                  fontSize: 13,
-                  color: COLORS.muted,
-                }}
-              >
-                0 threads
-              </span>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <span style={{ fontSize: 12, color: c.muted }}>Mark all read</span>
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: c.mutedLight,
+                    padding: "4px 12px",
+                    borderRadius: 999,
+                    border: `1px solid ${c.subtleLine}`,
+                  }}
+                >
+                  Message all <span style={{ fontFamily: FONTS.mono, fontSize: 10, color: c.muted, marginLeft: 4 }}>Ctrl K</span>
+                </span>
+              </div>
             </div>
-          )}
-
-          {/* Animated Issue Cards */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            {issues.map((issue) => {
-              const enter = interpolate(
-                frame,
-                [issue.enterCue, issue.enterCue + 12],
-                [0, 1],
-                {
-                  extrapolateLeft: "clamp",
-                  extrapolateRight: "clamp",
-                  easing: CALM_SHARP,
-                },
-              );
-              if (enter <= 0.005) return null;
-
-              const isWorking = frame >= issue.startWorkCue;
-              const statusLabel = isWorking ? issue.finalStatus : "Open";
-              const statusColor =
-                isWorking && issue.finalStatus === "In Progress"
-                  ? COLORS.emerald
-                  : isWorking
-                    ? COLORS.amber
-                    : COLORS.inkSoft;
-              const statusBg =
-                isWorking && issue.finalStatus === "In Progress"
-                  ? "rgba(52, 211, 153, 0.15)"
-                  : isWorking
-                    ? "rgba(245, 158, 11, 0.14)"
-                    : "rgba(244, 241, 234, 0.08)";
+          }
+        >
+          <div
+            style={{
+              flex: 1,
+              padding: "24px 0",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 13,
+            }}
+          >
+            {assignedCards.map((card, idx) => {
+              const enterFrame = 8 + idx * 14;
+              const op = interpolate(frame, [enterFrame, enterFrame + 12], [0, 1], {
+                extrapolateLeft: "clamp",
+                extrapolateRight: "clamp",
+                easing: CALM_SHARP,
+              });
+              const ty = interpolate(frame, [enterFrame, enterFrame + 12], [14, 0], {
+                extrapolateLeft: "clamp",
+                extrapolateRight: "clamp",
+                easing: CALM_SHARP,
+              });
+              const highlightFirst = idx === 0 && frame >= condenseCue - 6;
 
               return (
                 <div
-                  key={issue.number}
+                  key={card.project + card.number}
                   style={{
-                    padding: "16px 20px",
-                    borderRadius: 15,
-                    backgroundColor:
-                      isWorking && issue.finalStatus === "In Progress"
-                        ? "rgba(52, 211, 153, 0.055)"
-                        : "rgba(244, 241, 234, 0.035)",
-                    border: `1.5px solid ${
-                      isWorking && issue.finalStatus === "In Progress"
-                        ? "rgba(52, 211, 153, 0.36)"
-                        : "rgba(244, 241, 234, 0.12)"
-                    }`,
+                    width: 820,
+                    opacity: op,
+                    transform: `translateY(${ty}px)`,
+                    borderRadius: 16,
+                    backgroundColor: c.surface,
+                    border: `1px solid ${highlightFirst ? c.activeLine : c.subtleLine}`,
+                    borderLeft: `3px solid ${c.ink}`,
+                    padding: "14px 20px",
                     display: "flex",
                     flexDirection: "column",
-                    gap: 10,
-                    opacity: enter,
-                    transform: `translateY(${interpolate(enter, [0, 1], [16, 0])}px)`,
+                    gap: 7,
                   }}
                 >
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                      <span style={{ width: 7, height: 7, borderRadius: "50%", backgroundColor: c.blue }} />
                       <span
                         style={{
                           fontFamily: FONTS.mono,
-                          fontSize: 16,
-                          fontWeight: 700,
-                          color: COLORS.muted,
-                        }}
-                      >
-                        {issue.number}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: 21,
-                          fontWeight: 600,
-                          color: COLORS.ink,
-                          letterSpacing: "-0.01em",
-                        }}
-                      >
-                        {issue.title}
-                      </span>
-                      <span
-                        style={{
-                          fontFamily: FONTS.mono,
-                          fontSize: 12,
-                          fontWeight: 600,
-                          padding: "3px 9px",
+                          fontSize: 11,
+                          padding: "2px 8px",
                           borderRadius: 6,
-                          backgroundColor: issue.tagBg,
-                          color: issue.tagColor,
-                          textTransform: "lowercase",
+                          backgroundColor: c.chipBg,
+                          color: c.inkSoft,
                         }}
                       >
-                        {issue.tag}
+                        {card.project}
+                      </span>
+                      <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>
+                        {card.number}
+                      </span>
+                      <span
+                        style={{
+                          fontFamily: FONTS.mono,
+                          fontSize: 11,
+                          padding: "2px 8px",
+                          borderRadius: 6,
+                          backgroundColor: card.tagBg,
+                          color: card.tagColor,
+                        }}
+                      >
+                        {card.tag}
                       </span>
                     </div>
 
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 7,
-                        padding: "4px 11px",
-                        borderRadius: 999,
-                        backgroundColor: statusBg,
-                        border: `1px solid ${statusColor}55`,
-                        fontFamily: FONTS.mono,
-                        fontSize: 12,
-                        fontWeight: 600,
-                        color: statusColor,
-                        whiteSpace: "nowrap",
-                      }}
-                    >
+                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                       <span
                         style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: "50%",
-                          backgroundColor: statusColor,
+                          fontSize: 11,
+                          color: c.mutedLight,
+                          padding: "3px 9px",
+                          borderRadius: 999,
+                          border: `1px solid ${c.subtleLine}`,
                         }}
-                      />
-                      {statusLabel}
-                    </span>
+                      >
+                        ◷ Snooze
+                      </span>
+                      <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.muted }}>
+                        {card.time}
+                      </span>
+                    </div>
                   </div>
 
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <span style={{ fontSize: 15, color: COLORS.muted }}>
-                      {issue.subtitle}
-                    </span>
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontSize: 13,
-                        color: isWorking ? COLORS.emerald : COLORS.muted,
-                      }}
-                    >
-                      assignee: Claire
-                    </span>
+                  <div style={{ fontSize: 17, fontWeight: 600, color: c.ink, letterSpacing: "-0.01em" }}>
+                    {card.title}
+                  </div>
+                  <div style={{ fontSize: 13, color: c.mutedLight, lineHeight: 1.4 }}>
+                    {card.snippet}
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
+        </DeclareWindow>
+      </BeatStage>
 
-        {/* Right column: Embedded Live SafeScript Metric Widget */}
-        <div
-          style={{
-            width: 500,
-            padding: "24px 26px",
-            backgroundColor: "rgba(11, 14, 18, 0.5)",
-            display: "flex",
-            flexDirection: "column",
-            gap: 16,
-            flexShrink: 0,
-            opacity: widgetFocus,
-          }}
+      {/* Beat 3B: Auto-opened issues + Authentic monochrome live metric widget */}
+      <BeatStage fromFrame={beat3BSwitch - 2}>
+        <DeclareWindow
+          projectName="checkout-app"
+          activeTab="Issues"
+          issueCount={3}
+          vaultCount={3}
+          logCount={42}
+          myIssuesCount={4}
         >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontSize: 13,
-                fontWeight: 600,
-                letterSpacing: "0.1em",
-                color: COLORS.emerald,
-              }}
-            >
-              LIVE SAFESCRIPT WIDGET
-            </span>
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontSize: 11,
-                fontWeight: 600,
-                padding: "3px 9px",
-                borderRadius: 999,
-                backgroundColor: "rgba(52, 211, 153, 0.14)",
-                border: "1px solid rgba(52, 211, 153, 0.4)",
-                color: COLORS.emerald,
-                opacity: Math.max(0.35, triggerBadgeOp),
-              }}
-            >
-              0-TOKEN TRIGGER
-            </span>
-          </div>
-
-          {/* Metric card */}
+          {/* Left: Auto-created issues list */}
           <div
             style={{
-              padding: "18px 20px",
-              borderRadius: 16,
-              backgroundColor: "#141820",
-              border: `1.5px solid ${
-                frame >= embedsCue
-                  ? "rgba(52, 211, 153, 0.35)"
-                  : "rgba(244, 241, 234, 0.12)"
-              }`,
+              flex: 1,
+              padding: "24px 32px",
+              borderRight: `1px solid ${c.hairline}`,
               display: "flex",
               flexDirection: "column",
               gap: 14,
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 600, color: COLORS.ink }}>
-                  Checkout Health &amp; Conversion
-                </div>
-                <div style={{ fontFamily: FONTS.mono, fontSize: 12, color: COLORS.muted, marginTop: 2 }}>
-                  embedded beside ## Goals
-                </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: 4 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ padding: "4px 12px", borderRadius: 999, backgroundColor: c.ink, color: c.bg, fontSize: 12, fontWeight: 600 }}>
+                  Open 3
+                </span>
+                <span style={{ padding: "4px 10px", fontSize: 12, color: c.muted }}>
+                  Assigned to me 1
+                </span>
+                <span style={{ padding: "4px 10px", fontSize: 12, color: c.muted }}>
+                  Closed 19
+                </span>
               </div>
-              <div style={{ textAlign: "right" }}>
+              <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.emerald }}>
+                {frame >= parallelCue - 12 ? "● 2 subagents running" : "auto-opened from wiki"}
+              </span>
+            </div>
+
+            {[
+              {
+                num: "#104",
+                tag: "rule violation",
+                tagBg: c.tagCoralBg,
+                tagCol: c.tagCoralFg,
+                title: "Fix /api/checkout 500 on null Stripe payload",
+                meta: "Constraint #1 · assignee: Claire · running",
+                delay: 0,
+                active: true,
+              },
+              {
+                num: "#105",
+                tag: "constraint",
+                tagBg: c.tagAmberBg,
+                tagCol: c.tagAmberFg,
+                title: "Add regression test for null webhook replay",
+                meta: "CI suite · assignee: Claire · running",
+                delay: 10,
+                active: frame >= parallelCue - 16,
+              },
+              {
+                num: "#106",
+                tag: "goal",
+                tagBg: c.tagEmeraldBg,
+                tagCol: c.tagEmeraldFg,
+                title: "Verify staging deploy holds 5% conversion lift",
+                meta: "Goal #2 · assignee: Claire in 4 hours",
+                delay: 20,
+                active: false,
+              },
+            ].map((item) => {
+              const op = interpolate(
+                frame,
+                [beat3BSwitch + item.delay, beat3BSwitch + item.delay + 12],
+                [0, 1],
+                { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
+              );
+              return (
                 <div
+                  key={item.num}
                   style={{
-                    fontFamily: FONTS.mono,
-                    fontSize: 24,
-                    fontWeight: 700,
-                    color: frame >= pickingCue ? COLORS.emerald : COLORS.coral,
+                    opacity: op,
+                    borderRadius: 14,
+                    backgroundColor: c.surface,
+                    border: `1px solid ${item.active ? c.activeLine : c.subtleLine}`,
+                    padding: "16px 18px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
                   }}
                 >
-                  {frame >= pickingCue ? "+5.2%" : "-3.1%"}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                      <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>{item.num}</span>
+                      <span
+                        style={{
+                          fontFamily: FONTS.mono,
+                          fontSize: 11,
+                          padding: "2px 8px",
+                          borderRadius: 5,
+                          backgroundColor: item.tagBg,
+                          color: item.tagCol,
+                        }}
+                      >
+                        {item.tag}
+                      </span>
+                    </div>
+                    <span
+                      style={{
+                        fontFamily: FONTS.mono,
+                        fontSize: 11,
+                        color: item.active ? c.emerald : c.muted,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      {item.active && (
+                        <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: c.emerald }} />
+                      )}
+                      {item.active ? "in progress" : "queued"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 17, fontWeight: 600, color: c.ink }}>
+                    {item.title}
+                  </div>
+                  <div style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>
+                    {item.meta}
+                  </div>
                 </div>
-                <div style={{ fontFamily: FONTS.mono, fontSize: 11, color: COLORS.muted }}>
-                  WoW delta
-                </div>
-              </div>
-            </div>
-
-            {/* Compact SVG chart */}
-            <svg width={448} height={210} viewBox="0 0 460 210" style={{ overflow: "visible" }}>
-              <line
-                x1={18}
-                y1={188}
-                x2={446}
-                y2={188}
-                stroke={COLORS.subtleLine}
-                strokeWidth={1.5}
-              />
-              {/* Threshold line */}
-              <line
-                x1={18}
-                y1={122}
-                x2={446}
-                y2={122}
-                stroke={COLORS.amber}
-                strokeWidth={2}
-                strokeDasharray="7 7"
-                opacity={0.75}
-              />
-              <text
-                x={444}
-                y={114}
-                textAnchor="end"
-                fill={COLORS.amber}
-                fontFamily={FONTS.mono}
-                fontSize={12}
-              >
-                THRESHOLD +5%
-              </text>
-
-              {/* Curve */}
-              <path
-                d={curvePath}
-                fill="none"
-                stroke={COLORS.emerald}
-                strokeWidth={4}
-                strokeLinecap="round"
-                strokeDasharray={curveLen}
-                strokeDashoffset={curveLen * (1 - curveProgress)}
-              />
-
-              {/* Drift dot triggering #104 */}
-              <g opacity={driftDotOp} transform="translate(248, 162)">
-                <circle cx={0} cy={0} r={7} fill={COLORS.coral} />
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={16}
-                  fill="none"
-                  stroke={COLORS.coral}
-                  strokeWidth={2}
-                  opacity={0.6}
-                />
-                <text
-                  x={0}
-                  y={36}
-                  textAnchor="middle"
-                  fill={COLORS.coral}
-                  fontFamily={FONTS.mono}
-                  fontSize={12}
-                  fontWeight={600}
-                >
-                  DRIFT → OPENED #104
-                </text>
-              </g>
-
-              {/* Peak recovery dot */}
-              {curveProgress > 0.92 && (
-                <g transform="translate(444, 42)">
-                  <circle cx={0} cy={0} r={7} fill={COLORS.emerald} />
-                  <circle cx={0} cy={0} r={16} fill={COLORS.emeraldSoft} />
-                </g>
-              )}
-            </svg>
-
-            {/* SafeScript zero-token trigger code snippet */}
-            <div
-              style={{
-                padding: "10px 13px",
-                borderRadius: 10,
-                backgroundColor: "rgba(11, 14, 18, 0.85)",
-                border: `1px solid ${COLORS.subtleLine}`,
-                fontFamily: FONTS.mono,
-                fontSize: 13,
-                color: COLORS.inkSoft,
-                lineHeight: 1.45,
-              }}
-            >
-              <span style={{ color: COLORS.muted }}>safescript · </span>
-              <span style={{ color: COLORS.emerald }}>if</span> (errRate &gt; 0 || wow &lt; 5%){" "}
-              <span style={{ color: COLORS.amber }}>wake(claire)</span>
-            </div>
+              );
+            })}
           </div>
 
-          {/* Mini summary row */}
+          {/* Right: Authentic monochrome KEY METRICS widget */}
           <div
             style={{
+              width: 590,
+              padding: "24px 28px",
               display: "flex",
-              gap: 10,
+              flexDirection: "column",
+              gap: 16,
+              flexShrink: 0,
             }}
           >
-            {[
-              { label: "ERROR RATE", val: frame >= pickingCue ? "patching..." : "12.0%", col: frame >= pickingCue ? COLORS.amber : COLORS.coral },
-              { label: "LATENCY P95", val: "1.9s", col: COLORS.emerald },
-            ].map((stat) => (
-              <div
-                key={stat.label}
-                style={{
-                  flex: 1,
-                  padding: "12px 14px",
-                  borderRadius: 12,
-                  backgroundColor: "rgba(244, 241, 234, 0.035)",
-                  border: `1px solid ${COLORS.subtleLine}`,
-                }}
-              >
-                <div style={{ fontFamily: FONTS.mono, fontSize: 11, color: COLORS.muted }}>
-                  {stat.label}
+            <div style={{ fontFamily: FONTS.mono, fontSize: 11, letterSpacing: "0.12em", color: c.muted }}>
+              EMBEDDED IN WIKI · LIVE SAFESCRIPT WIDGET
+            </div>
+
+            <div
+              style={{
+                borderRadius: 16,
+                border: `1px solid ${frame >= embedsCue ? c.activeLine : c.subtleLine}`,
+                backgroundColor: c.surface,
+                padding: "20px 22px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 16,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontFamily: FONTS.mono, fontSize: 11, letterSpacing: "0.08em", color: c.mutedLight }}>
+                    CHECKOUT CONVERSION (7D ROLLING)
+                  </span>
+                  <span
+                    style={{
+                      fontFamily: FONTS.mono,
+                      fontSize: 10,
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      backgroundColor: c.chipBg,
+                      color: c.mutedLight,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: c.emerald }} />
+                    live
+                  </span>
                 </div>
-                <div
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontSize: 20,
-                    fontWeight: 700,
-                    color: stat.col,
-                    marginTop: 4,
-                  }}
-                >
-                  {stat.val}
+
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.muted }}>7d</span>
+                  <span
+                    style={{
+                      fontFamily: FONTS.mono,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      backgroundColor: c.ink,
+                      color: c.bg,
+                    }}
+                  >
+                    30d
+                  </span>
+                  <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.muted }}>90d</span>
+                  <span
+                    style={{
+                      marginLeft: 6,
+                      fontFamily: FONTS.mono,
+                      fontSize: 11,
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      border: `1px solid ${c.subtleLine}`,
+                      color: c.mutedLight,
+                    }}
+                  >
+                    PostHog ↗
+                  </span>
                 </div>
               </div>
-            ))}
+
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+                <span style={{ fontSize: 32, fontWeight: 600, color: c.ink, letterSpacing: "-0.03em", fontFamily: FONTS.mono }}>
+                  {frame >= parallelCue ? "5.2%" : "4.2%"}
+                </span>
+                <span
+                  style={{
+                    fontFamily: FONTS.mono,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    padding: "2px 7px",
+                    borderRadius: 5,
+                    backgroundColor: c.tagEmeraldBg,
+                    color: c.tagEmeraldFg,
+                  }}
+                >
+                  {frame >= parallelCue ? "+24%" : "+8%"}
+                </span>
+                <span style={{ fontSize: 12, color: c.muted }}>
+                  Rolling 7-day conversion (target: 5.0%)
+                </span>
+              </div>
+
+              <svg width={536} height={180} viewBox="0 0 540 180" style={{ overflow: "visible" }}>
+                {[38, 92, 148].map((y, idx) => (
+                  <g key={y}>
+                    <line
+                      x1={24}
+                      y1={y}
+                      x2={526}
+                      y2={y}
+                      stroke={idx === 2 ? c.chartAxis : c.chartGrid}
+                      strokeDasharray={idx === 2 ? undefined : "3 3"}
+                      strokeWidth={1}
+                    />
+                    <text x={14} y={y + 4} textAnchor="end" fill={c.muted} fontFamily={FONTS.mono} fontSize={10}>
+                      {idx === 0 ? "6%" : idx === 1 ? "4%" : "2%"}
+                    </text>
+                  </g>
+                ))}
+
+                <path
+                  d={curvePath}
+                  fill="none"
+                  stroke={c.ink}
+                  strokeWidth={2.4}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={curveLen}
+                  strokeDashoffset={curveLen * (1 - curveProgress)}
+                />
+
+                {curveProgress > 0.9 && (
+                  <circle cx={520} cy={68} r={4.5} fill={c.bg} stroke={c.ink} strokeWidth={2.2} />
+                )}
+              </svg>
+
+              <div
+                style={{
+                  padding: "10px 14px",
+                  borderRadius: 10,
+                  backgroundColor: c.bg,
+                  border: `1px solid ${c.hairline}`,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontFamily: FONTS.mono,
+                  fontSize: 12,
+                  color: c.mutedLight,
+                }}
+              >
+                <span>0-token Safescript watch</span>
+                <span style={{ color: c.emerald }}>● parallel subagents active</span>
+              </div>
+            </div>
           </div>
-        </div>
-      </DeclareWindow>
+        </DeclareWindow>
+      </BeatStage>
     </SceneCanvas>
   );
 };

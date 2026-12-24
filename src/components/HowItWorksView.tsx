@@ -1,11 +1,13 @@
 import { ArrowLeft, ArrowUpRight, Check, Lock, Moon, Sun } from "lucide-react";
 import { DECLARE_PLANS } from "../lib/pricing";
+import { BLOG_PATH } from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 
 interface HowItWorksViewProps {
   isAuthed: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  onOpenBlog: () => void;
   onBack: () => void;
 }
 
@@ -13,12 +15,20 @@ export const HowItWorksView = ({
   isAuthed,
   theme,
   onToggleTheme,
+  onOpenBlog,
   onBack,
 }: HowItWorksViewProps) => {
   const handleBackClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       onBack();
+    }
+  };
+
+  const handleBlogClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      onOpenBlog();
     }
   };
 
@@ -38,7 +48,14 @@ export const HowItWorksView = ({
             </span>
           </a>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <a
+              href={BLOG_PATH}
+              onClick={handleBlogClick}
+              className="hidden sm:inline-block text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors"
+            >
+              Blog
+            </a>
             <a
               href="https://github.com/uriva/declare"
               target="_blank"
@@ -81,25 +98,32 @@ export const HowItWorksView = ({
             How declare works
           </p>
           <h1 className="text-3xl sm:text-4xl font-medium tracking-tight leading-tight">
-            Autonomous agents in parallel, without managing context threads.
+            Make the agent the proactive side, and the human the resource.
           </h1>
           <p className="text-base text-neutral-600 dark:text-neutral-400 leading-relaxed max-w-2xl">
-            Most agent workflows trap you in chat tabs: juggling threads,
-            re-explaining context, and checking whether anything actually moved.
-            In{" "}
+            In chat threads, you manage every thread lifecycle by hand and scroll
+            through 12 hours of output trying to figure out what is blocked on
+            you. In{" "}
             <span className="text-neutral-950 dark:text-white font-medium">
               declare
             </span>
-            , your project lives in two places: a living project wiki and a
-            GitHub-style issue queue where the ongoing detail, research, diffs,
-            and decisions accumulate. Connect your own coding agent (default
-            identity{" "}
+            , your project lives in a living wiki and an issue queue where each
+            update condenses context into one message. Connect your own coding
+            agent (default identity{" "}
             <span className="text-neutral-950 dark:text-white font-medium">
               Claire
             </span>
             , via <span className="font-mono text-sm">dcl watch</span>) so it
-            can work on many things in parallel across weeks or months and close
-            the gap between your wiki and reality.
+            wakes on events, manages its own threads, and reconciles desired
+            state across projects.{" "}
+            <a
+              href={BLOG_PATH}
+              onClick={handleBlogClick}
+              className="underline underline-offset-4 text-neutral-900 dark:text-neutral-100 hover:opacity-75 transition-opacity"
+            >
+              Read the full backstory
+            </a>
+            .
           </p>
           <div className="pt-2 max-w-xl">
             <AgentPromptBox />
@@ -269,8 +293,9 @@ export const HowItWorksView = ({
               What the experience feels like
             </h2>
             <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Once you save your document, you stop driving and start reviewing.
-              Here is the loop you actually live in:
+              Once your rules and goals are in place, initiative shifts to the
+              agent. You come back only to decisions and acknowledgments, and
+              deep dive or pair program outside whenever you want:
             </p>
           </div>
 
@@ -279,21 +304,22 @@ export const HowItWorksView = ({
             <div className="flex items-baseline gap-2.5">
               <span className="text-xs font-mono text-neutral-400">1.</span>
               <h3 className="text-base font-medium">
-                Save the doc — your agent investigates before asking you anything
+                Throw in ideas as plain text, and your agent updates the wiki
               </h3>
             </div>
             <p className="text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed sm:pl-6">
-              Saving pushes an event to your connected agent (
+              New ideas go in as plain text. Your connected agent (
               <span className="font-mono text-xs text-neutral-800 dark:text-neutral-200">
                 dcl watch
               </span>
               , default identity Claire) running on your own machine and
-              subscription — Antigravity, Claude Code, Codex, Gemini CLI, or
-              OpenCode. Hosted webhooks and scheduled checks wake it when
-              reality drifts. When a Goal is broad — like{" "}
-              <em>&ldquo;win the best city first&rdquo;</em> — it does not bounce
-              a questionnaire back at you. It researches supply, economics, and
-              competition first, then opens a concrete recommendation.
+              subscription (Antigravity, Claude Code, Codex, Gemini CLI, or
+              OpenCode) turns them into wiki edits, new issues, and agent
+              threads automatically. Hosted webhooks and scheduled checks wake
+              it when reality drifts. When a Goal is broad, like{" "}
+              <em>&ldquo;win the best city first&rdquo;</em>, it researches
+              supply, economics, and competition first, then opens a concrete
+              recommendation.
             </p>
           </div>
 
@@ -493,20 +519,20 @@ export const HowItWorksView = ({
 
             {[
               [
-                "Juggle 10 chat tabs and re-explain project context",
-                "Keep durable state in a living wiki and linked issues",
+                "Scroll 12-hour chat threads and ask the model to summarize",
+                "Issues condense context into one message for fast context switching",
               ],
               [
-                "Babysit one agent thread at a time",
-                "Agents work on many workstreams in parallel with locks, schedules, and webhooks",
+                "Decide when to create, fork, archive, or delete every thread",
+                "Declare rules and goals; the agent manages its own thread lifecycles",
               ],
               [
-                "Broad goals turn into endless back-and-forth chat",
-                "Your agent researches first and proposes a ready-to-save wiki diff",
+                "Unclear which threads are working in the background vs blocked on you",
+                "Only issues assigned to you need a decision or acknowledgment",
               ],
               [
-                "Agents report “done” with no verifiable proof",
-                "Issues close only with a real external receipt",
+                "Babysit maintenance loops across 12 projects by hand",
+                "Agent handles ongoing supervision; you pair program outside as a one-off",
               ],
             ].map(([before, after], i) => (
               <div

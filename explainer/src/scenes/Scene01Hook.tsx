@@ -1,7 +1,7 @@
 import React from "react";
 import { Audio, interpolate, Sequence, staticFile, useCurrentFrame } from "remotion";
-import { SceneCanvas } from "../components/CanvasPrimitives";
-import { CALM_SHARP, COLORS, FONTS } from "../theme";
+import { BeatStage, SceneCanvas } from "../components/CanvasPrimitives";
+import { CALM_SHARP, FONTS, useExplainerTheme } from "../theme";
 import { cueFrame, getScene, TIMING } from "../timing";
 
 interface ChatBubbleProps {
@@ -21,6 +21,7 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
   frame,
   children,
 }) => {
+  const c = useExplainerTheme();
   const progress = interpolate(frame, [enterFrame, enterFrame + 10], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -30,7 +31,7 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
   if (progress <= 0.005) return null;
 
   const isUser = role === "user";
-  const translateY = interpolate(progress, [0, 1], [16, 0]);
+  const translateY = interpolate(progress, [0, 1], [14, 0]);
 
   return (
     <div
@@ -45,11 +46,11 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
       <div
         style={{
           fontFamily: FONTS.mono,
-          fontSize: 13,
+          fontSize: 12,
           letterSpacing: "0.1em",
           textTransform: "uppercase",
-          color: isUser ? COLORS.amber : COLORS.muted,
-          marginBottom: 6,
+          color: isUser ? c.amber : c.muted,
+          marginBottom: 5,
           paddingLeft: isUser ? 0 : 4,
           paddingRight: isUser ? 4 : 0,
         }}
@@ -58,19 +59,15 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
       </div>
       <div
         style={{
-          maxWidth: 780,
-          backgroundColor: isUser
-            ? "rgba(245, 158, 11, 0.13)"
-            : "rgba(244, 241, 234, 0.055)",
-          border: `1px solid ${
-            isUser ? "rgba(245, 158, 11, 0.34)" : "rgba(244, 241, 234, 0.13)"
-          }`,
-          borderRadius: isUser ? "18px 18px 4px 18px" : "18px 18px 18px 4px",
-          padding: "12px 18px",
-          fontSize: 22,
+          maxWidth: 740,
+          backgroundColor: isUser ? c.chatUserBubbleBg : c.chatAgentBubbleBg,
+          border: `1px solid ${isUser ? c.chatUserBubbleBorder : c.subtleLine}`,
+          borderRadius: isUser ? "16px 16px 4px 16px" : "16px 16px 16px 4px",
+          padding: "11px 16px",
+          fontSize: 20,
           lineHeight: 1.36,
           fontWeight: 500,
-          color: COLORS.ink,
+          color: c.ink,
         }}
       >
         {children}
@@ -80,46 +77,40 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
 };
 
 export const Scene01Hook: React.FC = () => {
+  const c = useExplainerTheme();
   const frame = useCurrentFrame();
   const scene = getScene("01-hook");
 
-  const alertCue = cueFrame(scene, /alert/i, 0.03);
-  const openCue = cueFrame(scene, /open/i, 0.14);
-  const fixCue = cueFrame(scene, /fix/i, 0.34);
-  const opensCue = cueFrame(scene, /opens/i, 0.4);
-  const mergeCue = cueFrame(scene, /merge/i, 0.49);
-  const redCue = cueFrame(scene, /red/i, 0.6);
-  const nudgeCue = cueFrame(scene, /nudge/i, 0.67);
-  const imperativeCue = cueFrame(scene, /imperative/i, 0.73);
-  const stuckCue = cueFrame(scene, /stuck/i, 0.84);
-  const orchCue = cueFrame(scene, /orchestrator/i, 0.89);
+  const failsCue = cueFrame(scene, /fails/i, 0.04);
+  const openCue = cueFrame(scene, /open/i, 0.12);
+  const brokenCue = cueFrame(scene, /broken/i, 0.25);
+  const redCue = cueFrame(scene, /Red/i, 0.30);
+  const automationsCue = cueFrame(scene, /automations/i, 0.38);
+  const twelveHoursCue = cueFrame(scene, /twelve/i, 0.48, 0);
+  const blockedCue = cueFrame(scene, /blocked/i, 0.67);
+  const multiplyCue = cueFrame(scene, /Multiply/i, 0.77);
+  const unbearableCue = cueFrame(scene, /unbearable/i, 0.90);
 
-  const alertProgress = interpolate(frame, [alertCue - 2, alertCue + 10], [0, 1], {
+  const sidebarThreads = [
+    { name: "gh-green-loop", meta: "12h · 48 msgs", status: "blocked?", color: c.coral },
+    { name: "marketing-loop", meta: "9h · 31 msgs", status: "running?", color: c.amber },
+    { name: "checkout-500", meta: "6h · 19 msgs", status: "waiting?", color: c.coral },
+    { name: "stripe-sync", meta: "11h · 27 msgs", status: "resolved?", color: c.muted },
+    { name: "billing-webhooks", meta: "8h · 14 msgs", status: "blocked?", color: c.amber },
+    { name: "seo-audit-loop", meta: "12h · 52 msgs", status: "running?", color: c.muted },
+    { name: "onboarding-fix", meta: "5h · 11 msgs", status: "waiting?", color: c.coral },
+  ];
+
+  const alertProgress = interpolate(frame, [failsCue - 2, failsCue + 10], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
 
-  const windowOpacity = interpolate(frame, [0, 12], [0.88, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-    easing: CALM_SHARP,
-  });
-
-  const isMerged = frame >= mergeCue;
-  const ciRedProgress = interpolate(frame, [redCue - 8, redCue + 6], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-    easing: CALM_SHARP,
-  });
-  const isCiRed = ciRedProgress > 0.35;
-
-  const agentReply2Frame = nudgeCue + 18;
-
-  const scrollY = interpolate(
+  const scrollWallY = interpolate(
     frame,
-    [nudgeCue - 6, nudgeCue + 12, agentReply2Frame, agentReply2Frame + 14],
-    [0, 56, 56, 118],
+    [twelveHoursCue - 6, blockedCue + 16],
+    [0, 128],
     {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
@@ -127,394 +118,379 @@ export const Scene01Hook: React.FC = () => {
     },
   );
 
-  // Recede chat smoothly on "That's imperative AI. You're stuck playing the orchestrator."
-  const recede = interpolate(frame, [imperativeCue + 12, stuckCue + 6], [0, 1], {
+  const recede = interpolate(frame, [multiplyCue + 4, unbearableCue - 4], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
-  const chatOpacity = windowOpacity * interpolate(recede, [0, 1], [1, 0.14]);
-  const chatScale = interpolate(recede, [0, 1], [1, 0.95]);
+  const wallOpacity = interpolate(recede, [0, 1], [1, 0.14]);
+  const wallScale = interpolate(recede, [0, 1], [1, 0.95]);
 
-  const thesisOpacity = interpolate(frame, [imperativeCue + 16, stuckCue + 10], [0, 1], {
+  const thesisOpacity = interpolate(frame, [multiplyCue + 10, unbearableCue], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
-  const thesisY = interpolate(frame, [imperativeCue + 16, stuckCue + 10], [22, 0], {
+  const thesisY = interpolate(frame, [multiplyCue + 10, unbearableCue], [22, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
 
-  const typingHint =
-    frame >= openCue && frame < fixCue - 2
-      ? "There's an exception in production, fix it..."
-      : frame >= nudgeCue - 12 && frame < nudgeCue - 2
-        ? "CI is still red..."
-        : "Message AI agent...";
-
-  const showNudgeBadge = frame >= nudgeCue;
-  const badgeText = showNudgeBadge
-    ? "3 NUDGES · WAITING ON YOU"
-    : isCiRed
-      ? "CI STILL RED · SILENT"
-      : isMerged
-        ? "PR #418 MERGED"
-        : frame >= opensCue
-          ? "PR #418 OPENED"
-          : "1 PROD ALERT";
-
-  const badgeColor =
-    showNudgeBadge || isCiRed
-      ? COLORS.coral
-      : frame >= opensCue
-        ? COLORS.emerald
-        : COLORS.amber;
-
-  const badgeBg =
-    showNudgeBadge || isCiRed
-      ? "rgba(244, 63, 94, 0.14)"
-      : frame >= opensCue
-        ? "rgba(52, 211, 153, 0.14)"
-        : "rgba(245, 158, 11, 0.14)";
+  const isRedAgain = frame >= brokenCue - 4;
 
   return (
     <SceneCanvas scene={scene} chapterIndex={1} chapterTotal={5}>
       <Sequence from={scene.leadInFrames}>
         <Audio src={staticFile(scene.audio)} volume={1} />
       </Sequence>
-      <Sequence from={Math.max(0, alertCue)}>
+      <Sequence from={Math.max(0, failsCue)}>
         <Audio src={staticFile(TIMING.sfx.alert)} volume={0.28} />
       </Sequence>
-      <Sequence from={Math.max(0, openCue + 12)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.26} />
-      </Sequence>
-      <Sequence from={Math.max(0, opensCue)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.26} />
-      </Sequence>
-      <Sequence from={Math.max(0, mergeCue)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.24} />
+      <Sequence from={Math.max(0, openCue + 8)}>
+        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.25} />
       </Sequence>
       <Sequence from={Math.max(0, redCue - 4)}>
-        <Audio src={staticFile(TIMING.sfx.alert)} volume={0.3} />
+        <Audio src={staticFile(TIMING.sfx.alert)} volume={0.28} />
       </Sequence>
-      <Sequence from={Math.max(0, nudgeCue - 4)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.28} />
+      <Sequence from={Math.max(0, automationsCue - 2)}>
+        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.26} />
       </Sequence>
-      <Sequence from={Math.max(0, imperativeCue + 12)}>
+      <Sequence from={Math.max(0, blockedCue - 2)}>
+        <Audio src={staticFile(TIMING.sfx.alert)} volume={0.28} />
+      </Sequence>
+      <Sequence from={Math.max(0, multiplyCue + 4)}>
         <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.24} />
       </Sequence>
 
-      {/* Main animated AI Chat window */}
-      <div
-        style={{
-          position: "relative",
-          width: 1120,
-          height: 676,
-          borderRadius: 24,
-          backgroundColor: "#151921",
-          border: "1.5px solid rgba(244, 241, 234, 0.14)",
-          boxShadow: "0 30px 90px rgba(0, 0, 0, 0.5)",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-          opacity: chatOpacity,
-          transform: `scale(${chatScale})`,
-        }}
-      >
-        {/* Top chat window header */}
+      {/* Beat 1A: Manual chat thread nursing a failing GitHub pipeline */}
+      <BeatStage fromFrame={0} toFrame={automationsCue - 4}>
         <div
           style={{
-            height: 60,
-            padding: "0 26px",
-            borderBottom: `1px solid ${COLORS.subtleLine}`,
-            backgroundColor: "rgba(11, 14, 18, 0.65)",
+            width: 1120,
+            height: 670,
+            borderRadius: 20,
+            backgroundColor: c.chatWindowBg,
+            border: `1px solid ${c.subtleLine}`,
+            boxShadow: c.windowShadow,
             display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexShrink: 0,
+            flexDirection: "column",
+            overflow: "hidden",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <div style={{ display: "flex", gap: 8 }}>
-              <span
-                style={{
-                  width: 11,
-                  height: 11,
-                  borderRadius: "50%",
-                  backgroundColor: "rgba(244, 63, 94, 0.55)",
-                }}
-              />
-              <span
-                style={{
-                  width: 11,
-                  height: 11,
-                  borderRadius: "50%",
-                  backgroundColor: "rgba(245, 158, 11, 0.55)",
-                }}
-              />
-              <span
-                style={{
-                  width: 11,
-                  height: 11,
-                  borderRadius: "50%",
-                  backgroundColor: "rgba(52, 211, 153, 0.55)",
-                }}
-              />
-            </div>
-            <span
-              style={{
-                fontSize: 19,
-                fontWeight: 600,
-                color: COLORS.ink,
-                letterSpacing: "-0.01em",
-              }}
-            >
-              AI Coding Chat
-            </span>
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontSize: 14,
-                color: COLORS.muted,
-              }}
-            >
-              #prod-checkout-500
-            </span>
-          </div>
-
           <div
             style={{
+              height: 58,
+              padding: "0 24px",
+              borderBottom: `1px solid ${c.hairline}`,
+              backgroundColor: c.chatHeaderBg,
               display: "flex",
               alignItems: "center",
-              gap: 8,
-              padding: "6px 14px",
-              borderRadius: 999,
-              backgroundColor: badgeBg,
-              border: `1px solid ${badgeColor}55`,
-              fontFamily: FONTS.mono,
-              fontSize: 13,
-              fontWeight: 600,
-              letterSpacing: "0.08em",
-              color: badgeColor,
+              justifyContent: "space-between",
+              flexShrink: 0,
             }}
           >
-            <span
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: "50%",
-                backgroundColor: badgeColor,
-              }}
-            />
-            {badgeText}
-          </div>
-        </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+              <div style={{ display: "flex", gap: 8 }}>
+                <span style={{ width: 11, height: 11, borderRadius: "50%", backgroundColor: "rgba(244, 63, 94, 0.65)" }} />
+                <span style={{ width: 11, height: 11, borderRadius: "50%", backgroundColor: "rgba(245, 158, 11, 0.65)" }} />
+                <span style={{ width: 11, height: 11, borderRadius: "50%", backgroundColor: "rgba(52, 211, 153, 0.65)" }} />
+              </div>
+              <span style={{ fontSize: 18, fontWeight: 600, color: c.ink }}>
+                Chat Thread
+              </span>
+              <span style={{ fontFamily: FONTS.mono, fontSize: 14, color: c.muted }}>
+                #ci-checkout-fix
+              </span>
+            </div>
 
-        {/* Pinned Inbox Alert Banner */}
-        <div
-          style={{
-            margin: "16px 26px 0 26px",
-            padding: "12px 18px",
-            borderRadius: 14,
-            backgroundColor: "rgba(244, 63, 94, 0.1)",
-            border: "1px solid rgba(244, 63, 94, 0.34)",
-            borderLeft: `4px solid ${COLORS.coral}`,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexShrink: 0,
-            opacity: alertProgress,
-            transform: `translateY(${interpolate(alertProgress, [0, 1], [-12, 0])}px)`,
-          }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-            <span
+            <div
               style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "5px 13px",
+                borderRadius: 999,
+                backgroundColor: isRedAgain ? c.coralSoft : c.amberSoft,
+                border: `1px solid ${isRedAgain ? c.coralBorder : c.amberBorder}`,
                 fontFamily: FONTS.mono,
-                fontSize: 12,
+                fontSize: 13,
                 fontWeight: 600,
-                letterSpacing: "0.12em",
-                color: COLORS.coral,
+                color: isRedAgain ? c.coral : c.amber,
               }}
             >
-              INBOX ALERT · PROD-API
-            </span>
-            <span
-              style={{
-                fontSize: 19,
-                fontWeight: 600,
-                color: COLORS.ink,
-              }}
-            >
-              500 Internal Server Error on /api/checkout — error rate spiked to 12%
-            </span>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  backgroundColor: isRedAgain ? c.coral : c.amber,
+                }}
+              />
+              {isRedAgain ? "STILL BROKEN · RED AGAIN" : "PIPELINE FAILED"}
+            </div>
           </div>
-          <span
-            style={{
-              fontFamily: FONTS.mono,
-              fontSize: 14,
-              color: COLORS.muted,
-            }}
-          >
-            14:02
-          </span>
-        </div>
 
-        {/* Scrolling Chat Message Viewport */}
-        <div
-          style={{
-            flex: 1,
-            overflow: "hidden",
-            padding: "16px 28px 12px 28px",
-            position: "relative",
-          }}
-        >
           <div
             style={{
+              margin: "16px 24px 0 24px",
+              padding: "12px 18px",
+              borderRadius: 14,
+              backgroundColor: c.coralSoft,
+              border: `1px solid ${c.coralBorder}`,
+              borderLeft: `4px solid ${c.coral}`,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              opacity: alertProgress,
+              transform: `translateY(${interpolate(alertProgress, [0, 1], [-10, 0])}px)`,
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <span style={{ fontFamily: FONTS.mono, fontSize: 12, fontWeight: 600, letterSpacing: "0.12em", color: c.coral }}>
+                GITHUB ACTIONS · MAIN FAILED
+              </span>
+              <span style={{ fontSize: 18, fontWeight: 600, color: c.ink }}>
+                Checkout integration suite failed on PR #418
+              </span>
+            </div>
+            <span style={{ fontFamily: FONTS.mono, fontSize: 13, color: c.muted }}>
+              14:02
+            </span>
+          </div>
+
+          <div
+            style={{
+              flex: 1,
+              padding: "18px 26px",
               display: "flex",
               flexDirection: "column",
-              gap: 13,
-              transform: `translateY(-${scrollY}px)`,
+              gap: 14,
             }}
           >
-            {/* Message 1: User asks agent to fix bug */}
-            <ChatBubble
-              role="user"
-              sender="YOU"
-              time="14:02"
-              enterFrame={openCue + 10}
-              frame={frame}
-            >
-              There&apos;s an exception in production on /api/checkout. Fix it.
+            <ChatBubble role="user" sender="YOU" time="14:03" enterFrame={openCue} frame={frame}>
+              GitHub pipeline is failing on checkout. Fix it.
             </ChatBubble>
 
-            {/* Message 2: Agent opens PR -> User merges -> CI stays red */}
-            <ChatBubble
-              role="agent"
-              sender="AI AGENT"
-              time="14:04"
-              enterFrame={opensCue - 2}
-              frame={frame}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 11 }}>
-                <span>Opened PR #418 to patch the null check in checkout.ts.</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                  <span
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontSize: 15,
-                      fontWeight: 600,
-                      padding: "5px 12px",
-                      borderRadius: 8,
-                      backgroundColor: isMerged
-                        ? "rgba(167, 139, 250, 0.16)"
-                        : "rgba(52, 211, 153, 0.14)",
-                      border: `1px solid ${
-                        isMerged ? "rgba(167, 139, 250, 0.45)" : "rgba(52, 211, 153, 0.35)"
-                      }`,
-                      color: isMerged ? "#C4B5FD" : COLORS.emerald,
-                    }}
-                  >
-                    {isMerged ? "✓ PR #418 · Merged by you" : "PR #418 · Open"}
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontSize: 15,
-                      fontWeight: 600,
-                      padding: "5px 12px",
-                      borderRadius: 8,
-                      backgroundColor: isCiRed
-                        ? "rgba(244, 63, 94, 0.18)"
-                        : "rgba(244, 241, 234, 0.08)",
-                      border: `1px solid ${
-                        isCiRed ? "rgba(244, 63, 94, 0.55)" : "rgba(244, 241, 234, 0.16)"
-                      }`,
-                      color: isCiRed ? COLORS.coral : COLORS.muted,
-                    }}
-                  >
-                    {isCiRed ? "✕ CI Still Red · 2 tests failing" : "○ CI Checks running..."}
-                  </span>
-                  {isCiRed && (
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontSize: 14,
-                        color: COLORS.muted,
-                        opacity: ciRedProgress,
-                      }}
-                    >
-                      20m elapsed · silent
-                    </span>
-                  )}
-                </div>
-              </div>
+            <ChatBubble role="agent" sender="AGENT" time="14:06" enterFrame={openCue + 24} frame={frame}>
+              Pushed a patch to main. Tests should pass now.
             </ChatBubble>
 
-            {/* Message 3: User nudges again */}
-            <ChatBubble
-              role="user"
-              sender="YOU"
-              time="14:24"
-              enterFrame={nudgeCue - 6}
-              frame={frame}
-            >
-              CI is still red. Can you fix the failing tests and re-run?
+            <ChatBubble role="user" sender="YOU" time="14:19" enterFrame={brokenCue - 4} frame={frame}>
+              Still broken. Pipeline is red again, look at the logs.
             </ChatBubble>
 
-            {/* Message 4: Agent stalls */}
-            <ChatBubble
-              role="agent"
-              sender="AI AGENT"
-              time="14:25"
-              enterFrame={agentReply2Frame}
-              frame={frame}
-            >
-              Good catch! Looking at the test logs now...
+            <ChatBubble role="agent" sender="AGENT" time="14:20" enterFrame={redCue + 6} frame={frame}>
+              Good catch, checking the second failure now...
             </ChatBubble>
           </div>
         </div>
+      </BeatStage>
 
-        {/* Bottom Chat Input Composer */}
+      {/* Beat 1B: Flat sidebar across 12 projects + 12h scroll wall */}
+      <BeatStage fromFrame={automationsCue - 2}>
         <div
           style={{
-            height: 58,
-            padding: "0 24px",
-            borderTop: `1px solid ${COLORS.subtleLine}`,
-            backgroundColor: "rgba(11, 14, 18, 0.72)",
+            position: "relative",
+            width: 1260,
+            height: 690,
+            borderRadius: 20,
+            backgroundColor: c.chatWindowBg,
+            border: `1px solid ${c.subtleLine}`,
+            boxShadow: c.windowShadow,
             display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexShrink: 0,
+            overflow: "hidden",
+            opacity: wallOpacity,
+            transform: `scale(${wallScale})`,
           }}
         >
-          <span
-            style={{
-              fontSize: 18,
-              color:
-                typingHint === "Message AI agent..." ? COLORS.muted : COLORS.inkSoft,
-            }}
-          >
-            {typingHint}
-          </span>
+          {/* Left flat thread sidebar */}
           <div
             style={{
-              padding: "6px 14px",
-              borderRadius: 10,
-              backgroundColor: "rgba(244, 241, 234, 0.08)",
-              fontFamily: FONTS.mono,
-              fontSize: 14,
-              color: COLORS.muted,
+              width: 390,
+              borderRight: `1px solid ${c.hairline}`,
+              backgroundColor: c.chatHeaderBg,
+              padding: "20px 18px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+              flexShrink: 0,
             }}
           >
-            SEND ↵
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 6px 8px 6px" }}>
+              <span style={{ fontFamily: FONTS.mono, fontSize: 13, fontWeight: 600, letterSpacing: "0.1em", color: c.inkSoft }}>
+                ALL THREADS
+              </span>
+              <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.coral, fontWeight: 600 }}>
+                12 PROJECTS
+              </span>
+            </div>
+
+            {sidebarThreads.map((t, idx) => {
+              const rowOp = interpolate(
+                frame,
+                [automationsCue + idx * 4, automationsCue + idx * 4 + 10],
+                [0, 1],
+                { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
+              );
+              const isSelected = idx === 0;
+              return (
+                <div
+                  key={t.name}
+                  style={{
+                    opacity: rowOp,
+                    padding: "10px 12px",
+                    borderRadius: 11,
+                    backgroundColor: isSelected ? c.bg : c.surface,
+                    border: `1px solid ${isSelected ? c.coralBorder : c.subtleLine}`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                    <span style={{ fontFamily: FONTS.mono, fontSize: 14, fontWeight: 600, color: c.ink }}>
+                      {t.name}
+                    </span>
+                    <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.muted }}>
+                      {t.meta}
+                    </span>
+                  </div>
+                  <span
+                    style={{
+                      fontFamily: FONTS.mono,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: "3px 8px",
+                      borderRadius: 999,
+                      backgroundColor: c.chipBg,
+                      color: t.color,
+                    }}
+                  >
+                    {t.status}
+                  </span>
+                </div>
+              );
+            })}
+
+            <div
+              style={{
+                marginTop: 2,
+                padding: "8px 12px",
+                fontFamily: FONTS.mono,
+                fontSize: 12,
+                color: c.muted,
+                textAlign: "center",
+                borderTop: `1px dashed ${c.subtleLine}`,
+              }}
+            >
+              + 34 more automation threads...
+            </div>
+          </div>
+
+          {/* Right pane: 12-hour scroll wall */}
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            <div
+              style={{
+                height: 58,
+                padding: "0 24px",
+                borderBottom: `1px solid ${c.hairline}`,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <span style={{ fontFamily: FONTS.mono, fontSize: 15, fontWeight: 600, color: c.ink }}>
+                gh-green-loop · 48 unread messages (12h)
+              </span>
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  padding: "4px 11px",
+                  borderRadius: 999,
+                  backgroundColor: frame >= blockedCue - 4 ? c.coralSoft : c.amberSoft,
+                  color: frame >= blockedCue - 4 ? c.coral : c.amber,
+                }}
+              >
+                {frame >= blockedCue - 4 ? "WORKING OR BLOCKED?" : "AUTOMATION LOOP"}
+              </span>
+            </div>
+
+            <div style={{ flex: 1, overflow: "hidden", padding: "18px 24px", position: "relative" }}>
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 12,
+                  transform: `translateY(-${scrollWallY}px)`,
+                }}
+              >
+                {[
+                  { t: "02:14", msg: "Automation triggered: CI failed on commit 91c4e2. Retrying build..." },
+                  { t: "04:40", msg: "Opened PR #421. Lint passed, 2 snapshot tests failed." },
+                  { t: "06:18", msg: "Rebased branch. Waiting on staging deploy webhook." },
+                  { t: "08:52", msg: "Rate limit hit on Stripe test sandbox. Switched fixture." },
+                  { t: "10:15", msg: "Question: should I revert the schema tweak or update the test?" },
+                  { t: "11:44", msg: "Checking build queue again... (still running or waiting on you?)" },
+                ].map((item) => (
+                  <div
+                    key={item.t}
+                    style={{
+                      padding: "12px 16px",
+                      borderRadius: 12,
+                      backgroundColor: item.t === "10:15" ? c.amberSoft : c.surface,
+                      border: `1px solid ${item.t === "10:15" ? c.amberBorder : c.subtleLine}`,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                    }}
+                  >
+                    <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: item.t === "10:15" ? c.amber : c.muted }}>
+                      AGENT · {item.t}
+                    </span>
+                    <span style={{ fontSize: 18, color: c.ink, lineHeight: 1.35 }}>
+                      {item.msg}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div
+              style={{
+                height: 58,
+                padding: "0 24px",
+                borderTop: `1px solid ${c.hairline}`,
+                backgroundColor: c.chatHeaderBg,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <span style={{ fontSize: 17, color: c.inkSoft }}>
+                Summarize what happened in the last 12 hours...
+              </span>
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontSize: 13,
+                  color: c.muted,
+                  padding: "5px 12px",
+                  borderRadius: 8,
+                  backgroundColor: c.chipBg,
+                }}
+              >
+                SEND ↵
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      </BeatStage>
 
-      {/* Punchline overlay as chat recedes on "You're stuck playing the orchestrator." */}
+      {/* Punchline overlay */}
       {thesisOpacity > 0.01 && (
         <div
           style={{
@@ -538,25 +514,25 @@ export const Scene01Hook: React.FC = () => {
               fontWeight: 600,
               letterSpacing: "0.18em",
               textTransform: "uppercase",
-              color: COLORS.amber,
+              color: c.amber,
             }}
           >
-            IMPERATIVE AI
+            12 PROJECTS · FLAT THREAD LIST
           </span>
           <div
             style={{
-              fontSize: 66,
+              fontSize: 64,
               fontWeight: 700,
               lineHeight: 1.14,
               letterSpacing: "-0.03em",
-              color: COLORS.ink,
-              textShadow: "0 12px 42px rgba(11, 14, 18, 0.95)",
-              maxWidth: 980,
+              color: c.ink,
+              textShadow: c.thesisShadow,
+              maxWidth: 1000,
             }}
           >
-            You&apos;re stuck playing
+            Thread lifecycles shouldn&apos;t be
             <br />
-            the <span style={{ color: COLORS.coral }}>orchestrator</span>.
+            <span style={{ color: c.coral }}>your job</span>.
           </div>
         </div>
       )}

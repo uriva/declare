@@ -1,12 +1,10 @@
 import React from "react";
 import {
   AbsoluteFill,
-  Img,
   interpolate,
-  staticFile,
   useCurrentFrame,
 } from "remotion";
-import { CALM_SHARP, COLORS, FONTS } from "../theme";
+import { CALM_SHARP, FONTS, useExplainerTheme } from "../theme";
 import { buildCaptionChunks, SceneTiming } from "../timing";
 
 export const SceneCanvas: React.FC<{
@@ -15,22 +13,21 @@ export const SceneCanvas: React.FC<{
   chapterTotal: number;
   children: React.ReactNode;
 }> = ({ scene, chapterIndex, chapterTotal, children }) => {
+  const c = useExplainerTheme();
   return (
     <AbsoluteFill
       style={{
-        backgroundColor: COLORS.bg,
+        backgroundColor: c.canvasBg,
         fontFamily: FONTS.sans,
-        color: COLORS.ink,
+        color: c.ink,
         overflow: "hidden",
       }}
     >
-      {/* Ultra-subtle radial ambient depth */}
       <div
         style={{
           position: "absolute",
           inset: 0,
-          background:
-            "radial-gradient(ellipse 68% 58% at 50% 45%, rgba(52, 211, 153, 0.045) 0%, rgba(17, 20, 25, 0) 72%)",
+          background: c.radialGlow,
           pointerEvents: "none",
         }}
       />
@@ -39,7 +36,7 @@ export const SceneCanvas: React.FC<{
       <div
         style={{
           position: "absolute",
-          top: 38,
+          top: 34,
           left: 56,
           display: "flex",
           alignItems: "center",
@@ -47,12 +44,12 @@ export const SceneCanvas: React.FC<{
           fontFamily: FONTS.mono,
           fontSize: 16,
           letterSpacing: "0.14em",
-          color: COLORS.muted,
+          color: c.muted,
           textTransform: "uppercase",
-          opacity: 0.72,
+          opacity: 0.78,
         }}
       >
-        <span style={{ color: COLORS.emerald }}>
+        <span style={{ color: c.emerald }}>
           {String(chapterIndex).padStart(2, "0")}
         </span>
         <span style={{ opacity: 0.4 }}>/</span>
@@ -61,14 +58,14 @@ export const SceneCanvas: React.FC<{
         <span>{scene.title}</span>
       </div>
 
-      {/* Dedicated upper-middle visual stage (never overlaps caption safe zone) */}
+      {/* Dedicated upper-middle visual stage */}
       <div
         style={{
           position: "absolute",
-          top: 86,
-          left: 80,
-          right: 80,
-          bottom: 168,
+          top: 78,
+          left: 64,
+          right: 64,
+          bottom: 152,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -139,76 +136,12 @@ export const BeatStage: React.FC<{
   );
 };
 
-export const FeatheredIllustration: React.FC<{
-  src: string;
-  startFrame: number;
-  durationFrames: number;
-  maxWidth?: number;
-  maxHeight?: number;
-}> = ({ src, startFrame, durationFrames, maxWidth = 1120, maxHeight = 640 }) => {
-  const frame = useCurrentFrame();
-  const scale = interpolate(
-    frame,
-    [startFrame, startFrame + Math.max(durationFrames, 60)],
-    [1.0, 1.042],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
-
-  return (
-    <div
-      style={{
-        width: maxWidth,
-        height: maxHeight,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        overflow: "hidden",
-        borderRadius: 28,
-        mixBlendMode: "lighten",
-        maskImage:
-          "radial-gradient(ellipse 68% 66% at 50% 50%, black 44%, transparent 92%)",
-        WebkitMaskImage:
-          "radial-gradient(ellipse 68% 66% at 50% 50%, black 44%, transparent 92%)",
-      }}
-    >
-      <Img
-        src={staticFile(src)}
-        style={{
-          width: "100%",
-          height: "100%",
-          objectFit: "contain",
-          transform: `scale(${scale})`,
-        }}
-      />
-    </div>
-  );
-};
-
-export const WhisperLabel: React.FC<{
-  text: string;
-  accent?: string;
-  marginTop?: number;
-}> = ({ text, accent = COLORS.muted, marginTop = 18 }) => (
-  <div
-    style={{
-      marginTop,
-      fontFamily: FONTS.mono,
-      fontSize: 18,
-      fontWeight: 500,
-      letterSpacing: "0.14em",
-      textTransform: "uppercase",
-      color: accent,
-    }}
-  >
-    {text}
-  </div>
-);
-
 export const CaptionBar: React.FC<{ scene: SceneTiming }> = ({ scene }) => {
+  const c = useExplainerTheme();
   const frame = useCurrentFrame();
   const chunks = React.useMemo(() => buildCaptionChunks(scene.words), [scene.words]);
   const activeChunk = chunks.find(
-    (c) => frame >= c.startFrame - 2 && frame <= c.endFrame,
+    (ch) => frame >= ch.startFrame - 2 && frame <= ch.endFrame,
   );
   if (!activeChunk) return null;
 
@@ -234,8 +167,9 @@ export const CaptionBar: React.FC<{ scene: SceneTiming }> = ({ scene }) => {
     >
       <div
         style={{
-          backgroundColor: "rgba(11, 14, 18, 0.84)",
-          border: `1px solid ${COLORS.subtleLine}`,
+          backgroundColor: c.captionBg,
+          border: `1px solid ${c.subtleLine}`,
+          boxShadow: c.captionShadow,
           borderRadius: 16,
           padding: "13px 28px",
           fontSize: 30,
@@ -253,11 +187,7 @@ export const CaptionBar: React.FC<{ scene: SceneTiming }> = ({ scene }) => {
             <span
               key={`${w.startFrame}-${idx}`}
               style={{
-                color: active
-                  ? COLORS.ink
-                  : spoken
-                    ? COLORS.inkSoft
-                    : COLORS.muted,
+                color: active ? c.ink : spoken ? c.inkSoft : c.muted,
                 transition: "color 80ms linear",
               }}
             >

@@ -15,6 +15,11 @@ export const HOW_IT_WORKS_PATH = "/how-it-works";
 export const isHowItWorksPath = (pathname: string): boolean =>
   pathname.replace(/\/+$/, "") === HOW_IT_WORKS_PATH;
 
+export const BLOG_PATH = "/blog";
+
+export const isBlogPath = (pathname: string): boolean =>
+  pathname.replace(/\/+$/, "") === BLOG_PATH;
+
 export const ASSIGNED_ISSUES_PATH = "/issues";
 
 export const isAssignedIssuesPath = (pathname: string): boolean =>

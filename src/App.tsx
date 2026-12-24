@@ -79,9 +79,11 @@ import {
   ASSIGNED_ISSUES_PATH,
   buildIssuePath,
   buildProjectPath,
+  BLOG_PATH,
   HIGHLIGHTS_FEED_PATH,
   HOW_IT_WORKS_PATH,
   isAssignedIssuesPath,
+  isBlogPath,
   isHighlightsFeedPath,
   isHowItWorksPath,
   isLandingPagePath,
@@ -95,6 +97,7 @@ import {
 import { groupUnreadIdsByProject } from "./lib/assignedIssues";
 import { LoginView } from "./components/LoginView";
 import { HowItWorksView } from "./components/HowItWorksView";
+import { BlogView } from "./components/BlogView";
 import { PublicMoviePage } from "./components/PublicMoviePage";
 import {
   AssignedIssuesPage,
@@ -202,6 +205,11 @@ export const App = () => {
   const [isHowItWorks, setIsHowItWorks] = useState<boolean>(() =>
     typeof window !== "undefined"
       ? isHowItWorksPath(window.location.pathname)
+      : false,
+  );
+  const [isBlog, setIsBlog] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? isBlogPath(window.location.pathname)
       : false,
   );
   const [isLandingPage, setIsLandingPage] = useState<boolean>(() =>
@@ -344,6 +352,7 @@ export const App = () => {
     if (
       authState !== "authed" ||
       isHowItWorks ||
+      isBlog ||
       isLandingPage ||
       publicMovieToken ||
       (!selectedId && projects.length === 0)
@@ -359,7 +368,7 @@ export const App = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [authState, isHowItWorks, isLandingPage, publicMovieToken, selectedId, projects.length]);
+  }, [authState, isHowItWorks, isBlog, isLandingPage, publicMovieToken, selectedId, projects.length]);
 
   useEffect(() => {
     if (!showMobileMenu) return;
@@ -552,10 +561,17 @@ export const App = () => {
       setPublicMovieToken(nextMovieToken);
       if (nextMovieToken) {
         setIsHowItWorks(false);
+        setIsBlog(false);
         setIsLandingPage(false);
         setIsCrossProjectView(false);
         return;
       }
+      if (isBlogPath(window.location.pathname)) {
+        setIsBlog(true);
+        setIsHowItWorks(false);
+        return;
+      }
+      setIsBlog(false);
       if (isHowItWorksPath(window.location.pathname)) {
         setIsHowItWorks(true);
         return;
@@ -617,6 +633,7 @@ export const App = () => {
     if (
       publicMovieToken ||
       isHowItWorks ||
+      isBlog ||
       isLandingPage ||
       isCrossProjectView ||
       authState !== "authed" ||
@@ -633,6 +650,7 @@ export const App = () => {
   }, [
     publicMovieToken,
     isHowItWorks,
+    isBlog,
     isLandingPage,
     isCrossProjectView,
     authState,
@@ -1672,6 +1690,7 @@ export const App = () => {
       window.scrollTo(0, 0);
     }
     setIsHowItWorks(false);
+    setIsBlog(false);
     setIsLandingPage(true);
   };
 
@@ -1691,11 +1710,32 @@ export const App = () => {
       trackPageview(HOW_IT_WORKS_PATH);
       window.scrollTo(0, 0);
     }
+    setIsBlog(false);
     setIsHowItWorks(true);
   };
 
   const closeHowItWorks = () => {
     setIsHowItWorks(false);
+    if (typeof window !== "undefined") {
+      const target = isLandingPage ? LANDING_PAGE_PATH : resolveWorkspacePath();
+      window.history.pushState(null, "", target);
+      trackPageview(target);
+      window.scrollTo(0, 0);
+    }
+  };
+
+  const openBlog = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", BLOG_PATH);
+      trackPageview(BLOG_PATH);
+      window.scrollTo(0, 0);
+    }
+    setIsHowItWorks(false);
+    setIsBlog(true);
+  };
+
+  const closeBlog = () => {
+    setIsBlog(false);
     if (typeof window !== "undefined") {
       const target = isLandingPage ? LANDING_PAGE_PATH : resolveWorkspacePath();
       window.history.pushState(null, "", target);
@@ -1713,6 +1753,7 @@ export const App = () => {
       authState !== "authed" ||
       publicMovieToken ||
       isHowItWorks ||
+      isBlog ||
       isLandingPage ||
       isCrossProjectView ||
       !detail ||
@@ -1744,6 +1785,7 @@ export const App = () => {
     authState,
     publicMovieToken,
     isHowItWorks,
+    isBlog,
     isLandingPage,
     isCrossProjectView,
     detail,
@@ -1782,12 +1824,25 @@ export const App = () => {
     );
   }
 
+  if (isBlog) {
+    return (
+      <BlogView
+        isAuthed={authState === "authed"}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onOpenHowItWorks={openHowItWorks}
+        onBack={closeBlog}
+      />
+    );
+  }
+
   if (isHowItWorks) {
     return (
       <HowItWorksView
         isAuthed={authState === "authed"}
         theme={theme}
         onToggleTheme={toggleTheme}
+        onOpenBlog={openBlog}
         onBack={closeHowItWorks}
       />
     );
@@ -1801,6 +1856,7 @@ export const App = () => {
         isAuthed={authState === "authed"}
         userEmail={userEmail}
         onOpenWorkspace={closeLandingPage}
+        onOpenBlog={openBlog}
         onOpenHowItWorks={openHowItWorks}
         onAuthenticated={(email) => {
           identifyAnalyticsUser(email);
@@ -1836,6 +1892,7 @@ export const App = () => {
       <LoginView
         theme={theme}
         onToggleTheme={toggleTheme}
+        onOpenBlog={openBlog}
         onOpenHowItWorks={openHowItWorks}
         onAuthenticated={(email) => {
           identifyAnalyticsUser(email);

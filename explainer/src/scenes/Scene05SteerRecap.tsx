@@ -1,56 +1,60 @@
 import React from "react";
 import { Audio, interpolate, Sequence, staticFile, useCurrentFrame } from "remotion";
 import { BeatStage, SceneCanvas } from "../components/CanvasPrimitives";
-import { DeclareWindow, StatusPill } from "../components/DeclareWindow";
-import { CALM_SHARP, COLORS, FONTS } from "../theme";
+import { DeclareWindow } from "../components/DeclareWindow";
+import { CALM_SHARP, FONTS, useExplainerTheme } from "../theme";
 import { cueFrame, getScene, TIMING } from "../timing";
 
-const DIRECTIVE = "Focus on checkout drop-off this week";
+const DIRECTIVE = "Add EU pricing tier and track checkout drop-off";
 
-const RECAP_CARDS = [
+const LOG_ENTRIES = [
   {
-    label: "PROD 500 ERRORS",
-    before: "12%",
-    after: "0%",
-    delta: "RESOLVED · PR #419",
-    color: COLORS.emerald,
+    time: "08:14 AM",
+    actor: "claire",
+    action: "agent.finished",
+    text: "Merged PR #419 fixing checkout 500s, verified 0% errors in prod, and added EU pricing research to issue #107.",
   },
   {
-    label: "P95 API LATENCY",
-    before: "6.2s",
-    after: "1.8s",
-    delta: "UNDER 5S CONSTRAINT",
-    color: COLORS.emerald,
+    time: "07:50 AM",
+    actor: "claire",
+    action: "doc.updated",
+    text: "Updated # Goals and # Strategy (v15) with EU pricing target and embedded live checkout drop-off funnel.",
   },
   {
-    label: "CHECKOUT CONVERSION",
-    before: "4.5%",
-    after: "4.75%",
-    delta: "+5.5% WEEK OVER WEEK",
-    color: COLORS.amber,
+    time: "06:12 AM",
+    actor: "claire",
+    action: "issue.closed",
+    text: "Closed #104 with verified receipt (PR #419 merged, CI 14/14 green, p95 latency 1.8s under 5s constraint).",
   },
 ] as const;
 
+const USAGE_BARS = [
+  { label: "21:00", cached: 12, uncached: 4 },
+  { label: "00:00", cached: 4, uncached: 2 },
+  { label: "03:00", cached: 86, uncached: 20 },
+  { label: "06:00", cached: 24, uncached: 8 },
+  { label: "09:00", cached: 42, uncached: 12 },
+  { label: "12:00", cached: 16, uncached: 6 },
+  { label: "Now", cached: 8, uncached: 3 },
+] as const;
+
 export const Scene05SteerRecap: React.FC = () => {
+  const c = useExplainerTheme();
   const frame = useCurrentFrame();
   const scene = getScene("05-steer-and-recap");
 
-  const ctrlCue = cueFrame(scene, /Control/i, 0.19);
-  const typeCue = cueFrame(scene, /type/i, 0.23);
-  const fireCue = cueFrame(scene, /fire/i, 0.29);
-  const comeCue = cueFrame(scene, /Come/i, 0.39);
-  const pickCue = cueFrame(scene, /pick/i, 0.47);
-  const watchCue = cueFrame(scene, /watch/i, 0.54);
-  const stopCue = cueFrame(scene, /Stop/i, 0.73);
-  const declareCue = cueFrame(scene, /^Declare$/i, 0.83);
+  const throwCue = cueFrame(scene, /Throw/i, 0.14);
+  const updatesCue = cueFrame(scene, /updates/i, 0.25);
+  const deepCue = cueFrame(scene, /Deep/i, 0.42);
+  const stopCue = cueFrame(scene, /Stop/i, 0.76);
+  const initiativeCue = cueFrame(scene, /initiative/i, 0.90);
 
-  // Beat 5A: Ctrl+K Command Palette over Declare workspace
-  const keyDip = interpolate(
-    frame,
-    [ctrlCue - 3, ctrlCue + 3, ctrlCue + 9],
-    [0, 5, 0],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const ctrlCue = Math.max(8, throwCue - 10);
+  const typeCue = throwCue;
+  const fireCue = updatesCue;
+  const comeCue = deepCue;
+  const declareCue = Math.max(stopCue + 24, initiativeCue - 24);
+
   const paletteOpen = interpolate(frame, [ctrlCue + 2, ctrlCue + 12], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -63,7 +67,7 @@ export const Scene05SteerRecap: React.FC = () => {
     }),
   );
   const isFired = frame >= fireCue + 10;
-  const paletteDismiss = interpolate(frame, [fireCue + 10, fireCue + 22], [1, 0], {
+  const paletteDismiss = interpolate(frame, [fireCue + 10, fireCue + 20], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
@@ -74,19 +78,12 @@ export const Scene05SteerRecap: React.FC = () => {
     easing: CALM_SHARP,
   });
 
-  // Beat 5B: Weekly Recap Movie Player playback progress
-  const recapProgress = interpolate(frame, [pickCue, stopCue - 12], [0.08, 0.96], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
-
-  // Beat 5C: Closing thesis hold
   const line1Op = interpolate(frame, [stopCue - 2, stopCue + 12], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
-  const line1Dim = interpolate(frame, [declareCue - 2, declareCue + 12], [1, 0.4], {
+  const line1Dim = interpolate(frame, [declareCue - 2, declareCue + 12], [1, 0.42], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
@@ -119,405 +116,392 @@ export const Scene05SteerRecap: React.FC = () => {
         <Audio src={staticFile(TIMING.sfx.confirm)} volume={0.34} />
       </Sequence>
 
-      {/* Beat 5A: Real Declare Ctrl+K Command Palette UI */}
+      {/* Beat 5A: Authentic Declare Ctrl+K Command Palette over State wiki */}
       <BeatStage fromFrame={0} toFrame={comeCue - 4}>
-        <div style={{ position: "relative" }}>
-          <DeclareWindow
-            activeTab="Document"
-            issueCount={0}
-            width={1220}
-            height={668}
-            rightSlot={
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  transform: `translateY(${keyDip}px)`,
-                }}
-              >
-                {["Ctrl", "K"].map((k) => (
-                  <span
-                    key={k}
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontSize: 14,
-                      fontWeight: 600,
-                      padding: "4px 10px",
-                      borderRadius: 7,
-                      border: `1.5px solid ${
-                        frame >= ctrlCue ? COLORS.emerald : "rgba(244, 241, 234, 0.25)"
-                      }`,
-                      backgroundColor:
-                        frame >= ctrlCue
-                          ? "rgba(52, 211, 153, 0.14)"
-                          : "rgba(244, 241, 234, 0.05)",
-                      color: frame >= ctrlCue ? COLORS.emerald : COLORS.ink,
-                    }}
-                  >
-                    {k}
-                  </span>
-                ))}
-              </div>
-            }
-          >
-            {/* Subtle dimmed living spec behind palette */}
-            <div
-              style={{
-                flex: 1,
-                padding: "32px 44px",
-                opacity: interpolate(paletteOpen * paletteDismiss, [0, 1], [0.72, 0.22]),
-                display: "flex",
-                flexDirection: "column",
-                gap: 16,
-              }}
-            >
-              <div style={{ fontSize: 28, fontWeight: 700, color: COLORS.ink }}>
-                # Project Spec — checkout-app
-              </div>
-              <div style={{ fontSize: 19, color: COLORS.inkSoft }}>
-                • No unhandled exceptions in production —{" "}
-                <span style={{ color: COLORS.emerald, fontFamily: FONTS.mono, fontSize: 15 }}>
-                  0% 500s ✓
-                </span>
-              </div>
-              <div style={{ fontSize: 19, color: COLORS.inkSoft }}>
-                • p95 latency stays under 5 seconds —{" "}
-                <span style={{ color: COLORS.emerald, fontFamily: FONTS.mono, fontSize: 15 }}>
-                  1.8s ✓
-                </span>
-              </div>
-              <div style={{ fontSize: 19, color: COLORS.inkSoft }}>
-                • Checkout conversion grows 5% week over week —{" "}
-                <span style={{ color: COLORS.amber, fontFamily: FONTS.mono, fontSize: 15 }}>
-                  watching live SafeScript
-                </span>
-              </div>
-            </div>
-
-            {/* Command Palette Modal */}
-            {paletteOpen > 0.02 && paletteDismiss > 0.02 && (
-              <div
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: `rgba(11, 14, 18, ${0.42 * paletteOpen * paletteDismiss})`,
-                }}
-              >
-                <div
-                  style={{
-                    width: 820,
-                    borderRadius: 18,
-                    backgroundColor: "#11151C",
-                    border: `1.5px solid rgba(52, 211, 153, 0.45)`,
-                    boxShadow: "0 28px 80px rgba(0, 0, 0, 0.65)",
-                    overflow: "hidden",
-                    opacity: paletteOpen * paletteDismiss,
-                    transform: `translateY(${interpolate(paletteOpen, [0, 1], [18, 0])}px) scale(${interpolate(paletteDismiss, [0, 1], [0.96, 1])})`,
-                  }}
-                >
-                  <div
-                    style={{
-                      padding: "20px 24px",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      borderBottom: `1px solid ${COLORS.subtleLine}`,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                      <span
-                        style={{
-                          fontFamily: FONTS.mono,
-                          fontSize: 22,
-                          color: COLORS.emerald,
-                          fontWeight: 700,
-                        }}
-                      >
-                        ›
-                      </span>
-                      <span
-                        style={{
-                          fontSize: 26,
-                          fontWeight: 500,
-                          color: typedCount > 0 ? COLORS.ink : COLORS.muted,
-                        }}
-                      >
-                        {typedCount > 0
-                          ? DIRECTIVE.slice(0, typedCount)
-                          : "Ask Claire about checkout-app..."}
-                        {typedCount > 0 && !isFired && (
-                          <span
-                            style={{
-                              display: "inline-block",
-                              width: 2.5,
-                              height: 26,
-                              marginLeft: 3,
-                              verticalAlign: "-4px",
-                              backgroundColor: COLORS.emerald,
-                              opacity: frame % 16 < 10 ? 1 : 0,
-                            }}
-                          />
-                        )}
-                      </span>
-                    </div>
-
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontSize: 13,
-                        color: COLORS.muted,
-                        padding: "4px 9px",
-                        borderRadius: 7,
-                        border: `1px solid ${COLORS.subtleLine}`,
-                      }}
-                    >
-                      Esc
-                    </span>
-                  </div>
-
-                  <div
-                    style={{
-                      padding: "13px 24px",
-                      backgroundColor: "rgba(52, 211, 153, 0.06)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      fontFamily: FONTS.mono,
-                      fontSize: 14,
-                    }}
-                  >
-                    <span style={{ color: COLORS.emerald }}>
-                      Send directive to Claire · No chat thread opened
-                    </span>
-                    <span style={{ color: COLORS.inkSoft }}>↵ Enter</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Fire-and-forget confirmation toast */}
-            {toastProg > 0.02 && (
-              <div
-                style={{
-                  position: "absolute",
-                  bottom: 28,
-                  left: "50%",
-                  transform: `translate(-50%, ${interpolate(toastProg, [0, 1], [16, 0])}px)`,
-                  opacity: toastProg,
-                  padding: "13px 22px",
-                  borderRadius: 14,
-                  backgroundColor: "rgba(52, 211, 153, 0.16)",
-                  border: "1.5px solid rgba(52, 211, 153, 0.5)",
-                  fontFamily: FONTS.mono,
-                  fontSize: 16,
-                  fontWeight: 600,
-                  color: COLORS.emerald,
-                  whiteSpace: "nowrap",
-                  boxShadow: "0 16px 40px rgba(0, 0, 0, 0.45)",
-                }}
-              >
-                ✓ Directive queued · Claire inspecting checkout funnel · Fire &amp; forget
-              </div>
-            )}
-          </DeclareWindow>
-        </div>
-      </BeatStage>
-
-      {/* Beat 5B: Declare Weekly Recap Player UI */}
-      <BeatStage fromFrame={comeCue - 2} toFrame={stopCue - 4}>
         <DeclareWindow
-          activeTab="Log"
-          issueCount={0}
-          width={1240}
-          height={672}
-          rightSlot={
-            <StatusPill
-              label="DEC 7 – DEC 14 · WEEKLY RECAP"
-              color={COLORS.amber}
-              bg="rgba(245, 158, 11, 0.14)"
-              pulse
-            />
-          }
+          projectName="checkout-app"
+          activeTab="State"
+          issueCount={isFired ? 5 : 3}
+          vaultCount={4}
+          logCount={46}
+          ctrlKActive={frame >= ctrlCue && !isFired}
         >
           <div
             style={{
               flex: 1,
-              padding: "26px 34px",
+              padding: "36px 96px",
+              opacity: interpolate(paletteOpen * paletteDismiss, [0, 1], [0.92, 0.22]),
               display: "flex",
               flexDirection: "column",
-              justifyContent: "space-between",
+              gap: 16,
             }}
           >
-            {/* Player Header */}
+            <div style={{ fontSize: 32, fontWeight: 700, color: c.ink }}>
+              checkout-app
+            </div>
+            <div style={{ fontFamily: FONTS.mono, fontSize: 11, letterSpacing: "0.12em", color: c.muted }}>
+              FOCUS
+            </div>
+            <div style={{ fontSize: 16, color: c.inkSoft }}>
+              • Keep GitHub main green with zero unhandled checkout 500s (Constraints)
+            </div>
+            <div style={{ fontSize: 16, color: c.inkSoft }}>
+              • Hold p95 API latency under 5 seconds across all payment regions (Constraints)
+            </div>
+            <div style={{ fontSize: 16, color: c.inkSoft }}>
+              • Grow weekly checkout conversion to 5.0% once stability holds (Goals)
+            </div>
+            {toastProg > 0.02 && (
+              <div
+                style={{
+                  opacity: toastProg,
+                  padding: "10px 14px",
+                  borderRadius: 10,
+                  backgroundColor: c.emeraldSoft,
+                  borderLeft: `3px solid ${c.emerald}`,
+                  fontSize: 16,
+                  fontWeight: 500,
+                  color: c.ink,
+                }}
+              >
+                + Launch EU pricing tier and track checkout drop-off (Goals · #107, #108)
+              </div>
+            )}
+          </div>
+
+          {paletteOpen > 0.02 && paletteDismiss > 0.02 && (
             <div
               style={{
+                position: "absolute",
+                inset: 0,
                 display: "flex",
                 alignItems: "center",
-                justifyContent: "space-between",
+                justifyContent: "center",
+                backgroundColor: c.modalBackdrop,
               }}
             >
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <span
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontSize: 13,
-                    fontWeight: 600,
-                    letterSpacing: "0.14em",
-                    color: COLORS.emerald,
-                  }}
-                >
-                  3 DAYS AWAY · ANIMATED PROJECT MOVIE
-                </span>
-                <span
-                  style={{
-                    fontSize: 30,
-                    fontWeight: 700,
-                    letterSpacing: "-0.02em",
-                    color: COLORS.ink,
-                  }}
-                >
-                  Week in Review: checkout-app
-                </span>
-              </div>
-
               <div
                 style={{
-                  fontFamily: FONTS.mono,
-                  fontSize: 14,
-                  color: COLORS.inkSoft,
-                  padding: "8px 14px",
-                  borderRadius: 10,
-                  backgroundColor: "rgba(244, 241, 234, 0.06)",
-                  border: `1px solid ${COLORS.subtleLine}`,
-                }}
-              >
-                ▶ 0:{String(Math.floor(recapProgress * 58)).padStart(2, "0")} / 1:00
-              </div>
-            </div>
-
-            {/* 3 Animated Metric Delta Highlight Cards */}
-            <div style={{ display: "flex", gap: 20 }}>
-              {RECAP_CARDS.map((card, idx) => {
-                const start = watchCue - 12 + idx * 12;
-                const op = interpolate(frame, [start, start + 14], [0, 1], {
-                  extrapolateLeft: "clamp",
-                  extrapolateRight: "clamp",
-                  easing: CALM_SHARP,
-                });
-                const ty = interpolate(frame, [start, start + 14], [18, 0], {
-                  extrapolateLeft: "clamp",
-                  extrapolateRight: "clamp",
-                  easing: CALM_SHARP,
-                });
-                return (
-                  <div
-                    key={card.label}
-                    style={{
-                      flex: 1,
-                      opacity: op,
-                      transform: `translateY(${ty}px)`,
-                      padding: "24px 22px",
-                      borderRadius: 16,
-                      backgroundColor: "rgba(11, 14, 18, 0.65)",
-                      border: `1.5px solid ${card.color}44`,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 14,
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontSize: 13,
-                        fontWeight: 600,
-                        letterSpacing: "0.1em",
-                        color: COLORS.muted,
-                      }}
-                    >
-                      {card.label}
-                    </span>
-                    <div style={{ display: "flex", alignItems: "baseline", gap: 14 }}>
-                      <span
-                        style={{
-                          fontFamily: FONTS.mono,
-                          fontSize: 24,
-                          color: COLORS.muted,
-                          textDecoration: "line-through",
-                          opacity: 0.65,
-                        }}
-                      >
-                        {card.before}
-                      </span>
-                      <span style={{ fontSize: 22, color: COLORS.muted }}>→</span>
-                      <span
-                        style={{
-                          fontFamily: FONTS.mono,
-                          fontSize: 44,
-                          fontWeight: 700,
-                          color: card.color,
-                          letterSpacing: "-0.03em",
-                        }}
-                      >
-                        {card.after}
-                      </span>
-                    </div>
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontSize: 13,
-                        fontWeight: 600,
-                        color: card.color,
-                      }}
-                    >
-                      ✓ {card.delta}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Shipped Summary + Scrubber Bar */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  fontFamily: FONTS.mono,
-                  fontSize: 15,
-                  color: COLORS.inkSoft,
-                  padding: "12px 18px",
-                  borderRadius: 12,
-                  backgroundColor: "rgba(52, 211, 153, 0.06)",
-                  border: "1px solid rgba(52, 211, 153, 0.22)",
-                }}
-              >
-                <span>PR #419 merged · 3 issues closed · 1 Vault grant</span>
-                <span style={{ color: COLORS.emerald, fontWeight: 600 }}>
-                  0 chat threads managed
-                </span>
-              </div>
-
-              <div
-                style={{
-                  height: 7,
-                  borderRadius: 999,
-                  backgroundColor: "rgba(244, 241, 234, 0.1)",
+                  width: 780,
+                  borderRadius: 18,
+                  backgroundColor: c.popoverBg,
+                  border: `1px solid ${c.subtleLine}`,
+                  boxShadow: c.popoverShadow,
                   overflow: "hidden",
+                  opacity: paletteOpen * paletteDismiss,
+                  transform: `translateY(${interpolate(paletteOpen, [0, 1], [16, 0])}px) scale(${interpolate(paletteDismiss, [0, 1], [0.97, 1])})`,
                 }}
               >
                 <div
                   style={{
-                    width: `${Math.round(recapProgress * 100)}%`,
-                    height: "100%",
-                    borderRadius: 999,
-                    background: `linear-gradient(90deg, ${COLORS.emerald}, ${COLORS.amber})`,
+                    padding: "18px 22px",
+                    borderBottom: `1px solid ${c.hairline}`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 14,
                   }}
-                />
+                >
+                  <div style={{ fontSize: 22, fontWeight: 500, color: typedCount > 0 ? c.ink : c.muted }}>
+                    {typedCount > 0 ? DIRECTIVE.slice(0, typedCount) : "Tell Claire an idea or switch projects..."}
+                    {typedCount > 0 && !isFired && (
+                      <span
+                        style={{
+                          display: "inline-block",
+                          width: 2.5,
+                          height: 22,
+                          marginLeft: 3,
+                          verticalAlign: "-3px",
+                          backgroundColor: c.ink,
+                          opacity: frame % 16 < 10 ? 1 : 0,
+                        }}
+                      />
+                    )}
+                  </div>
+                  <span
+                    style={{
+                      fontFamily: FONTS.mono,
+                      fontSize: 12,
+                      color: c.muted,
+                      padding: "3px 8px",
+                      borderRadius: 6,
+                      border: `1px solid ${c.subtleLine}`,
+                    }}
+                  >
+                    Esc
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    padding: "12px 22px",
+                    backgroundColor: c.modalFooterBg,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    fontSize: 13,
+                  }}
+                >
+                  <span style={{ color: c.inkSoft }}>
+                    Send to <strong style={{ color: c.ink }}>checkout-app</strong> · updates wiki, opens issues, starts threads
+                  </span>
+                  <span
+                    style={{
+                      padding: "4px 12px",
+                      borderRadius: 999,
+                      backgroundColor: c.ink,
+                      color: c.bg,
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Send ↵
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {toastProg > 0.02 && (
+            <div
+              style={{
+                position: "absolute",
+                bottom: 28,
+                left: "50%",
+                transform: `translate(-50%, ${interpolate(toastProg, [0, 1], [14, 0])}px)`,
+                opacity: toastProg,
+                padding: "11px 20px",
+                borderRadius: 999,
+                backgroundColor: c.ink,
+                color: c.bg,
+                fontFamily: FONTS.mono,
+                fontSize: 14,
+                fontWeight: 600,
+                whiteSpace: "nowrap",
+                boxShadow: c.popoverShadow,
+              }}
+            >
+              ✓ Wiki updated (v15) · 2 issues opened · Agent threads started
+            </div>
+          )}
+        </DeclareWindow>
+      </BeatStage>
+
+      {/* Beat 5B: Authentic Declare Log screen */}
+      <BeatStage fromFrame={comeCue - 2} toFrame={stopCue - 4}>
+        <DeclareWindow
+          projectName="checkout-app"
+          activeTab="Log"
+          issueCount={3}
+          vaultCount={4}
+          logCount={46}
+          myIssuesCount={3}
+        >
+          <div
+            style={{
+              flex: 1,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                width: "100%",
+                height: 46,
+                borderBottom: `1px solid ${c.hairline}`,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <div
+                style={{
+                  width: 860,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <div
+                    style={{
+                      width: 190,
+                      padding: "4px 12px",
+                      borderRadius: 999,
+                      border: `1px solid ${c.subtleLine}`,
+                      fontSize: 12,
+                      color: c.muted,
+                    }}
+                  >
+                    Search log... (/)
+                  </div>
+                  <span
+                    style={{
+                      padding: "4px 12px",
+                      borderRadius: 999,
+                      backgroundColor: c.ink,
+                      color: c.bg,
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    All
+                  </span>
+                  <span style={{ fontSize: 12, color: c.mutedLight }}>
+                    ✦ Highlights 5
+                  </span>
+                </div>
+                <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>
+                  46 events · 0 chat threads managed
+                </span>
+              </div>
+            </div>
+
+            <div style={{ width: 860, padding: "20px 0", display: "flex", flexDirection: "column", gap: 18 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                    <span style={{ fontSize: 12, color: c.muted }}>Token usage</span>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 12 }}>
+                      <span style={{ fontFamily: FONTS.mono, fontSize: 24, fontWeight: 700, color: c.ink }}>
+                        1.8M
+                      </span>
+                      <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>
+                        284K uncached · 1.5M cached · 4 turns
+                      </span>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      style={{
+                        fontFamily: FONTS.mono,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        padding: "3px 10px",
+                        borderRadius: 999,
+                        backgroundColor: c.ink,
+                        color: c.bg,
+                      }}
+                    >
+                      24h
+                    </span>
+                    <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.muted, padding: "3px 8px" }}>
+                      14d
+                    </span>
+                  </div>
+                </div>
+
+                <svg width={860} height={116} viewBox="0 0 860 116">
+                  {[16, 54, 92].map((y, idx) => (
+                    <g key={y}>
+                      <line
+                        x1={38}
+                        y1={y}
+                        x2={850}
+                        y2={y}
+                        stroke={idx === 2 ? c.chartAxis : c.chartGrid}
+                        strokeDasharray={idx === 2 ? undefined : "3 3"}
+                      />
+                      <text x={30} y={y + 3} textAnchor="end" fill={c.muted} fontFamily={FONTS.mono} fontSize={10}>
+                        {idx === 0 ? "1M" : idx === 1 ? "500K" : "0"}
+                      </text>
+                    </g>
+                  ))}
+
+                  {USAGE_BARS.map((bar, idx) => {
+                    const barGrow = interpolate(
+                      frame,
+                      [comeCue + idx * 4, comeCue + idx * 4 + 14],
+                      [0, 1],
+                      { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
+                    );
+                    const x = 96 + idx * 116;
+                    const cachedH = Math.round(bar.cached * 0.72 * barGrow);
+                    const uncachedH = Math.round(bar.uncached * 0.72 * barGrow);
+                    return (
+                      <g key={bar.label}>
+                        <rect
+                          x={x - 7}
+                          y={92 - cachedH - uncachedH}
+                          width={14}
+                          height={cachedH}
+                          rx={2}
+                          fill={c.barCached}
+                        />
+                        <rect
+                          x={x - 7}
+                          y={92 - uncachedH}
+                          width={14}
+                          height={uncachedH}
+                          rx={2}
+                          fill={c.ink}
+                        />
+                        <text x={x} y={110} textAnchor="middle" fill={c.muted} fontFamily={FONTS.mono} fontSize={10}>
+                          {bar.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 14, fontFamily: FONTS.mono, fontSize: 11, color: c.muted }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: c.ink }} />
+                    uncached
+                  </span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: c.barCached }} />
+                    cached
+                  </span>
+                  <span>7d: 8.4M · maintenance handled automatically</span>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                {LOG_ENTRIES.map((entry, idx) => {
+                  const op = interpolate(
+                    frame,
+                    [comeCue + 8 + idx * 10, comeCue + 20 + idx * 10],
+                    [0, 1],
+                    { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
+                  );
+                  return (
+                    <div
+                      key={entry.time}
+                      style={{
+                        opacity: op,
+                        padding: "13px 0",
+                        borderTop: `1px solid ${c.hairline}`,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, fontFamily: FONTS.mono, fontSize: 12 }}>
+                        <span style={{ color: c.muted }}>{entry.time}</span>
+                        <span
+                          style={{
+                            padding: "1px 9px",
+                            borderRadius: 999,
+                            backgroundColor: c.ink,
+                            color: c.bg,
+                            fontWeight: 600,
+                            fontSize: 11,
+                          }}
+                        >
+                          {entry.actor}
+                        </span>
+                        <span style={{ color: c.muted }}>{entry.action}</span>
+                      </div>
+                      <div style={{ fontSize: 14, color: c.inkSoft, lineHeight: 1.48 }}>
+                        {entry.text}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -540,24 +524,24 @@ export const Scene05SteerRecap: React.FC = () => {
               fontSize: 48,
               fontWeight: 500,
               letterSpacing: "-0.02em",
-              color: COLORS.inkSoft,
+              color: c.inkSoft,
               opacity: line1Op * line1Dim,
             }}
           >
-            Stop managing chat threads.
+            Stop managing thread lifecycles.
           </div>
           <div
             style={{
-              fontSize: 76,
+              fontSize: 72,
               fontWeight: 700,
               letterSpacing: "-0.03em",
-              color: COLORS.ink,
+              color: c.ink,
               opacity: line2Op,
               transform: `translateY(${line2Y}px)`,
             }}
           >
-            Declare the{" "}
-            <span style={{ color: COLORS.emerald }}>state of your project</span>.
+            Let the agent take{" "}
+            <span style={{ color: c.emerald }}>the initiative</span>.
           </div>
         </div>
       </BeatStage>

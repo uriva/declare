@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ASSIGNED_ISSUES_PATH,
+  BLOG_PATH,
   buildCommentHash,
   buildIssueCommentUrl,
   buildIssuePath,
@@ -10,6 +11,7 @@ import {
   HIGHLIGHTS_FEED_PATH,
   HOW_IT_WORKS_PATH,
   isAssignedIssuesPath,
+  isBlogPath,
   isHighlightsFeedPath,
   isHowItWorksPath,
   isLandingPagePath,
@@ -205,11 +207,17 @@ describe("project, tab, and issue deep-link URLs", () => {
     });
   });
 
-  it("recognizes the secondary how-it-works page path", () => {
+  it("recognizes the secondary how-it-works and blog page paths", () => {
     expect(isHowItWorksPath(HOW_IT_WORKS_PATH)).toBe(true);
     expect(isHowItWorksPath("/how-it-works/")).toBe(true);
     expect(isHowItWorksPath("/")).toBe(false);
     expect(isHowItWorksPath("/projects/acme-app")).toBe(false);
+
+    expect(BLOG_PATH).toBe("/blog");
+    expect(isBlogPath(BLOG_PATH)).toBe(true);
+    expect(isBlogPath("/blog/")).toBe(true);
+    expect(isBlogPath("/")).toBe(false);
+    expect(isBlogPath("/projects/acme-app")).toBe(false);
   });
 
   it("recognizes the landing page path", () => {

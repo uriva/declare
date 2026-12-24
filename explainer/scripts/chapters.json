@@ -40,38 +40,38 @@
   "chapters": [
     {
       "id": "01-hook",
-      "title": "The Imperative Loop",
+      "title": "The Thread Trap",
       "leadInSec": 0.22,
       "tailSec": 0.36,
-      "narration": "An alert hits your inbox. You open a chat with your agent: there's an exception in production, fix it. It opens a PR. You merge it. CI is still red. You nudge it again. That's imperative AI. You're stuck playing the orchestrator."
+      "narration": "A pipeline fails, so you open a chat thread and nurse the fix by hand. Still broken. Red again. Even with automations, you come back twelve hours later to a wall of scroll, unclear if the agent is still working or blocked on you. Multiply that flat thread list by twelve projects, and it becomes unbearable."
     },
     {
       "id": "02-living-doc",
-      "title": "The Living Wiki",
+      "title": "Declare Desired State",
       "leadInSec": 0.20,
       "tailSec": 0.36,
-      "narration": "Infrastructure solved this years ago. In Kubernetes, you don't restart crashed pods by hand. You declare a desired state, and a control plane reconciles reality. Declare is Kubernetes for companies. Instead of juggling chat threads, you maintain a living project wiki of Constraints and Goals, and Claire starts reconciling in parallel immediately."
+      "narration": "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki. An orchestration agent, Claire, wakes on events, reconciles reality against that wiki, and manages her own threads automatically."
     },
     {
       "id": "03-issues-and-metrics",
-      "title": "Issues & Live Metrics",
+      "title": "One-Message Issues",
       "leadInSec": 0.20,
       "tailSec": 0.36,
-      "narration": "Chat threads are history logs, not current state. From your living wiki, Claire detects drift and creates issues automatically: fixing the checkout crash, adding regression tests, verifying staging. She embeds live SafeScript graphs beside your rules, watching real metrics as zero-token triggers while picking up every ticket in parallel."
+      "narration": "In chat, the model assumes you hold the full history in your head. In Declare, work lives in issues that condense everything into one self-contained message, so context switching across projects takes seconds. Claire opens tickets for every broken rule, embeds live metric graphs beside your goals, and works them in parallel."
     },
     {
       "id": "04-human-resource",
       "title": "Human as a Resource",
       "leadInSec": 0.20,
       "tailSec": 0.36,
-      "narration": "Claire holds scoped vault keys to GitHub, APIs, and a browser, shipping fixes on her own. The human becomes a resource. When Claire stumbles on a blocker, like a missing Stripe webhook secret, she assigns the ticket to you. Grant it once, she resumes, and closes with a verified external receipt."
+      "narration": "Initiative flips from you to the agent. You become the resource. Claire runs with host-scoped vault keys and only puts an issue in your queue when she needs a decision, a secret, or an acknowledgment. Grant a missing Stripe key once, she resumes on her own, and closes the issue with a verified receipt."
     },
     {
       "id": "05-steer-and-recap",
-      "title": "Steer & Recap",
+      "title": "Ideas In, Decisions Out",
       "leadInSec": 0.20,
       "tailSec": 0.65,
-      "narration": "Need to steer her? No chat window. Hit Control K, type a directive, and fire-and-forget. Come back three days later, pick a date range, and watch an animated recap of the week's commits and metrics. Stop managing chat threads. Declare the state of your project."
+      "narration": "Have a new idea? Throw it in as plain text. It updates the wiki, opens new issues, and spins up agent work. Deep dive or pair program outside whenever you want, while maintenance stays handled and weekly recaps show what moved. Stop managing thread lifecycles. Let the agent take the initiative."
     }
   ]
 }

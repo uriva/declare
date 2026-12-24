@@ -3726,10 +3726,16 @@ const escapeHtmlAttr = (value: string): string =>
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 
-// Serve explainer video with proper HTTP Range (206 Partial Content) support for Safari/iOS seeking
-app.on(["GET", "HEAD"], "/declare-explainer.mp4", async (c) => {
-  const assetUrl = new URL("/declare-explainer.mp4", c.req.url);
-  const assetRes = await c.env.ASSETS.fetch(new Request(assetUrl.toString()));
+// Serve explainer videos (dark & light) with proper HTTP Range (206 Partial Content) support for Safari/iOS seeking
+const EXPLAINER_VIDEO_PATHS = [
+  "/declare-explainer.mp4",
+  "/declare-explainer-light.mp4",
+] as const;
+
+for (const videoPath of EXPLAINER_VIDEO_PATHS) {
+  app.on(["GET", "HEAD"], videoPath, async (c) => {
+    const assetUrl = new URL(videoPath, c.req.url);
+    const assetRes = await c.env.ASSETS.fetch(new Request(assetUrl.toString()));
   if (!assetRes.ok) return assetRes;
 
   const contentType = assetRes.headers.get("content-type") || "video/mp4";
@@ -3794,7 +3800,8 @@ app.on(["GET", "HEAD"], "/declare-explainer.mp4", async (c) => {
       "Content-Length": String(chunk.byteLength),
     },
   });
-});
+  });
+}
 
 // Project-specific movie-frame social preview image (1200x630)
 app.get("/m/:token/og.png", async (c) => {
