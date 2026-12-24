@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import { Loader2, Paperclip } from "lucide-react";
 import { ACCEPT_MEDIA_ATTR } from "../lib/media";
 
@@ -11,7 +11,7 @@ interface MediaAttachButtonProps {
   className?: string;
 }
 
-export const MediaAttachButton = ({
+export const MediaAttachButton = memo(({
   onFilesSelected,
   disabled = false,
   uploading = false,
@@ -59,4 +59,5 @@ export const MediaAttachButton = ({
       </button>
     </>
   );
-};
+});
+MediaAttachButton.displayName = "MediaAttachButton";

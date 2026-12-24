@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowLeft, Check, Clock, FileAudio, Film, Link2, MessageSquare, RotateCcw, X } from "lucide-react";
 import type { AgentRun, DocVersion, Issue, IssueAction, VaultSecret } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
@@ -116,6 +116,37 @@ const IssueTagBadge = ({ tag }: { tag: ResolvedIssueTag }) => {
     </span>
   );
 };
+
+const AssignBackCheckbox = memo(
+  ({
+    checked,
+    onChange,
+  }: {
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+  }) => (
+    <label className="relative inline-flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 cursor-pointer select-none">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="sr-only peer"
+      />
+      <span
+        aria-hidden="true"
+        className={`inline-flex items-center justify-center w-3.5 h-3.5 shrink-0 rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-neutral-900/30 dark:peer-focus-visible:ring-white/30 ${
+          checked
+            ? "bg-neutral-900 border-neutral-900 text-white dark:bg-white dark:border-white dark:text-[#0a0a0a]"
+            : "bg-transparent border-neutral-300 dark:border-neutral-700"
+        }`}
+      >
+        {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
+      </span>
+      Assign back to agent
+    </label>
+  ),
+);
+AssignBackCheckbox.displayName = "AssignBackCheckbox";
 
 const QuickActionButtons = ({
   actions,
@@ -1529,7 +1560,7 @@ export const IssuesTab = ({
                           size="compact"
                           projectSlug={projectSlug}
                           issues={issues}
-                          onOpenIssueNumber={(num) => onSelectIssueNumber(num)}
+                          onOpenIssueNumber={onSelectIssueNumber}
                         />
                       )}
                       {selectedIssue.status === "open" &&
@@ -1684,7 +1715,7 @@ export const IssuesTab = ({
                     }}
                     rows={3}
                     placeholder="Reply to agent, or paste/drop an image or video... (Ctrl+Enter to send)"
-                    className={`w-full text-sm p-3.5 pr-20 bg-transparent border rounded-2xl focus:outline-none transition-colors ${
+                    className={`block w-full text-sm p-3.5 pr-20 bg-transparent border rounded-2xl focus:outline-none transition-colors ${
                       isDraggingOver
                         ? "border-black dark:border-white bg-neutral-50/70 dark:bg-[#141414]"
                         : "border-neutral-200 dark:border-neutral-800 focus:border-black dark:focus:border-white"
@@ -1692,7 +1723,7 @@ export const IssuesTab = ({
                   />
                   <div className="absolute right-2.5 bottom-2.5 flex items-center gap-0.5">
                     <MediaAttachButton
-                      onFilesSelected={(files) => void uploadFiles(files)}
+                      onFilesSelected={uploadFiles}
                       disabled={busy}
                       uploading={isUploading}
                     />
@@ -1756,14 +1787,10 @@ export const IssuesTab = ({
                   </p>
                 )}
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="inline-flex items-center gap-2 text-xs text-neutral-500 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={reassignToClaire}
-                      onChange={(e) => setReassignToClaire(e.target.checked)}
-                    />
-                    Assign back to agent
-                  </label>
+                  <AssignBackCheckbox
+                    checked={reassignToClaire}
+                    onChange={setReassignToClaire}
+                  />
 
                   <div className="flex items-center gap-2">
                     {canAcknowledge && onAcknowledge && (
