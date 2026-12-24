@@ -110,17 +110,18 @@ export const Scene01Hook: React.FC = () => {
   const frame = useCurrentFrame();
   const scene = getScene("01-hook");
 
-  const failsCue = cueFrame(scene, /fails/i, 0.04);
-  const openCue = cueFrame(scene, /open/i, 0.12);
-  const fixCue = cueFrame(scene, /fix/i, 0.16);
-  const brokenCue = cueFrame(scene, /broken/i, 0.25);
-  const redCue = cueFrame(scene, /Red/i, 0.30);
-  const automationsCue = cueFrame(scene, /automations/i, 0.36);
-  const twelveHoursCue = cueFrame(scene, /twelve/i, 0.42, 0);
-  const unclearCue = cueFrame(scene, /unclear/i, 0.55);
-  const blockedCue = cueFrame(scene, /blocked/i, 0.65);
-  const multiplyCue = cueFrame(scene, /Multiply/i, 0.73);
-  const unbearableCue = cueFrame(scene, /unbearable/i, 0.90);
+  const emailCue = cueFrame(scene, /email/i, 0.09);
+  const openCue = cueFrame(scene, /open/i, 0.21);
+  const fixCue = cueFrame(scene, /fix/i, 0.28);
+  const brokenCue = cueFrame(scene, /broken/i, 0.34);
+  const redCue = cueFrame(scene, /Red/i, 0.38);
+  const automationsCue = cueFrame(scene, /automations/i, 0.45);
+  const twelveHoursCue = cueFrame(scene, /twelve/i, 0.52, 0);
+  const unclearCue = cueFrame(scene, /unclear/i, 0.62);
+  const blockedCue = cueFrame(scene, /blocked/i, 0.71);
+  const multiplyCue = cueFrame(scene, /Multiply/i, 0.78);
+  const stuckCue = cueFrame(scene, /stuck/i, 0.89);
+  const orchestratorCue = cueFrame(scene, /orchestrator/i, 0.94);
 
   const sidebarThreads = [
     { name: "gh-green-loop", meta: "12h · 48 msgs", status: "blocked?", color: c.coral },
@@ -132,13 +133,15 @@ export const Scene01Hook: React.FC = () => {
     { name: "onboarding-fix", meta: "5h · 11 msgs", status: "waiting?", color: c.coral },
   ];
 
-  const alertProgress = interpolate(frame, [failsCue - 2, failsCue + 10], [0, 1], {
+  // Beat 1A-0: In-flow editor interrupted by email notification from another project
+  const emailToastProg = interpolate(frame, [emailCue - 4, emailCue + 10], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
+  const chatEnterFrame = Math.max(openCue - 8, emailCue + 36);
 
-  // Beat 1B: scroll through the agent talking to itself, then settle cleanly as the user sends the tldr ask
+  // Beat 1B: scroll through agent talking to itself, then settle cleanly as user sends tldr ask
   const tldrSendFrame = unclearCue - 6;
   const scrollWallY = interpolate(
     frame,
@@ -151,8 +154,9 @@ export const Scene01Hook: React.FC = () => {
     },
   );
 
-  // Recede cleanly on "Multiply that flat thread list by twelve projects..."
-  const recede = interpolate(frame, [multiplyCue + 14, unbearableCue - 4], [0, 1], {
+  // Recede cleanly on "...and you're stuck playing the orchestrator."
+  const recedeStart = Math.min(stuckCue - 12, multiplyCue + 24);
+  const recede = interpolate(frame, [recedeStart, orchestratorCue - 2], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
@@ -160,12 +164,12 @@ export const Scene01Hook: React.FC = () => {
   const wallOpacity = interpolate(recede, [0, 1], [1, 0.14]);
   const wallScale = interpolate(recede, [0, 1], [1, 0.95]);
 
-  const thesisOpacity = interpolate(frame, [multiplyCue + 18, unbearableCue], [0, 1], {
+  const thesisOpacity = interpolate(frame, [recedeStart + 4, orchestratorCue + 2], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
-  const thesisY = interpolate(frame, [multiplyCue + 18, unbearableCue], [22, 0], {
+  const thesisY = interpolate(frame, [recedeStart + 4, orchestratorCue + 2], [22, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
@@ -179,10 +183,13 @@ export const Scene01Hook: React.FC = () => {
       <Sequence from={scene.leadInFrames}>
         <Audio src={staticFile(scene.audio)} volume={1} />
       </Sequence>
-      <Sequence from={Math.max(0, failsCue)}>
-        <Audio src={staticFile(TIMING.sfx.alert)} volume={0.28} />
+      <Sequence from={Math.max(0, emailCue)}>
+        <Audio src={staticFile(TIMING.sfx.alert)} volume={0.3} />
       </Sequence>
-      <Sequence from={Math.max(0, openCue + 6)}>
+      <Sequence from={Math.max(0, chatEnterFrame)}>
+        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.22} />
+      </Sequence>
+      <Sequence from={Math.max(0, openCue + 4)}>
         <Audio src={staticFile(TIMING.sfx.tick)} volume={0.25} />
       </Sequence>
       <Sequence from={Math.max(0, redCue - 4)}>
@@ -197,12 +204,121 @@ export const Scene01Hook: React.FC = () => {
       <Sequence from={Math.max(0, blockedCue - 2)}>
         <Audio src={staticFile(TIMING.sfx.alert)} volume={0.26} />
       </Sequence>
-      <Sequence from={Math.max(0, multiplyCue + 14)}>
+      <Sequence from={Math.max(0, recedeStart)}>
         <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.24} />
       </Sequence>
 
-      {/* Beat 1A: Crisp mobile-width chat frame (easy to read at a glance) */}
-      <BeatStage fromFrame={0} toFrame={automationsCue - 6}>
+      {/* Beat 1A-0: Deep in flow on one project -> sudden email alert from another project */}
+      <BeatStage fromFrame={0} toFrame={chatEnterFrame - 2}>
+        <div
+          style={{
+            position: "relative",
+            width: 820,
+            height: 520,
+            borderRadius: 20,
+            backgroundColor: c.chatWindowBg,
+            border: `1.5px solid ${c.subtleLine}`,
+            boxShadow: c.windowShadow,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+          }}
+        >
+          {/* Minimal IDE header */}
+          <div
+            style={{
+              height: 50,
+              padding: "0 20px",
+              borderBottom: `1px solid ${c.hairline}`,
+              backgroundColor: c.chatHeaderBg,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span style={{ width: 9, height: 9, borderRadius: "50%", backgroundColor: c.emerald }} />
+              <span style={{ fontFamily: FONTS.mono, fontSize: 13, fontWeight: 600, color: c.ink }}>
+                billing-v2 / pricingEngine.ts
+              </span>
+            </div>
+            <span
+              style={{
+                fontFamily: FONTS.mono,
+                fontSize: 11,
+                padding: "3px 10px",
+                borderRadius: 999,
+                backgroundColor: c.emeraldSoft,
+                color: c.emerald,
+                fontWeight: 600,
+              }}
+            >
+              IN FLOW
+            </span>
+          </div>
+
+          {/* Focused code lines */}
+          <div
+            style={{
+              flex: 1,
+              padding: "28px 32px",
+              fontFamily: FONTS.mono,
+              fontSize: 16,
+              lineHeight: 1.9,
+              color: c.mutedLight,
+              opacity: interpolate(emailToastProg, [0, 1], [1, 0.45]),
+            }}
+          >
+            <div><span style={{ color: c.muted }}>42</span>  export function calculateTier(usage: number) &#123;</div>
+            <div><span style={{ color: c.muted }}>43</span>    const base = usage &gt; 10_000 ? 49 : 19;</div>
+            <div><span style={{ color: c.muted }}>44</span>    const discount = resolveAnnualRate(usage);</div>
+            <div style={{ color: c.ink, fontWeight: 600 }}>
+              <span style={{ color: c.muted, fontWeight: 400 }}>45</span>    return Math.round(base * (1 - discount));
+              <span style={{ display: "inline-block", width: 2.5, height: 18, backgroundColor: c.emerald, marginLeft: 4, verticalAlign: "-3px" }} />
+            </div>
+            <div><span style={{ color: c.muted }}>46</span>  &#125;</div>
+          </div>
+
+          {/* Sudden email notification dropping in from another project */}
+          {emailToastProg > 0.01 && (
+            <div
+              style={{
+                position: "absolute",
+                top: 68,
+                right: 24,
+                width: 470,
+                borderRadius: 16,
+                backgroundColor: c.popoverBg,
+                border: `1.5px solid ${c.coralBorder}`,
+                borderLeft: `4px solid ${c.coral}`,
+                boxShadow: c.popoverShadow,
+                padding: "16px 20px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                opacity: emailToastProg,
+                transform: `translateY(${interpolate(emailToastProg, [0, 1], [-18, 0])}px)`,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontFamily: FONTS.mono, fontSize: 11 }}>
+                <span style={{ color: c.coral, fontWeight: 700, letterSpacing: "0.08em" }}>
+                  NEW EMAIL · GITHUB ACTIONS
+                </span>
+                <span style={{ color: c.muted }}>now</span>
+              </div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: c.ink }}>
+                [checkout-app] Run failed: main CI pipeline
+              </div>
+              <div style={{ fontSize: 14, color: c.mutedLight }}>
+                Checkout integration suite failed on PR #418 (another project)
+              </div>
+            </div>
+          )}
+        </div>
+      </BeatStage>
+
+      {/* Beat 1A-1: Crisp mobile-width chat frame (easy to read at a glance) */}
+      <BeatStage fromFrame={chatEnterFrame} toFrame={automationsCue - 6}>
         <div
           style={{
             width: 500,
@@ -216,7 +332,6 @@ export const Scene01Hook: React.FC = () => {
             overflow: "hidden",
           }}
         >
-          {/* Mobile chat header */}
           <div
             style={{
               height: 62,
@@ -234,7 +349,7 @@ export const Scene01Hook: React.FC = () => {
                 Agent Chat
               </span>
               <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>
-                #ci-checkout-fix
+                checkout-app · #ci-fix
               </span>
             </div>
 
@@ -265,7 +380,6 @@ export const Scene01Hook: React.FC = () => {
             </div>
           </div>
 
-          {/* Compact GitHub alert pill */}
           <div
             style={{
               margin: "14px 18px 0 18px",
@@ -277,8 +391,6 @@ export const Scene01Hook: React.FC = () => {
               display: "flex",
               flexDirection: "column",
               gap: 3,
-              opacity: alertProgress,
-              transform: `translateY(${interpolate(alertProgress, [0, 1], [-8, 0])}px)`,
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", fontFamily: FONTS.mono, fontSize: 11, fontWeight: 600, color: c.coral }}>
@@ -290,7 +402,6 @@ export const Scene01Hook: React.FC = () => {
             </span>
           </div>
 
-          {/* Mobile chat messages */}
           <div
             style={{
               flex: 1,
@@ -318,7 +429,6 @@ export const Scene01Hook: React.FC = () => {
             </ChatBubble>
           </div>
 
-          {/* Mobile composer */}
           <div
             style={{
               height: 54,
@@ -364,7 +474,6 @@ export const Scene01Hook: React.FC = () => {
             transform: `scale(${wallScale})`,
           }}
         >
-          {/* Left flat list of threads across 12 projects */}
           <div
             style={{
               width: 330,
@@ -449,7 +558,6 @@ export const Scene01Hook: React.FC = () => {
             </div>
           </div>
 
-          {/* Right pane: focused chat column — agent talking to itself for 12h, then user sends "tldr..." */}
           <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
             <div
               style={{
@@ -487,7 +595,6 @@ export const Scene01Hook: React.FC = () => {
               </span>
             </div>
 
-            {/* Scrolling wall of agent-only messages -> user tldr bubble */}
             <div style={{ flex: 1, overflow: "hidden", padding: "16px 20px", position: "relative" }}>
               <div
                 style={{
@@ -513,7 +620,6 @@ export const Scene01Hook: React.FC = () => {
                   </ChatBubble>
                 ))}
 
-                {/* User finally arrives after 12h and asks for a tldr */}
                 <ChatBubble
                   role="user"
                   sender="YOU"
@@ -526,7 +632,6 @@ export const Scene01Hook: React.FC = () => {
                   tldr can you summarize the status and what&apos;s waiting on me?
                 </ChatBubble>
 
-                {/* Agent keeps going */}
                 <ChatBubble
                   role="agent"
                   sender="AGENT"
@@ -541,7 +646,6 @@ export const Scene01Hook: React.FC = () => {
               </div>
             </div>
 
-            {/* Bottom input composer */}
             <div
               style={{
                 height: 54,
@@ -576,7 +680,7 @@ export const Scene01Hook: React.FC = () => {
         </div>
       </BeatStage>
 
-      {/* Punchline overlay */}
+      {/* Punchline overlay: "You're stuck playing the orchestrator." */}
       {thesisOpacity > 0.01 && (
         <div
           style={{
@@ -607,7 +711,7 @@ export const Scene01Hook: React.FC = () => {
           </span>
           <div
             style={{
-              fontSize: 64,
+              fontSize: 66,
               fontWeight: 700,
               lineHeight: 1.14,
               letterSpacing: "-0.03em",
@@ -616,9 +720,9 @@ export const Scene01Hook: React.FC = () => {
               maxWidth: 1000,
             }}
           >
-            Thread lifecycles shouldn&apos;t be
+            You&apos;re stuck playing
             <br />
-            <span style={{ color: c.coral }}>your job</span>.
+            the <span style={{ color: c.coral }}>orchestrator</span>.
           </div>
         </div>
       )}

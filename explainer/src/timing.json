@@ -5,8 +5,8 @@
   "transitionFrames": 10,
   "endCardTransitionFrames": 12,
   "endCardFrames": 78,
-  "totalFrames": 2923,
-  "totalSec": 97.43,
+  "totalFrames": 3040,
+  "totalSec": 101.33,
   "music": "audio/music-bed.mp3",
   "sfx": {
     "tick": "audio/sfx-tick.mp3",
@@ -18,405 +18,503 @@
     {
       "id": "01-hook",
       "title": "The Thread Trap",
-      "narration": "A pipeline fails, so you open a chat thread and nurse the fix by hand. Still broken. Red again. Even with automations, you come back twelve hours later to a wall of scroll, unclear if the agent is still working or blocked on you. Multiply that flat thread list by twelve projects, and it becomes unbearable.",
+      "narration": "You're deep in flow on one project, when an email hits: a pipeline failed in another. You open a chat thread and nurse the fix by hand. Still broken. Red again. Even with automations, you come back twelve hours later to a wall of scroll, unclear if the agent is still working or blocked on you. Multiply that flat thread list by twelve projects, and you're stuck playing the orchestrator.",
       "audio": "audio/01-hook.mp3",
       "leadInSec": 0.22,
       "leadInFrames": 7,
-      "speechSec": 18.233,
-      "durationFrames": 575,
-      "durationSec": 19.167,
+      "speechSec": 22.152,
+      "durationFrames": 692,
+      "durationSec": 23.067,
       "words": [
         {
-          "word": "A",
-          "startSec": 0.266,
-          "endSec": 0.316,
-          "startFrame": 8,
-          "endFrame": 9
+          "word": "You're",
+          "startSec": 0.29,
+          "endSec": 0.464,
+          "startFrame": 9,
+          "endFrame": 14
         },
         {
-          "word": "pipeline",
-          "startSec": 0.359,
-          "endSec": 0.754,
-          "startFrame": 11,
+          "word": "deep",
+          "startSec": 0.487,
+          "endSec": 0.661,
+          "startFrame": 15,
+          "endFrame": 20
+        },
+        {
+          "word": "in",
+          "startSec": 0.708,
+          "endSec": 0.766,
+          "startFrame": 21,
           "endFrame": 23
         },
         {
-          "word": "fails,",
-          "startSec": 0.8,
-          "endSec": 1.114,
-          "startFrame": 24,
-          "endFrame": 33
-        },
-        {
-          "word": "so",
-          "startSec": 1.137,
-          "endSec": 1.218,
-          "startFrame": 34,
-          "endFrame": 37
-        },
-        {
-          "word": "you",
-          "startSec": 1.277,
-          "endSec": 1.346,
-          "startFrame": 38,
-          "endFrame": 40
-        },
-        {
-          "word": "open",
-          "startSec": 1.416,
-          "endSec": 1.636,
-          "startFrame": 42,
-          "endFrame": 49
-        },
-        {
-          "word": "a",
-          "startSec": 1.694,
-          "endSec": 1.744,
-          "startFrame": 51,
-          "endFrame": 52
-        },
-        {
-          "word": "chat",
-          "startSec": 1.787,
-          "endSec": 2.02,
-          "startFrame": 54,
-          "endFrame": 61
-        },
-        {
-          "word": "thread",
-          "startSec": 2.066,
-          "endSec": 2.345,
-          "startFrame": 62,
-          "endFrame": 70
-        },
-        {
-          "word": "and",
-          "startSec": 2.391,
-          "endSec": 2.472,
-          "startFrame": 72,
-          "endFrame": 74
-        },
-        {
-          "word": "nurse",
-          "startSec": 2.519,
-          "endSec": 2.763,
-          "startFrame": 76,
-          "endFrame": 83
-        },
-        {
-          "word": "the",
-          "startSec": 2.797,
-          "endSec": 2.867,
-          "startFrame": 84,
-          "endFrame": 86
-        },
-        {
-          "word": "fix",
-          "startSec": 2.914,
-          "endSec": 3.111,
-          "startFrame": 87,
-          "endFrame": 93
-        },
-        {
-          "word": "by",
-          "startSec": 3.181,
-          "endSec": 3.285,
-          "startFrame": 95,
-          "endFrame": 99
-        },
-        {
-          "word": "hand.",
-          "startSec": 3.355,
-          "endSec": 3.877,
-          "startFrame": 101,
-          "endFrame": 116
-        },
-        {
-          "word": "Still",
-          "startSec": 4.179,
-          "endSec": 4.388,
-          "startFrame": 125,
-          "endFrame": 132
-        },
-        {
-          "word": "broken.",
-          "startSec": 4.423,
-          "endSec": 4.945,
-          "startFrame": 133,
-          "endFrame": 148
-        },
-        {
-          "word": "Red",
-          "startSec": 5.352,
-          "endSec": 5.514,
-          "startFrame": 161,
-          "endFrame": 165
-        },
-        {
-          "word": "again.",
-          "startSec": 5.549,
-          "endSec": 6.153,
-          "startFrame": 166,
-          "endFrame": 185
-        },
-        {
-          "word": "Even",
-          "startSec": 6.513,
-          "endSec": 6.71,
-          "startFrame": 195,
-          "endFrame": 201
-        },
-        {
-          "word": "with",
-          "startSec": 6.733,
-          "endSec": 6.849,
-          "startFrame": 202,
-          "endFrame": 205
-        },
-        {
-          "word": "automations,",
-          "startSec": 6.884,
-          "endSec": 7.534,
-          "startFrame": 207,
-          "endFrame": 226
-        },
-        {
-          "word": "you",
-          "startSec": 7.558,
-          "endSec": 7.627,
-          "startFrame": 227,
-          "endFrame": 229
-        },
-        {
-          "word": "come",
-          "startSec": 7.697,
-          "endSec": 7.836,
-          "startFrame": 231,
-          "endFrame": 235
-        },
-        {
-          "word": "back",
-          "startSec": 7.859,
-          "endSec": 8.022,
-          "startFrame": 236,
-          "endFrame": 241
-        },
-        {
-          "word": "twelve",
-          "startSec": 8.08,
-          "endSec": 8.382,
-          "startFrame": 242,
-          "endFrame": 251
-        },
-        {
-          "word": "hours",
-          "startSec": 8.417,
-          "endSec": 8.684,
-          "startFrame": 253,
-          "endFrame": 261
-        },
-        {
-          "word": "later",
-          "startSec": 8.742,
-          "endSec": 9.009,
-          "startFrame": 262,
-          "endFrame": 270
-        },
-        {
-          "word": "to",
-          "startSec": 9.078,
-          "endSec": 9.171,
-          "startFrame": 272,
-          "endFrame": 275
-        },
-        {
-          "word": "a",
-          "startSec": 9.241,
-          "endSec": 9.291,
-          "startFrame": 277,
-          "endFrame": 279
-        },
-        {
-          "word": "wall",
-          "startSec": 9.334,
-          "endSec": 9.531,
-          "startFrame": 280,
-          "endFrame": 286
-        },
-        {
-          "word": "of",
-          "startSec": 9.589,
-          "endSec": 9.647,
-          "startFrame": 288,
-          "endFrame": 289
-        },
-        {
-          "word": "scroll,",
-          "startSec": 9.717,
-          "endSec": 10.402,
-          "startFrame": 292,
-          "endFrame": 312
-        },
-        {
-          "word": "unclear",
-          "startSec": 10.541,
-          "endSec": 10.936,
-          "startFrame": 316,
-          "endFrame": 328
-        },
-        {
-          "word": "if",
-          "startSec": 10.982,
-          "endSec": 11.04,
-          "startFrame": 329,
-          "endFrame": 331
-        },
-        {
-          "word": "the",
-          "startSec": 11.087,
-          "endSec": 11.157,
-          "startFrame": 333,
-          "endFrame": 335
-        },
-        {
-          "word": "agent",
-          "startSec": 11.215,
-          "endSec": 11.505,
-          "startFrame": 336,
-          "endFrame": 345
-        },
-        {
-          "word": "is",
-          "startSec": 11.551,
-          "endSec": 11.609,
-          "startFrame": 347,
-          "endFrame": 348
-        },
-        {
-          "word": "still",
-          "startSec": 11.644,
-          "endSec": 11.807,
-          "startFrame": 349,
-          "endFrame": 354
-        },
-        {
-          "word": "working",
-          "startSec": 11.842,
-          "endSec": 12.19,
-          "startFrame": 355,
-          "endFrame": 366
-        },
-        {
-          "word": "or",
-          "startSec": 12.26,
-          "endSec": 12.352,
-          "startFrame": 368,
-          "endFrame": 371
-        },
-        {
-          "word": "blocked",
-          "startSec": 12.41,
-          "endSec": 12.712,
-          "startFrame": 372,
-          "endFrame": 381
+          "word": "flow",
+          "startSec": 0.824,
+          "endSec": 1.056,
+          "startFrame": 25,
+          "endFrame": 32
         },
         {
           "word": "on",
-          "startSec": 12.759,
-          "endSec": 12.828,
-          "startFrame": 383,
-          "endFrame": 385
+          "startSec": 1.114,
+          "endSec": 1.184,
+          "startFrame": 33,
+          "endFrame": 36
         },
         {
-          "word": "you.",
-          "startSec": 12.886,
-          "endSec": 13.258,
-          "startFrame": 387,
-          "endFrame": 398
+          "word": "one",
+          "startSec": 1.253,
+          "endSec": 1.381,
+          "startFrame": 38,
+          "endFrame": 41
         },
         {
-          "word": "Multiply",
-          "startSec": 14.013,
-          "endSec": 14.477,
-          "startFrame": 420,
-          "endFrame": 434
+          "word": "project,",
+          "startSec": 1.416,
+          "endSec": 1.915,
+          "startFrame": 42,
+          "endFrame": 57
         },
         {
-          "word": "that",
-          "startSec": 14.547,
-          "endSec": 14.674,
-          "startFrame": 436,
-          "endFrame": 440
+          "word": "when",
+          "startSec": 1.95,
+          "endSec": 2.101,
+          "startFrame": 59,
+          "endFrame": 63
         },
         {
-          "word": "flat",
-          "startSec": 14.721,
-          "endSec": 14.918,
-          "startFrame": 442,
-          "endFrame": 448
+          "word": "an",
+          "startSec": 2.136,
+          "endSec": 2.194,
+          "startFrame": 64,
+          "endFrame": 66
+        },
+        {
+          "word": "email",
+          "startSec": 2.263,
+          "endSec": 2.472,
+          "startFrame": 68,
+          "endFrame": 74
+        },
+        {
+          "word": "hits:",
+          "startSec": 2.542,
+          "endSec": 2.937,
+          "startFrame": 76,
+          "endFrame": 88
+        },
+        {
+          "word": "a",
+          "startSec": 3.099,
+          "endSec": 3.169,
+          "startFrame": 93,
+          "endFrame": 95
+        },
+        {
+          "word": "pipeline",
+          "startSec": 3.227,
+          "endSec": 3.668,
+          "startFrame": 97,
+          "endFrame": 110
+        },
+        {
+          "word": "failed",
+          "startSec": 3.726,
+          "endSec": 4.086,
+          "startFrame": 112,
+          "endFrame": 123
+        },
+        {
+          "word": "in",
+          "startSec": 4.144,
+          "endSec": 4.202,
+          "startFrame": 124,
+          "endFrame": 126
+        },
+        {
+          "word": "another.",
+          "startSec": 4.249,
+          "endSec": 4.852,
+          "startFrame": 127,
+          "endFrame": 146
+        },
+        {
+          "word": "You",
+          "startSec": 5.259,
+          "endSec": 5.375,
+          "startFrame": 158,
+          "endFrame": 161
+        },
+        {
+          "word": "open",
+          "startSec": 5.444,
+          "endSec": 5.63,
+          "startFrame": 163,
+          "endFrame": 169
+        },
+        {
+          "word": "a",
+          "startSec": 5.665,
+          "endSec": 5.715,
+          "startFrame": 170,
+          "endFrame": 171
+        },
+        {
+          "word": "chat",
+          "startSec": 5.735,
+          "endSec": 5.944,
+          "startFrame": 172,
+          "endFrame": 178
         },
         {
           "word": "thread",
-          "startSec": 14.953,
-          "endSec": 15.15,
-          "startFrame": 449,
-          "endFrame": 455
+          "startSec": 5.979,
+          "endSec": 6.222,
+          "startFrame": 179,
+          "endFrame": 187
         },
         {
-          "word": "list",
-          "startSec": 15.208,
-          "endSec": 15.44,
-          "startFrame": 456,
-          "endFrame": 463
+          "word": "and",
+          "startSec": 6.269,
+          "endSec": 6.338,
+          "startFrame": 188,
+          "endFrame": 190
+        },
+        {
+          "word": "nurse",
+          "startSec": 6.373,
+          "endSec": 6.594,
+          "startFrame": 191,
+          "endFrame": 198
+        },
+        {
+          "word": "the",
+          "startSec": 6.629,
+          "endSec": 6.698,
+          "startFrame": 199,
+          "endFrame": 201
+        },
+        {
+          "word": "fix",
+          "startSec": 6.745,
+          "endSec": 6.919,
+          "startFrame": 202,
+          "endFrame": 208
         },
         {
           "word": "by",
-          "startSec": 15.498,
-          "endSec": 15.603,
-          "startFrame": 465,
-          "endFrame": 468
+          "startSec": 6.989,
+          "endSec": 7.081,
+          "startFrame": 210,
+          "endFrame": 212
+        },
+        {
+          "word": "hand.",
+          "startSec": 7.14,
+          "endSec": 7.639,
+          "startFrame": 214,
+          "endFrame": 229
+        },
+        {
+          "word": "Still",
+          "startSec": 8.672,
+          "endSec": 8.893,
+          "startFrame": 260,
+          "endFrame": 267
+        },
+        {
+          "word": "broken.",
+          "startSec": 8.927,
+          "endSec": 9.473,
+          "startFrame": 268,
+          "endFrame": 284
+        },
+        {
+          "word": "Red",
+          "startSec": 9.775,
+          "endSec": 9.938,
+          "startFrame": 293,
+          "endFrame": 298
+        },
+        {
+          "word": "again.",
+          "startSec": 9.972,
+          "endSec": 10.437,
+          "startFrame": 299,
+          "endFrame": 313
+        },
+        {
+          "word": "Even",
+          "startSec": 10.913,
+          "endSec": 11.122,
+          "startFrame": 327,
+          "endFrame": 334
+        },
+        {
+          "word": "with",
+          "startSec": 11.157,
+          "endSec": 11.284,
+          "startFrame": 335,
+          "endFrame": 339
+        },
+        {
+          "word": "automations,",
+          "startSec": 11.319,
+          "endSec": 11.969,
+          "startFrame": 340,
+          "endFrame": 359
+        },
+        {
+          "word": "you",
+          "startSec": 11.993,
+          "endSec": 12.074,
+          "startFrame": 360,
+          "endFrame": 362
+        },
+        {
+          "word": "come",
+          "startSec": 12.143,
+          "endSec": 12.283,
+          "startFrame": 364,
+          "endFrame": 368
+        },
+        {
+          "word": "back",
+          "startSec": 12.306,
+          "endSec": 12.48,
+          "startFrame": 369,
+          "endFrame": 374
         },
         {
           "word": "twelve",
-          "startSec": 15.661,
-          "endSec": 15.893,
+          "startSec": 12.527,
+          "endSec": 12.794,
+          "startFrame": 376,
+          "endFrame": 384
+        },
+        {
+          "word": "hours",
+          "startSec": 12.828,
+          "endSec": 13.095,
+          "startFrame": 385,
+          "endFrame": 393
+        },
+        {
+          "word": "later",
+          "startSec": 13.154,
+          "endSec": 13.409,
+          "startFrame": 395,
+          "endFrame": 402
+        },
+        {
+          "word": "to",
+          "startSec": 13.467,
+          "endSec": 13.56,
+          "startFrame": 404,
+          "endFrame": 407
+        },
+        {
+          "word": "a",
+          "startSec": 13.63,
+          "endSec": 13.68,
+          "startFrame": 409,
+          "endFrame": 410
+        },
+        {
+          "word": "wall",
+          "startSec": 13.734,
+          "endSec": 13.989,
+          "startFrame": 412,
+          "endFrame": 420
+        },
+        {
+          "word": "of",
+          "startSec": 14.036,
+          "endSec": 14.094,
+          "startFrame": 421,
+          "endFrame": 423
+        },
+        {
+          "word": "scroll,",
+          "startSec": 14.164,
+          "endSec": 14.744,
+          "startFrame": 425,
+          "endFrame": 442
+        },
+        {
+          "word": "unclear",
+          "startSec": 14.965,
+          "endSec": 15.383,
+          "startFrame": 449,
+          "endFrame": 461
+        },
+        {
+          "word": "if",
+          "startSec": 15.441,
+          "endSec": 15.511,
+          "startFrame": 463,
+          "endFrame": 465
+        },
+        {
+          "word": "the",
+          "startSec": 15.546,
+          "endSec": 15.615,
+          "startFrame": 466,
+          "endFrame": 468
+        },
+        {
+          "word": "agent",
+          "startSec": 15.662,
+          "endSec": 15.906,
           "startFrame": 470,
           "endFrame": 477
         },
         {
-          "word": "projects,",
-          "startSec": 15.928,
-          "endSec": 16.416,
+          "word": "is",
+          "startSec": 15.94,
+          "endSec": 16.01,
           "startFrame": 478,
-          "endFrame": 492
+          "endFrame": 480
+        },
+        {
+          "word": "still",
+          "startSec": 16.045,
+          "endSec": 16.207,
+          "startFrame": 481,
+          "endFrame": 486
+        },
+        {
+          "word": "working",
+          "startSec": 16.254,
+          "endSec": 16.567,
+          "startFrame": 488,
+          "endFrame": 497
+        },
+        {
+          "word": "or",
+          "startSec": 16.637,
+          "endSec": 16.707,
+          "startFrame": 499,
+          "endFrame": 501
+        },
+        {
+          "word": "blocked",
+          "startSec": 16.765,
+          "endSec": 17.043,
+          "startFrame": 503,
+          "endFrame": 511
+        },
+        {
+          "word": "on",
+          "startSec": 17.09,
+          "endSec": 17.159,
+          "startFrame": 513,
+          "endFrame": 515
+        },
+        {
+          "word": "you.",
+          "startSec": 17.217,
+          "endSec": 17.519,
+          "startFrame": 517,
+          "endFrame": 526
+        },
+        {
+          "word": "Multiply",
+          "startSec": 17.821,
+          "endSec": 18.228,
+          "startFrame": 535,
+          "endFrame": 547
+        },
+        {
+          "word": "that",
+          "startSec": 18.286,
+          "endSec": 18.39,
+          "startFrame": 549,
+          "endFrame": 552
+        },
+        {
+          "word": "flat",
+          "startSec": 18.425,
+          "endSec": 18.622,
+          "startFrame": 553,
+          "endFrame": 559
+        },
+        {
+          "word": "thread",
+          "startSec": 18.669,
+          "endSec": 18.889,
+          "startFrame": 560,
+          "endFrame": 567
+        },
+        {
+          "word": "list",
+          "startSec": 18.936,
+          "endSec": 19.18,
+          "startFrame": 568,
+          "endFrame": 575
+        },
+        {
+          "word": "by",
+          "startSec": 19.226,
+          "endSec": 19.342,
+          "startFrame": 577,
+          "endFrame": 580
+        },
+        {
+          "word": "twelve",
+          "startSec": 19.4,
+          "endSec": 19.679,
+          "startFrame": 582,
+          "endFrame": 590
+        },
+        {
+          "word": "projects,",
+          "startSec": 19.714,
+          "endSec": 20.259,
+          "startFrame": 591,
+          "endFrame": 608
         },
         {
           "word": "and",
-          "startSec": 16.439,
-          "endSec": 16.543,
-          "startFrame": 493,
-          "endFrame": 496
+          "startSec": 20.283,
+          "endSec": 20.433,
+          "startFrame": 608,
+          "endFrame": 613
         },
         {
-          "word": "it",
-          "startSec": 16.59,
-          "endSec": 16.64,
-          "startFrame": 498,
-          "endFrame": 499
+          "word": "you're",
+          "startSec": 20.48,
+          "endSec": 20.631,
+          "startFrame": 614,
+          "endFrame": 619
         },
         {
-          "word": "becomes",
-          "startSec": 16.683,
-          "endSec": 17.054,
-          "startFrame": 500,
-          "endFrame": 512
+          "word": "stuck",
+          "startSec": 20.654,
+          "endSec": 20.898,
+          "startFrame": 620,
+          "endFrame": 627
         },
         {
-          "word": "unbearable.",
-          "startSec": 17.124,
-          "endSec": 17.913,
-          "startFrame": 514,
-          "endFrame": 537
+          "word": "playing",
+          "startSec": 20.944,
+          "endSec": 21.176,
+          "startFrame": 628,
+          "endFrame": 635
+        },
+        {
+          "word": "the",
+          "startSec": 21.223,
+          "endSec": 21.293,
+          "startFrame": 637,
+          "endFrame": 639
+        },
+        {
+          "word": "orchestrator.",
+          "startSec": 21.327,
+          "endSec": 22.047,
+          "startFrame": 640,
+          "endFrame": 661
         }
       ]
     },

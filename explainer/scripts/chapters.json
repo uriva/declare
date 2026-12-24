@@ -43,7 +43,7 @@
       "title": "The Thread Trap",
       "leadInSec": 0.22,
       "tailSec": 0.36,
-      "narration": "A pipeline fails, so you open a chat thread and nurse the fix by hand. Still broken. Red again. Even with automations, you come back twelve hours later to a wall of scroll, unclear if the agent is still working or blocked on you. Multiply that flat thread list by twelve projects, and it becomes unbearable."
+      "narration": "You're deep in flow on one project, when an email hits: a pipeline failed in another. You open a chat thread and nurse the fix by hand. Still broken. Red again. Even with automations, you come back twelve hours later to a wall of scroll, unclear if the agent is still working or blocked on you. Multiply that flat thread list by twelve projects, and you're stuck playing the orchestrator."
     },
     {
       "id": "02-living-doc",
