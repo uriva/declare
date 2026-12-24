@@ -14,6 +14,8 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET?: string;
   LEANWARP_API_KEY?: string;
   LEANWARP_BASE_URL?: string;
+  POSTHOG_PROJECT_TOKEN?: string;
+  POSTHOG_HOST?: string;
 }
 
 export const getVaultKey = (env: Env): string =>

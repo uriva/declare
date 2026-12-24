@@ -19,6 +19,7 @@ import { sanitizeIssueVaultRequests } from "../../src/lib/vaultRequests";
 import { extractDocumentWidgetCodes } from "../../src/lib/widgetSpec";
 import type { Env } from "../types";
 import { getVaultKey } from "../types";
+import { captureServerEvent, getSafeExecutionCtx } from "./analytics";
 import {
   ackProjectWakeEvents,
   acquireProjectLock,
@@ -1167,6 +1168,12 @@ export const handleAgentAction = async (
         summary,
       });
 
+      captureServerEvent(c.env, getSafeExecutionCtx(c), {
+        distinctId: project.ownerEmail,
+        event: "agent_wake_completed",
+        properties: { project_id: project.id },
+      });
+
       const reconciled = await reconcileWorkerRunsOnFinishCycle(c.env.DB, {
         projectId: project.id,
         activeIssueNumbers,
@@ -1457,6 +1464,12 @@ export const registerControlPlaneRoutes = (
         409,
       );
     }
+
+    captureServerEvent(c.env, getSafeExecutionCtx(c), {
+      distinctId: access.project.ownerEmail,
+      event: "agent_connected",
+      properties: { project_id: access.project.id },
+    });
 
     const lastEventHeader = c.req.header("last-event-id");
     const afterQuery = c.req.query("afterId");

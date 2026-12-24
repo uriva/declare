@@ -392,6 +392,7 @@ describe("sign-in with magic link and 6-digit code", () => {
     expect(await meRes.json()).toEqual({
       authenticated: true,
       email: "alice@example.com",
+      analytics: null,
     });
 
     // Replay of the same code fails
@@ -562,6 +563,7 @@ describe("sign-in with magic link and 6-digit code", () => {
     expect(await meRes.json()).toEqual({
       authenticated: true,
       email: "eve@example.com",
+      analytics: null,
     });
   });
 });

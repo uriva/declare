@@ -25,6 +25,7 @@ import type {
   VaultSecret,
 } from "./types";
 import type { WidgetMetricData, WidgetRangeInput } from "./lib/widgetSpec";
+import type { AnalyticsConfig } from "./lib/analytics";
 
 export type CommitDocResult =
   | {
@@ -65,7 +66,12 @@ const request = async <T>(
 };
 
 export const api = {
-  me: () => request<{ authenticated: boolean; email: string | null }>("/api/auth/me"),
+  me: () =>
+    request<{
+      authenticated: boolean;
+      email: string | null;
+      analytics?: AnalyticsConfig | null;
+    }>("/api/auth/me"),
   requestMagicLink: (email: string, next?: string) =>
     request<{ ok: boolean; email: string }>("/api/auth/request-link", {
       method: "POST",

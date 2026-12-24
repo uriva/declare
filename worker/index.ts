@@ -58,6 +58,11 @@ import {
   type WorkerVariables,
 } from "./lib/agentApi";
 import {
+  captureServerEvent,
+  DEFAULT_POSTHOG_HOST,
+  getSafeExecutionCtx,
+} from "./lib/analytics";
+import {
   buildAgentLlmsTxt,
   buildCliInstallPowerShellScript,
   buildCliInstallScript,
@@ -322,6 +327,10 @@ const completeSignIn = async (
   }
   const session = await createSession(c.env.DB, sessionLabel, email);
   setSessionCookie(c, session);
+  captureServerEvent(c.env, getSafeExecutionCtx(c), {
+    distinctId: email,
+    event: isNewUser ? "user_signed_up" : "user_signed_in",
+  });
   return email;
 };
 
@@ -500,6 +509,12 @@ app.get("/oauth/callback", async (c) => {
 });
 
 app.get("/api/auth/me", async (c) => {
+  const analytics = c.env.POSTHOG_PROJECT_TOKEN
+    ? {
+        posthogToken: c.env.POSTHOG_PROJECT_TOKEN,
+        posthogHost: c.env.POSTHOG_HOST || DEFAULT_POSTHOG_HOST,
+      }
+    : null;
   const authHeader = c.req.header("authorization") ?? "";
   const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   const rawToken = bearerMatch?.[1]?.trim();
@@ -514,10 +529,11 @@ app.get("/api/auth/me", async (c) => {
       authType: "token",
       tokenScope: resolved.scope,
       tokenProjectId: resolved.projectId,
+      analytics,
     });
   }
   const email = await getSessionEmail(c.env.DB, getCookie(c, SESSION_COOKIE));
-  return c.json({ authenticated: Boolean(email), email });
+  return c.json({ authenticated: Boolean(email), email, analytics });
 });
 
 app.post("/api/auth/request-link", async (c) => {
@@ -783,13 +799,24 @@ app.post("/api/stripe/webhook", async (c) => {
         ? String((obj.metadata as Record<string, unknown>).plan)
         : null;
 
+    let upgradedEmail: string | null = null;
     if (subscriptionId && c.env.STRIPE_SECRET_KEY) {
       const sub = await fetchStripeSubscription(
         c.env.STRIPE_SECRET_KEY,
         subscriptionId,
       ).catch(() => null);
       if (sub) {
-        await syncStripeSubscriptionToUser(c.env, sub, email);
+        const synced = await syncStripeSubscriptionToUser(c.env, sub, email);
+        if (
+          synced &&
+          isSubscriptionActiveStatus(sub.status) &&
+          isPaidPlanId(inferPlanFromStripeSubscription(sub))
+        ) {
+          upgradedEmail =
+            sub.metadata?.userEmail?.trim().toLowerCase() ||
+            email?.trim().toLowerCase() ||
+            null;
+        }
       } else if (email && isPaidPlanId(metaPlan)) {
         await upsertUserBillingFromStripe(c.env.DB, {
           email,
@@ -800,6 +827,7 @@ app.post("/api/stripe/webhook", async (c) => {
           currentPeriodStart: Date.now(),
           clearBudgetExhausted: true,
         });
+        upgradedEmail = normalizeEmail(email);
       }
     } else if (email && isPaidPlanId(metaPlan)) {
       await upsertUserBillingFromStripe(c.env.DB, {
@@ -810,6 +838,14 @@ app.post("/api/stripe/webhook", async (c) => {
         subscriptionStatus: "active",
         currentPeriodStart: Date.now(),
         clearBudgetExhausted: true,
+      });
+      upgradedEmail = normalizeEmail(email);
+    }
+    if (upgradedEmail) {
+      captureServerEvent(c.env, getSafeExecutionCtx(c), {
+        distinctId: normalizeEmail(upgradedEmail),
+        event: "pro_upgraded",
+        properties: { plan: "pro" },
       });
     }
   } else if (
@@ -1478,6 +1514,12 @@ app.post("/api/projects", async (c) => {
     name: body.name,
     ownerEmail: actorEmail,
     initialContent: content,
+  });
+
+  captureServerEvent(c.env, getSafeExecutionCtx(c), {
+    distinctId: actorEmail,
+    event: "project_created",
+    properties: { project_id: created.project.id },
   });
 
   if (body.initialContent?.trim()) {

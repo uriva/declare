@@ -27,6 +27,12 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
+import {
+  identifyAnalyticsUser,
+  initAnalytics,
+  resetAnalyticsUser,
+  trackPageview,
+} from "./lib/analytics";
 import type {
   AssignedIssueSummary,
   BillingStatus,
@@ -398,6 +404,10 @@ export const App = () => {
   const checkAuth = useCallback(async () => {
     try {
       const res = await api.me();
+      initAnalytics(res.analytics);
+      if (res.authenticated && res.email) {
+        identifyAnalyticsUser(res.email);
+      }
       setAuthState(res.authenticated ? "authed" : "anon");
       setUserEmail(res.email ?? null);
     } catch {
@@ -407,7 +417,18 @@ export const App = () => {
   }, []);
 
   useEffect(() => {
-    if (publicMovieToken) return;
+    if (publicMovieToken) {
+      void api
+        .me()
+        .then((res) => {
+          initAnalytics(res.analytics);
+          if (res.authenticated && res.email) {
+            identifyAnalyticsUser(res.email);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     void checkAuth();
   }, [checkAuth, publicMovieToken]);
 
@@ -477,6 +498,7 @@ export const App = () => {
       } else {
         window.history.replaceState(null, "", nextUrl);
       }
+      trackPageview(target);
     },
     [],
   );
@@ -524,6 +546,7 @@ export const App = () => {
   // Support browser back/forward navigation across tabs, projects, issues, /highlights, /issues, /m/:token, and /how-it-works
   useEffect(() => {
     const onPopState = () => {
+      trackPageview();
       const nextMovieToken = parsePublicMovieToken(window.location.pathname);
       setPublicMovieToken(nextMovieToken);
       if (nextMovieToken) {
@@ -1504,6 +1527,7 @@ export const App = () => {
   const openLandingPage = () => {
     if (typeof window !== "undefined") {
       window.history.pushState(null, "", LANDING_PAGE_PATH);
+      trackPageview(LANDING_PAGE_PATH);
       window.scrollTo(0, 0);
     }
     setIsHowItWorks(false);
@@ -1513,7 +1537,9 @@ export const App = () => {
   const closeLandingPage = () => {
     setIsLandingPage(false);
     if (typeof window !== "undefined") {
-      window.history.pushState(null, "", resolveWorkspacePath());
+      const target = resolveWorkspacePath();
+      window.history.pushState(null, "", target);
+      trackPageview(target);
       window.scrollTo(0, 0);
     }
   };
@@ -1521,6 +1547,7 @@ export const App = () => {
   const openHowItWorks = () => {
     if (typeof window !== "undefined") {
       window.history.pushState(null, "", HOW_IT_WORKS_PATH);
+      trackPageview(HOW_IT_WORKS_PATH);
       window.scrollTo(0, 0);
     }
     setIsHowItWorks(true);
@@ -1531,6 +1558,7 @@ export const App = () => {
     if (typeof window !== "undefined") {
       const target = isLandingPage ? LANDING_PAGE_PATH : resolveWorkspacePath();
       window.history.pushState(null, "", target);
+      trackPageview(target);
       window.scrollTo(0, 0);
     }
   };
@@ -1634,11 +1662,13 @@ export const App = () => {
         onOpenWorkspace={closeLandingPage}
         onOpenHowItWorks={openHowItWorks}
         onAuthenticated={(email) => {
+          identifyAnalyticsUser(email);
           setUserEmail(email);
           setAuthState("authed");
           setIsLandingPage(false);
           if (typeof window !== "undefined") {
             window.history.replaceState(null, "", "/");
+            trackPageview("/");
           }
         }}
       />
@@ -1667,6 +1697,7 @@ export const App = () => {
         onToggleTheme={toggleTheme}
         onOpenHowItWorks={openHowItWorks}
         onAuthenticated={(email) => {
+          identifyAnalyticsUser(email);
           setUserEmail(email);
           setAuthState("authed");
         }}
@@ -1903,6 +1934,7 @@ export const App = () => {
         syncUrl(next.slug, "doc", null, "replace");
       } else if (typeof window !== "undefined") {
         window.history.replaceState(null, "", "/");
+        trackPageview("/");
       }
       flash(`Deleted ${deletedName}`);
     } catch (err) {
@@ -1936,6 +1968,7 @@ export const App = () => {
       const current = `${window.location.pathname}${window.location.search}`;
       if (current !== target) {
         window.history.pushState(null, "", target);
+        trackPageview(target);
       }
       window.scrollTo(0, 0);
     }
@@ -1968,6 +2001,7 @@ export const App = () => {
           nextTab === "shared")
       ) {
         window.history.pushState(null, "", target);
+        trackPageview(target);
       }
     }
     if (nextTab === "highlights") {
@@ -2290,6 +2324,7 @@ export const App = () => {
     void syncAppBadge(0);
     syncFaviconDot(false);
     await api.logout();
+    resetAnalyticsUser();
     detailCacheRef.current.clear();
     prefetchInFlightRef.current.clear();
     pendingRepliesRef.current.clear();
