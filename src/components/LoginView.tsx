@@ -441,12 +441,12 @@ export const LoginView = ({
 
   const explainerVideoSrc =
     theme === "dark"
-      ? "/declare-explainer.mp4?v=0.3.6"
-      : "/declare-explainer-light.mp4?v=0.3.6";
+      ? "/declare-explainer.mp4?v=0.3.7"
+      : "/declare-explainer-light.mp4?v=0.3.7";
   const explainerPosterSrc =
     theme === "dark"
-      ? "/declare-explainer-poster.jpg?v=0.3.6"
-      : "/declare-explainer-light-poster.jpg?v=0.3.6";
+      ? "/declare-explainer-poster.jpg?v=0.3.7"
+      : "/declare-explainer-light-poster.jpg?v=0.3.7";
 
   const activeScene =
     HERO_SCENES.find((item) => item.id === scene) ?? HERO_SCENES[0];
