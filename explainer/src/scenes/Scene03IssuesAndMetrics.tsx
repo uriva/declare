@@ -5,67 +5,76 @@ import { DeclareWindow } from "../components/DeclareWindow";
 import { CALM_SHARP, FONTS, useExplainerTheme } from "../theme";
 import { cueFrame, getScene, TIMING } from "../timing";
 
+const QUICK_SWITCH_PROJECTS = [
+  {
+    project: "checkout-app",
+    number: "#104",
+    tag: "needs decision",
+    title: "Keep 7-day free trial or switch to usage-based starter tier?",
+    body: "Compared 14 days of live conversion data across 420 signups. The 7-day trial converts 2.1× faster with zero support tickets. Ready to lock this into the wiki?",
+    actions: ["Keep 7-day trial", "Switch to usage tier"],
+  },
+  {
+    project: "billing-api",
+    number: "#42",
+    tag: "vault secret",
+    title: "Add Stripe webhook signing secret for staging replay",
+    body: "Patched the null payload crash and local tests are green. Grant STRIPE_WEBHOOK_SECRET scoped to api.stripe.com and I will verify staging and merge.",
+    actions: ["Save to Vault", "Snooze"],
+  },
+  {
+    project: "docs-site",
+    number: "#19",
+    tag: "pull request",
+    title: "Review quickstart rewrite and live curl verification",
+    body: "Tested all 6 curl examples against production and removed 3 deprecated auth steps. Everything passes CI; approve to publish.",
+    actions: ["Approve & merge", "Request tweak"],
+  },
+] as const;
+
 export const Scene03IssuesAndMetrics: React.FC = () => {
   const c = useExplainerTheme();
   const frame = useCurrentFrame();
   const scene = getScene("03-issues-and-metrics");
 
-  const condenseCue = cueFrame(scene, /condense/i, 0.28);
-  const switchingCue = cueFrame(scene, /switching/i, 0.44);
-  const opensCue = cueFrame(scene, /opens/i, 0.56);
-  const brokenCue = cueFrame(scene, /broken/i, 0.62);
-  const embedsCue = cueFrame(scene, /embeds/i, 0.72);
-  const metricCue = cueFrame(scene, /metric/i, 0.76);
-  const parallelCue = cueFrame(scene, /parallel/i, 0.92);
+  // Paragraph 1 cues: Contrast Chat ("assumes you hold full history") vs Declare ("one self-contained message" -> "context switching across projects")
+  const historyCue = cueFrame(scene, /history/i, 0.14);
+  const declareCue = cueFrame(scene, /Declare/i, 0.24);
+  const condenseCue = cueFrame(scene, /condense/i, 0.30);
+  const switchingCue = cueFrame(scene, /switching/i, 0.45);
 
-  const beat3BSwitch = Math.max(opensCue - 8, switchingCue + 24);
+  // Paragraph 2 cues (after 0.75s paragraph pause)
+  const claireCue = cueFrame(scene, /Claire/i, 0.58);
+  const brokenCue = cueFrame(scene, /broken/i, 0.65);
+  const embedsCue = cueFrame(scene, /embeds/i, 0.74);
+  const parallelCue = cueFrame(scene, /parallel/i, 0.91);
 
-  const assignedCards = [
-    {
-      project: "checkout-app",
-      number: "#104",
-      tag: "needs decision",
-      tagBg: c.tagAmberBg,
-      tagColor: c.tagAmberFg,
-      time: "07:50 PM",
-      title: "Keep 7-day free trial or switch to usage-based starter tier?",
-      snippet: "Compared 14 days of conversion data: 7-day trial converts 2.1x faster with 0 support tickets...",
-    },
-    {
-      project: "billing-api",
-      number: "#42",
-      tag: "vault secret",
-      tagBg: c.tagVioletBg,
-      tagColor: c.tagVioletFg,
-      time: "07:25 PM",
-      title: "Add Stripe webhook signing secret for staging replay",
-      snippet: "Fix passes locally; grant STRIPE_WEBHOOK_SECRET scoped to api.stripe.com so I can ship...",
-    },
-    {
-      project: "docs-site",
-      number: "#19",
-      tag: "pull request",
-      tagBg: c.tagBlueBg,
-      tagColor: c.tagBlueFg,
-      time: "05:11 PM",
-      title: "Review quickstart rewrite and live curl verification",
-      snippet: "All 6 curl snippets verified against prod; diff removes 3 stale auth steps...",
-    },
-    {
-      project: "status-page",
-      number: "#7",
-      tag: "milestone",
-      tagBg: c.tagEmeraldBg,
-      tagColor: c.tagEmeraldFg,
-      time: "04:21 PM",
-      title: "Zero 500 errors for 7 consecutive days across all EU endpoints",
-      snippet: "FYI milestone: p95 latency dropped from 4.8s to 1.4s after connection pool fix. Acknowledge to dismiss.",
-    },
-  ];
+  const beat3BSwitch = Math.max(claireCue - 8, switchingCue + 36);
 
+  // Beat 3A: Left chat card appears first -> Right real Declare 1-message issue springs in on "In Declare..." -> cycles projects on "context switching"
+  const declareCardOp = interpolate(frame, [declareCue - 4, condenseCue + 4], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: CALM_SHARP,
+  });
+  const chatDim = interpolate(frame, [declareCue, condenseCue + 8], [1, 0.45], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: CALM_SHARP,
+  });
+
+  const activeProjectIdx =
+    frame >= switchingCue + 24
+      ? 2
+      : frame >= switchingCue + 4
+        ? 1
+        : 0;
+  const activeIssue = QUICK_SWITCH_PROJECTS[activeProjectIdx];
+
+  // Beat 3B: Live monochrome metric widget curve
   const curveProgress = interpolate(
     frame,
-    [beat3BSwitch + 4, parallelCue + 8],
+    [embedsCue - 6, parallelCue + 8],
     [0.12, 1],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: CALM_SHARP },
   );
@@ -78,186 +87,220 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
       <Sequence from={scene.leadInFrames}>
         <Audio src={staticFile(scene.audio)} volume={1} />
       </Sequence>
-      <Sequence from={Math.max(0, condenseCue)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.28} />
-      </Sequence>
-      <Sequence from={Math.max(0, beat3BSwitch - 2)}>
-        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.26} />
-      </Sequence>
-      <Sequence from={Math.max(0, brokenCue)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.28} />
-      </Sequence>
-      <Sequence from={Math.max(0, metricCue)}>
+      <Sequence from={Math.max(0, declareCue)}>
         <Audio src={staticFile(TIMING.sfx.tick)} volume={0.24} />
       </Sequence>
+      <Sequence from={Math.max(0, switchingCue + 4)}>
+        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.2} />
+      </Sequence>
+      <Sequence from={Math.max(0, beat3BSwitch - 2)}>
+        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.22} />
+      </Sequence>
       <Sequence from={Math.max(0, parallelCue)}>
-        <Audio src={staticFile(TIMING.sfx.confirm)} volume={0.32} />
+        <Audio src={staticFile(TIMING.sfx.confirm)} volume={0.26} />
       </Sequence>
 
-      {/* Beat 3A: Authentic cross-project "Assigned to you" queue */}
-      <BeatStage fromFrame={0} toFrame={beat3BSwitch - 4}>
-        <DeclareWindow
-          projectName="all projects"
-          myIssuesCount={4}
-          myIssuesActive
-          crossProjectBar={
-            <div
-              style={{
-                width: "100%",
-                maxWidth: 880,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 12, color: c.mutedLight, padding: "5px 10px" }}>
-                  Highlights
-                </span>
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "5px 13px",
-                    borderRadius: 999,
-                    backgroundColor: c.ink,
-                    color: c.bg,
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
-                >
-                  <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: c.blue }} />
-                  <span>Assigned to you</span>
-                  <span style={{ fontFamily: FONTS.mono, fontSize: 11, opacity: 0.75 }}>4</span>
-                </span>
-                <span style={{ fontSize: 12, color: c.mutedLight, padding: "5px 10px" }}>
-                  Projects &amp; usage <span style={{ fontFamily: FONTS.mono, opacity: 0.65 }}>12</span>
-                </span>
-                <span style={{ fontSize: 12, color: c.mutedLight, padding: "5px 10px" }}>
-                  Shared <span style={{ fontFamily: FONTS.mono, opacity: 0.65 }}>2</span>
-                </span>
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                <span style={{ fontSize: 12, color: c.muted }}>Mark all read</span>
-                <span
-                  style={{
-                    fontSize: 12,
-                    color: c.mutedLight,
-                    padding: "4px 12px",
-                    borderRadius: 999,
-                    border: `1px solid ${c.subtleLine}`,
-                  }}
-                >
-                  Message all <span style={{ fontFamily: FONTS.mono, fontSize: 10, color: c.muted, marginLeft: 4 }}>Ctrl K</span>
-                </span>
-              </div>
-            </div>
-          }
+      {/* Beat 3A: Direct side-by-side visual contrast — Chat (assumes full history) vs Declare (1 self-contained message) */}
+      <BeatStage fromFrame={0} toFrame={beat3BSwitch - 6}>
+        <div
+          style={{
+            width: 1280,
+            display: "flex",
+            gap: 28,
+            alignItems: "stretch",
+          }}
         >
+          {/* LEFT: Cluttered chat assuming you hold 12h of history in your head */}
+          <div
+            style={{
+              width: 470,
+              opacity: chatDim,
+              borderRadius: 20,
+              backgroundColor: c.chatWindowBg,
+              border: `1.5px solid ${frame >= historyCue ? c.coralBorder : c.subtleLine}`,
+              boxShadow: c.windowShadow,
+              padding: "20px 22px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 14,
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span style={{ fontFamily: FONTS.mono, fontSize: 13, fontWeight: 700, color: c.mutedLight }}>
+                CHAT THREAD · 48 MSGS
+              </span>
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  padding: "3px 9px",
+                  borderRadius: 999,
+                  backgroundColor: c.coralSoft,
+                  color: c.coral,
+                }}
+              >
+                ASSUMES FULL HISTORY
+              </span>
+            </div>
+
+            {[
+              { who: "AGENT · 04:12", text: "Reverted the change from earlier, trying option B..." },
+              { who: "AGENT · 06:40", text: "Wait, that broke the fixture from yesterday's run." },
+              { who: "AGENT · 09:15", text: "Should I keep going with the original plan or stop?" },
+              { who: "YOU · 12:04", text: "Wait, which branch? What changed since last night?" },
+            ].map((m, idx) => (
+              <div
+                key={m.who}
+                style={{
+                  padding: "11px 14px",
+                  borderRadius: 12,
+                  backgroundColor: idx === 3 ? c.chatUserBubbleBg : c.surface,
+                  border: `1px solid ${idx === 3 ? c.chatUserBubbleBorder : c.hairline}`,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                }}
+              >
+                <span style={{ fontFamily: FONTS.mono, fontSize: 10, color: idx === 3 ? c.amber : c.muted }}>
+                  {m.who}
+                </span>
+                <span style={{ fontSize: 15, color: c.inkSoft, lineHeight: 1.38 }}>
+                  {m.text}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* RIGHT: Crisp Declare 1-Message Issue (reveals on "In Declare..." & switches projects on "context switching") */}
           <div
             style={{
               flex: 1,
-              padding: "24px 0",
+              opacity: declareCardOp,
+              transform: `translateX(${interpolate(declareCardOp, [0, 1], [24, 0])}px)`,
+              borderRadius: 20,
+              backgroundColor: c.bg,
+              border: `1.5px solid ${c.emeraldBorder}`,
+              boxShadow: c.windowShadow,
               display: "flex",
               flexDirection: "column",
-              alignItems: "center",
-              gap: 13,
+              overflow: "hidden",
             }}
           >
-            {assignedCards.map((card, idx) => {
-              const enterFrame = 8 + idx * 14;
-              const op = interpolate(frame, [enterFrame, enterFrame + 12], [0, 1], {
-                extrapolateLeft: "clamp",
-                extrapolateRight: "clamp",
-                easing: CALM_SHARP,
-              });
-              const ty = interpolate(frame, [enterFrame, enterFrame + 12], [14, 0], {
-                extrapolateLeft: "clamp",
-                extrapolateRight: "clamp",
-                easing: CALM_SHARP,
-              });
-              const highlightFirst = idx === 0 && frame >= condenseCue - 6;
+            {/* Top project switcher bar showing instant context switching */}
+            <div
+              style={{
+                padding: "14px 22px",
+                borderBottom: `1px solid ${c.hairline}`,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {QUICK_SWITCH_PROJECTS.map((proj, idx) => {
+                  const isActive = idx === activeProjectIdx;
+                  return (
+                    <span
+                      key={proj.project}
+                      style={{
+                        fontFamily: FONTS.mono,
+                        fontSize: 12,
+                        fontWeight: isActive ? 700 : 500,
+                        padding: "4px 11px",
+                        borderRadius: 999,
+                        backgroundColor: isActive ? c.ink : c.chipBg,
+                        color: isActive ? c.bg : c.mutedLight,
+                      }}
+                    >
+                      {proj.project} {proj.number}
+                    </span>
+                  );
+                })}
+              </div>
 
-              return (
-                <div
-                  key={card.project + card.number}
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  backgroundColor: c.emeraldSoft,
+                  color: c.emerald,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                1 MESSAGE · FULL CONTEXT
+              </span>
+            </div>
+
+            {/* Single self-contained issue body */}
+            <div
+              style={{
+                flex: 1,
+                padding: "24px 28px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 16,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, fontFamily: FONTS.mono, fontSize: 12 }}>
+                  <span style={{ padding: "2px 9px", borderRadius: 999, backgroundColor: c.ink, color: c.bg, fontWeight: 700 }}>
+                    claire
+                  </span>
+                  <span style={{ color: c.muted }}>{activeIssue.number}</span>
+                  <span style={{ padding: "2px 8px", borderRadius: 6, backgroundColor: c.tagAmberBg, color: c.tagAmberFg }}>
+                    {activeIssue.tag}
+                  </span>
+                </div>
+                <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>
+                  assignee: you
+                </span>
+              </div>
+
+              <div style={{ fontSize: 24, fontWeight: 700, color: c.ink, letterSpacing: "-0.02em", lineHeight: 1.25 }}>
+                {activeIssue.title}
+              </div>
+
+              <div style={{ fontSize: 18, color: c.inkSoft, lineHeight: 1.55 }}>
+                {activeIssue.body}
+              </div>
+
+              {/* Authentic quick-reply action pills */}
+              <div style={{ marginTop: "auto", display: "flex", alignItems: "center", gap: 12, paddingTop: 8 }}>
+                <span
                   style={{
-                    width: 820,
-                    opacity: op,
-                    transform: `translateY(${ty}px)`,
-                    borderRadius: 16,
-                    backgroundColor: c.surface,
-                    border: `1px solid ${highlightFirst ? c.activeLine : c.subtleLine}`,
-                    borderLeft: `3px solid ${c.ink}`,
-                    padding: "14px 20px",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 7,
+                    padding: "10px 20px",
+                    borderRadius: 999,
+                    backgroundColor: c.ink,
+                    color: c.bg,
+                    fontSize: 14,
+                    fontWeight: 600,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                      <span style={{ width: 7, height: 7, borderRadius: "50%", backgroundColor: c.blue }} />
-                      <span
-                        style={{
-                          fontFamily: FONTS.mono,
-                          fontSize: 11,
-                          padding: "2px 8px",
-                          borderRadius: 6,
-                          backgroundColor: c.chipBg,
-                          color: c.inkSoft,
-                        }}
-                      >
-                        {card.project}
-                      </span>
-                      <span style={{ fontFamily: FONTS.mono, fontSize: 12, color: c.muted }}>
-                        {card.number}
-                      </span>
-                      <span
-                        style={{
-                          fontFamily: FONTS.mono,
-                          fontSize: 11,
-                          padding: "2px 8px",
-                          borderRadius: 6,
-                          backgroundColor: card.tagBg,
-                          color: card.tagColor,
-                        }}
-                      >
-                        {card.tag}
-                      </span>
-                    </div>
-
-                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          color: c.mutedLight,
-                          padding: "3px 9px",
-                          borderRadius: 999,
-                          border: `1px solid ${c.subtleLine}`,
-                        }}
-                      >
-                        ◷ Snooze
-                      </span>
-                      <span style={{ fontFamily: FONTS.mono, fontSize: 11, color: c.muted }}>
-                        {card.time}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div style={{ fontSize: 17, fontWeight: 600, color: c.ink, letterSpacing: "-0.01em" }}>
-                    {card.title}
-                  </div>
-                  <div style={{ fontSize: 13, color: c.mutedLight, lineHeight: 1.4 }}>
-                    {card.snippet}
-                  </div>
-                </div>
-              );
-            })}
+                  {activeIssue.actions[0]}
+                </span>
+                <span
+                  style={{
+                    padding: "10px 20px",
+                    borderRadius: 999,
+                    border: `1px solid ${c.subtleLine}`,
+                    backgroundColor: c.surface,
+                    color: c.inkSoft,
+                    fontSize: 14,
+                    fontWeight: 500,
+                  }}
+                >
+                  {activeIssue.actions[1]}
+                </span>
+              </div>
+            </div>
           </div>
-        </DeclareWindow>
+        </div>
       </BeatStage>
 
       {/* Beat 3B: Auto-opened issues + Authentic monochrome live metric widget */}
@@ -270,7 +313,6 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
           logCount={42}
           myIssuesCount={4}
         >
-          {/* Left: Auto-created issues list */}
           <div
             style={{
               flex: 1,
@@ -307,7 +349,7 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
                 title: "Fix /api/checkout 500 on null Stripe payload",
                 meta: "Constraint #1 · assignee: Claire · running",
                 delay: 0,
-                active: true,
+                active: frame >= brokenCue - 4,
               },
               {
                 num: "#105",
@@ -316,7 +358,7 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
                 tagCol: c.tagAmberFg,
                 title: "Add regression test for null webhook replay",
                 meta: "CI suite · assignee: Claire · running",
-                delay: 10,
+                delay: 12,
                 active: frame >= parallelCue - 16,
               },
               {
@@ -326,7 +368,7 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
                 tagCol: c.tagEmeraldFg,
                 title: "Verify staging deploy holds 5% conversion lift",
                 meta: "Goal #2 · assignee: Claire in 4 hours",
-                delay: 20,
+                delay: 24,
                 active: false,
               },
             ].map((item) => {
@@ -393,7 +435,6 @@ export const Scene03IssuesAndMetrics: React.FC = () => {
             })}
           </div>
 
-          {/* Right: Authentic monochrome KEY METRICS widget */}
           <div
             style={{
               width: 590,

@@ -6,3 +6,4 @@ stills/
 .remotion/
 *.log
 public/audio/*.cache.json
+public/audio/_parts/

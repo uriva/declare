@@ -2,18 +2,20 @@
   "fps": 30,
   "transitionFrames": 10,
   "endCardTransitionFrames": 12,
-  "endCardFrames": 78,
+  "endCardFrames": 84,
+  "paragraphGapSec": 0.75,
+  "chapterGapSec": 1.15,
   "voice": {
     "model": "fal-ai/elevenlabs/tts/turbo-v2.5",
     "voice": "Jessica",
-    "stability": 0.36,
+    "stability": 0.44,
     "similarity_boost": 0.78,
-    "speed": 1.08
+    "speed": 1.0
   },
   "music": {
     "model": "fal-ai/elevenlabs/music",
-    "music_length_ms": 105000,
-    "prompt": "Instrumental only, no vocals, no lyrics, no heavy drums. Bright, warm, lightly upbeat modern indie-electronic and acoustic tech explainer background groove in a warm major key at 112 BPM. Soft plucked acoustic guitar, gentle marimba pulse, warm Rhodes electric piano chords, subtle light brushed shaker. Curious, friendly, optimistic, clean minimalist editorial atmosphere with plenty of open midrange space for voiceover narration."
+    "music_length_ms": 140000,
+    "prompt": "Instrumental only, no vocals, no lyrics, no heavy drums. Calm, warm, unhurried modern acoustic-electronic tech explainer background groove in a warm major key at 92 BPM. Soft felt piano, gentle plucked acoustic guitar, warm Rhodes chords, very light brushed pulse. Thoughtful, clear, minimalist editorial atmosphere with plenty of open midrange space for calm voiceover narration."
   },
   "sfx": [
     {
@@ -41,37 +43,55 @@
     {
       "id": "01-hook",
       "title": "The Thread Trap",
-      "leadInSec": 0.22,
-      "tailSec": 0.36,
-      "narration": "You're deep in flow on one project, when an email hits: a pipeline failed in another. You open a chat thread and nurse the fix by hand. Still broken. Red again. Even with automations, you come back twelve hours later to a wall of scroll, unclear if the agent is still working or blocked on you. Multiply that flat thread list by twelve projects, and you're stuck playing the orchestrator."
+      "leadInSec": 0.35,
+      "tailSec": 0.75,
+      "paragraphs": [
+        "You're deep in flow on one project, when an email hits: a pipeline failed in another. You open a chat thread and nurse the fix by hand. Still broken. Red again.",
+        "Even with automations, you come back twelve hours later to a wall of scroll, unclear if the agent is still working or blocked on you.",
+        "Multiply that flat thread list by twelve projects, and you're stuck playing the orchestrator."
+      ]
     },
     {
       "id": "02-living-doc",
       "title": "Declare Desired State",
-      "leadInSec": 0.20,
-      "tailSec": 0.36,
-      "narration": "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki. An orchestration agent, Claire, wakes on events, reconciles reality against that wiki, and manages her own threads automatically."
+      "leadInSec": 0.40,
+      "tailSec": 0.75,
+      "paragraphs": [
+        "Declare flips the model. Instead of deciding when to create, fork, or archive chat threads, you declare rules, goals, and constraints in a living project wiki.",
+        "An orchestration agent, Claire, wakes on events, reconciles reality against that wiki, and manages her own threads automatically."
+      ]
     },
     {
       "id": "03-issues-and-metrics",
       "title": "One-Message Issues",
-      "leadInSec": 0.20,
-      "tailSec": 0.36,
-      "narration": "In chat, the model assumes you hold the full history in your head. In Declare, work lives in issues that condense everything into one self-contained message, so context switching across projects takes seconds. Claire opens tickets for every broken rule, embeds live metric graphs beside your goals, and works them in parallel."
+      "leadInSec": 0.40,
+      "tailSec": 0.75,
+      "paragraphs": [
+        "In chat, the model assumes you hold the full history in your head. In Declare, work lives in issues that condense everything into one self-contained message, so context switching across projects takes seconds.",
+        "Claire opens tickets for every broken rule, embeds live metric graphs beside your goals, and works them in parallel."
+      ]
     },
     {
       "id": "04-human-resource",
       "title": "Human as a Resource",
-      "leadInSec": 0.20,
-      "tailSec": 0.36,
-      "narration": "Initiative flips from you to the agent. You become the resource. Claire runs with host-scoped vault keys and only puts an issue in your queue when she needs a decision, a secret, or an acknowledgment. Grant a missing Stripe key once, she resumes on her own, and closes the issue with a verified receipt."
+      "leadInSec": 0.40,
+      "tailSec": 0.75,
+      "paragraphs": [
+        "Initiative flips from you to the agent. You become the resource.",
+        "Claire runs with host-scoped vault keys and only puts an issue in your queue when she needs a decision, a secret, or an acknowledgment.",
+        "Grant a missing Stripe key once, she resumes on her own, and closes the issue with a verified receipt."
+      ]
     },
     {
       "id": "05-steer-and-recap",
       "title": "Ideas In, Decisions Out",
-      "leadInSec": 0.20,
-      "tailSec": 0.65,
-      "narration": "Have a new idea? Throw it in as plain text. It updates the wiki, opens new issues, and spins up agent work. Deep dive or pair program outside whenever you want, while maintenance stays handled and weekly recaps show what moved. Stop managing thread lifecycles. Let the agent take the initiative."
+      "leadInSec": 0.40,
+      "tailSec": 0.90,
+      "paragraphs": [
+        "Have a new idea? Throw it in as plain text. It updates the wiki, opens new issues, and spins up agent work.",
+        "Deep dive or pair program outside whenever you want, while maintenance stays handled and weekly recaps show what moved.",
+        "Stop managing thread lifecycles. Let the agent take the initiative."
+      ]
     }
   ]
 }

@@ -77,9 +77,12 @@ export function buildCaptionChunks(words: WordCue[]): CaptionChunk[] {
 
   for (const w of words) {
     const nextLen = cur.length === 0 ? w.word.length : curLen + 1 + w.word.length;
+    const prevWord = cur.length > 0 ? cur[cur.length - 1] : null;
     const hitSentenceEnd =
-      cur.length >= 4 && /[.?!]$/.test(cur[cur.length - 1].word);
-    if (cur.length > 0 && (nextLen > 56 || cur.length >= 9 || hitSentenceEnd)) {
+      cur.length >= 4 && prevWord !== null && /[.?!]$/.test(prevWord.word);
+    const hitParagraphPause =
+      prevWord !== null && w.startSec - prevWord.endSec >= 0.45;
+    if (cur.length > 0 && (hitParagraphPause || nextLen > 56 || cur.length >= 9 || hitSentenceEnd)) {
       rawChunks.push(cur);
       cur = [w];
       curLen = w.word.length;

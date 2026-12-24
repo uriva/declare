@@ -441,12 +441,12 @@ export const LoginView = ({
 
   const explainerVideoSrc =
     theme === "dark"
-      ? "/declare-explainer.mp4?v=0.3.5"
-      : "/declare-explainer-light.mp4?v=0.3.5";
+      ? "/declare-explainer.mp4?v=0.3.6"
+      : "/declare-explainer-light.mp4?v=0.3.6";
   const explainerPosterSrc =
     theme === "dark"
-      ? "/declare-explainer-poster.jpg?v=0.3.5"
-      : "/declare-explainer-light-poster.jpg?v=0.3.5";
+      ? "/declare-explainer-poster.jpg?v=0.3.6"
+      : "/declare-explainer-light-poster.jpg?v=0.3.6";
 
   const activeScene =
     HERO_SCENES.find((item) => item.id === scene) ?? HERO_SCENES[0];
@@ -680,7 +680,7 @@ export const LoginView = ({
                 onClick={scrollToDemoAndPlay}
                 className="lp-secondary-pill"
               >
-                Watch 1:41 walkthrough
+                Watch 1:47 walkthrough
               </button>
             </div>
           </div>
@@ -743,7 +743,7 @@ export const LoginView = ({
                 </h2>
               </div>
               <span className="text-xs font-mono tabular-nums text-[var(--lp-ink-faint)] shrink-0">
-                1:41
+                1:47
               </span>
             </div>
 

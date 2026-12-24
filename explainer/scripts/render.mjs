@@ -67,18 +67,20 @@ if (isStillsOnly) {
   const endCardStart = cursor;
 
   const sampleFrames = [
-    { name: "01-hook-chat", frame: offsets[0] + 285 },
-    { name: "02-hook-orchestrator", frame: offsets[0] + 415 },
-    { name: "03-s2-diagram", frame: offsets[1] + 260 },
-    { name: "04-s2-state-wakeup", frame: offsets[1] + 455 },
-    { name: "05-s2-state-settled", frame: offsets[1] + 545 },
-    { name: "06-s3-assigned-queue", frame: offsets[2] + 260 },
-    { name: "07-s3-issues-metrics", frame: offsets[2] + 520 },
-    { name: "08-s4-vault-blocked", frame: offsets[3] + 350 },
-    { name: "09-s4-vault-receipt", frame: offsets[3] + 535 },
-    { name: "10-s5-ctrlk-toast", frame: offsets[4] + 150 },
-    { name: "11-s5-log-usage", frame: offsets[4] + 315 },
-    { name: "12-endcard", frame: endCardStart + 52 },
+    { name: "01a-s1-flow-email", frame: offsets[0] + 110 },
+    { name: "01b-s1-mobile-typing", frame: offsets[0] + 235 },
+    { name: "01c-s1-wall-tldr-typing", frame: offsets[0] + 485 },
+    { name: "01d-s1-orchestrator", frame: offsets[0] + 680 },
+    { name: "02a-s2-chores-only", frame: offsets[1] + 135 },
+    { name: "02b-s2-wiki-card", frame: offsets[1] + 275 },
+    { name: "02c-s2-claire-cards", frame: offsets[1] + 595 },
+    { name: "03a-s3-chat-vs-issue", frame: offsets[2] + 345 },
+    { name: "03b-s3-issues-metrics", frame: offsets[2] + 595 },
+    { name: "04a-s4-initiative-flip", frame: offsets[3] + 125 },
+    { name: "04b-s4-vault-receipt", frame: offsets[3] + 520 },
+    { name: "05a-s5-ctrlk-typing", frame: offsets[4] + 92 },
+    { name: "05b-s5-log-usage", frame: offsets[4] + 360 },
+    { name: "06-endcard", frame: endCardStart + 52 },
   ];
 
   for (const target of selectedTargets) {

@@ -95,6 +95,10 @@ const ChatBubble: React.FC<ChatBubbleProps> = ({
   );
 };
 
+const MSG_1 = "GitHub pipeline is failing on checkout. Fix it.";
+const MSG_2 = "Still broken. Red again, check the logs.";
+const TLDR_MSG = "tldr can you summarize the status and what's waiting on me?";
+
 const AGENT_MONOLOGUE = [
   { t: "00:42", msg: "Automation triggered: CI failed on commit 91c4e2. Inspecting build logs..." },
   { t: "02:14", msg: "Opened PR #421 to fix null check. Lint passed, 2 snapshot tests failed." },
@@ -110,15 +114,16 @@ export const Scene01Hook: React.FC = () => {
   const frame = useCurrentFrame();
   const scene = getScene("01-hook");
 
-  const emailCue = cueFrame(scene, /email/i, 0.09);
-  const openCue = cueFrame(scene, /open/i, 0.21);
-  const fixCue = cueFrame(scene, /fix/i, 0.28);
-  const brokenCue = cueFrame(scene, /broken/i, 0.34);
-  const redCue = cueFrame(scene, /Red/i, 0.38);
-  const automationsCue = cueFrame(scene, /automations/i, 0.45);
-  const twelveHoursCue = cueFrame(scene, /twelve/i, 0.52, 0);
-  const unclearCue = cueFrame(scene, /unclear/i, 0.62);
-  const blockedCue = cueFrame(scene, /blocked/i, 0.71);
+  const emailCue = cueFrame(scene, /email/i, 0.08);
+  const openCue = cueFrame(scene, /open/i, 0.17);
+  const fixCue = cueFrame(scene, /fix/i, 0.23);
+  const brokenCue = cueFrame(scene, /broken/i, 0.29);
+  const redCue = cueFrame(scene, /Red/i, 0.34);
+  const automationsCue = cueFrame(scene, /automations/i, 0.44);
+  const twelveHoursCue = cueFrame(scene, /twelve/i, 0.50, 0);
+  const wallCue = cueFrame(scene, /wall/i, 0.55);
+  const unclearCue = cueFrame(scene, /unclear/i, 0.60);
+  const blockedCue = cueFrame(scene, /blocked/i, 0.68);
   const multiplyCue = cueFrame(scene, /Multiply/i, 0.78);
   const stuckCue = cueFrame(scene, /stuck/i, 0.89);
   const orchestratorCue = cueFrame(scene, /orchestrator/i, 0.94);
@@ -133,20 +138,62 @@ export const Scene01Hook: React.FC = () => {
     { name: "onboarding-fix", meta: "5h · 11 msgs", status: "waiting?", color: c.coral },
   ];
 
-  // Beat 1A-0: In-flow editor interrupted by email notification from another project
+  // Beat 1A-0: In-flow editor interrupted by email from another project
   const emailToastProg = interpolate(frame, [emailCue - 4, emailCue + 10], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: CALM_SHARP,
   });
-  const chatEnterFrame = Math.max(openCue - 8, emailCue + 36);
+  const chatEnterFrame = Math.max(openCue - 6, emailCue + 34);
 
-  // Beat 1B: scroll through agent talking to itself, then settle cleanly as user sends tldr ask
-  const tldrSendFrame = unclearCue - 6;
+  // Beat 1A-1: Mobile chat with visible typing inside composer before sending
+  const msg1TypeStart = chatEnterFrame + 6;
+  const msg1SendFrame = Math.max(msg1TypeStart + 24, fixCue - 8);
+  const msg1Typed = Math.floor(
+    interpolate(frame, [msg1TypeStart, msg1SendFrame - 4], [0, MSG_1.length], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    }),
+  );
+
+  const agent1Frame = msg1SendFrame + 16;
+  const msg2TypeStart = Math.max(agent1Frame + 14, brokenCue - 18);
+  const msg2SendFrame = Math.max(msg2TypeStart + 22, redCue - 4);
+  const msg2Typed = Math.floor(
+    interpolate(frame, [msg2TypeStart, msg2SendFrame - 4], [0, MSG_2.length], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    }),
+  );
+
+  const activeMobileDraft =
+    frame >= msg1TypeStart && frame < msg1SendFrame
+      ? MSG_1.slice(0, msg1Typed)
+      : frame >= msg2TypeStart && frame < msg2SendFrame
+        ? MSG_2.slice(0, msg2Typed)
+        : "";
+  const isMobileTyping = activeMobileDraft.length > 0;
+  const mobileSendPulse =
+    (frame >= msg1SendFrame - 4 && frame <= msg1SendFrame + 3) ||
+    (frame >= msg2SendFrame - 4 && frame <= msg2SendFrame + 3);
+
+  // Beat 1B: Agent monologue scrolls for 12h -> user visibly types TLDR in composer -> clicks Send -> bubble appears!
+  const tldrTypeStart = Math.max(twelveHoursCue + 16, wallCue - 4);
+  const tldrSendFrame = Math.max(tldrTypeStart + 44, blockedCue - 12);
+  const tldrTyped = Math.floor(
+    interpolate(frame, [tldrTypeStart, tldrSendFrame - 5], [0, TLDR_MSG.length], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    }),
+  );
+  const isTldrTyping = frame >= tldrTypeStart && frame < tldrSendFrame;
+  const isTldrSent = frame >= tldrSendFrame;
+  const tldrSendPulse = frame >= tldrSendFrame - 4 && frame <= tldrSendFrame + 4;
+
   const scrollWallY = interpolate(
     frame,
-    [automationsCue + 6, twelveHoursCue + 30, tldrSendFrame - 6, tldrSendFrame + 16],
-    [0, 155, 250, 365],
+    [automationsCue + 4, tldrTypeStart, tldrSendFrame - 4, tldrSendFrame + 16],
+    [0, 210, 250, 365],
     {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
@@ -154,8 +201,8 @@ export const Scene01Hook: React.FC = () => {
     },
   );
 
-  // Recede cleanly on "...and you're stuck playing the orchestrator."
-  const recedeStart = Math.min(stuckCue - 12, multiplyCue + 24);
+  // Recede cleanly on "Multiply that flat thread list by twelve projects, and you're stuck playing the orchestrator."
+  const recedeStart = Math.min(stuckCue - 14, multiplyCue + 28);
   const recede = interpolate(frame, [recedeStart, orchestratorCue - 2], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -175,8 +222,8 @@ export const Scene01Hook: React.FC = () => {
     easing: CALM_SHARP,
   });
 
-  const isRedAgain = frame >= brokenCue - 4;
-  const isTldrSent = frame >= tldrSendFrame;
+  const isRedAgain = frame >= msg2TypeStart;
+  const cursorBlink = Math.floor(frame / 10) % 2 === 0;
 
   return (
     <SceneCanvas scene={scene} chapterIndex={1} chapterTotal={5}>
@@ -184,31 +231,25 @@ export const Scene01Hook: React.FC = () => {
         <Audio src={staticFile(scene.audio)} volume={1} />
       </Sequence>
       <Sequence from={Math.max(0, emailCue)}>
-        <Audio src={staticFile(TIMING.sfx.alert)} volume={0.3} />
-      </Sequence>
-      <Sequence from={Math.max(0, chatEnterFrame)}>
-        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.22} />
-      </Sequence>
-      <Sequence from={Math.max(0, openCue + 4)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.25} />
-      </Sequence>
-      <Sequence from={Math.max(0, redCue - 4)}>
         <Audio src={staticFile(TIMING.sfx.alert)} volume={0.28} />
       </Sequence>
-      <Sequence from={Math.max(0, automationsCue - 4)}>
-        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.26} />
+      <Sequence from={Math.max(0, msg1SendFrame)}>
+        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.24} />
       </Sequence>
-      <Sequence from={Math.max(0, tldrSendFrame)}>
-        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.3} />
-      </Sequence>
-      <Sequence from={Math.max(0, blockedCue - 2)}>
+      <Sequence from={Math.max(0, msg2SendFrame)}>
         <Audio src={staticFile(TIMING.sfx.alert)} volume={0.26} />
       </Sequence>
+      <Sequence from={Math.max(0, automationsCue - 6)}>
+        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.22} />
+      </Sequence>
+      <Sequence from={Math.max(0, tldrSendFrame)}>
+        <Audio src={staticFile(TIMING.sfx.tick)} volume={0.28} />
+      </Sequence>
       <Sequence from={Math.max(0, recedeStart)}>
-        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.24} />
+        <Audio src={staticFile(TIMING.sfx.whoosh)} volume={0.22} />
       </Sequence>
 
-      {/* Beat 1A-0: Deep in flow on one project -> sudden email alert from another project */}
+      {/* Beat 1A-0: In flow on one project -> sudden email alert from another project */}
       <BeatStage fromFrame={0} toFrame={chatEnterFrame - 2}>
         <div
           style={{
@@ -224,7 +265,6 @@ export const Scene01Hook: React.FC = () => {
             overflow: "hidden",
           }}
         >
-          {/* Minimal IDE header */}
           <div
             style={{
               height: 50,
@@ -257,7 +297,6 @@ export const Scene01Hook: React.FC = () => {
             </span>
           </div>
 
-          {/* Focused code lines */}
           <div
             style={{
               flex: 1,
@@ -279,7 +318,6 @@ export const Scene01Hook: React.FC = () => {
             <div><span style={{ color: c.muted }}>46</span>  &#125;</div>
           </div>
 
-          {/* Sudden email notification dropping in from another project */}
           {emailToastProg > 0.01 && (
             <div
               style={{
@@ -317,8 +355,8 @@ export const Scene01Hook: React.FC = () => {
         </div>
       </BeatStage>
 
-      {/* Beat 1A-1: Crisp mobile-width chat frame (easy to read at a glance) */}
-      <BeatStage fromFrame={chatEnterFrame} toFrame={automationsCue - 6}>
+      {/* Beat 1A-1: Mobile-width chat with live typing inside composer */}
+      <BeatStage fromFrame={chatEnterFrame} toFrame={automationsCue - 8}>
         <div
           style={{
             width: 500,
@@ -412,43 +450,59 @@ export const Scene01Hook: React.FC = () => {
               overflow: "hidden",
             }}
           >
-            <ChatBubble role="user" sender="YOU" time="14:03" enterFrame={openCue} frame={frame} maxWidth={380} fontSize={18}>
-              GitHub pipeline is failing on checkout. Fix it.
+            <ChatBubble role="user" sender="YOU" time="14:03" enterFrame={msg1SendFrame} frame={frame} maxWidth={380} fontSize={18}>
+              {MSG_1}
             </ChatBubble>
 
-            <ChatBubble role="agent" sender="AGENT" time="14:06" enterFrame={fixCue - 4} frame={frame} maxWidth={380} fontSize={18}>
+            <ChatBubble role="agent" sender="AGENT" time="14:06" enterFrame={agent1Frame} frame={frame} maxWidth={380} fontSize={18}>
               Pushed a patch to main. Tests should pass now.
             </ChatBubble>
 
-            <ChatBubble role="user" sender="YOU" time="14:19" enterFrame={brokenCue - 4} frame={frame} maxWidth={380} fontSize={18}>
-              Still broken. Red again, check the logs.
+            <ChatBubble role="user" sender="YOU" time="14:19" enterFrame={msg2SendFrame} frame={frame} maxWidth={380} fontSize={18}>
+              {MSG_2}
             </ChatBubble>
 
-            <ChatBubble role="agent" sender="AGENT" time="14:20" enterFrame={redCue + 4} frame={frame} maxWidth={380} fontSize={18}>
+            <ChatBubble role="agent" sender="AGENT" time="14:20" enterFrame={msg2SendFrame + 16} frame={frame} maxWidth={380} fontSize={18}>
               Good catch, looking at the second failure now...
             </ChatBubble>
           </div>
 
+          {/* Live-typing mobile composer */}
           <div
             style={{
-              height: 54,
-              padding: "0 16px",
-              borderTop: `1px solid ${c.hairline}`,
+              minHeight: 58,
+              padding: "10px 16px",
+              borderTop: `1px solid ${isMobileTyping ? c.activeLine : c.hairline}`,
               backgroundColor: c.chatHeaderBg,
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
+              gap: 10,
             }}
           >
-            <span style={{ fontSize: 15, color: c.muted }}>Message agent...</span>
+            <span style={{ fontSize: 15, color: isMobileTyping ? c.ink : c.muted, fontWeight: isMobileTyping ? 500 : 400, lineHeight: 1.35 }}>
+              {isMobileTyping ? (
+                <>
+                  {activeMobileDraft}
+                  {cursorBlink && (
+                    <span style={{ display: "inline-block", width: 2, height: 16, backgroundColor: c.ink, marginLeft: 2, verticalAlign: "-3px" }} />
+                  )}
+                </>
+              ) : (
+                "Message agent..."
+              )}
+            </span>
             <span
               style={{
                 fontFamily: FONTS.mono,
                 fontSize: 12,
-                color: c.muted,
-                padding: "4px 10px",
+                fontWeight: 600,
+                color: isMobileTyping ? c.bg : c.muted,
+                padding: "5px 11px",
                 borderRadius: 999,
-                backgroundColor: c.chipBg,
+                backgroundColor: isMobileTyping ? c.ink : c.chipBg,
+                transform: mobileSendPulse ? "scale(0.9)" : "scale(1)",
+                flexShrink: 0,
               }}
             >
               ↵
@@ -457,8 +511,8 @@ export const Scene01Hook: React.FC = () => {
         </div>
       </BeatStage>
 
-      {/* Beat 1B: Flat 12-project sidebar + narrow readable automation chat wall where agent talks to itself & user asks tldr */}
-      <BeatStage fromFrame={automationsCue - 4}>
+      {/* Beat 1B: 12h agent monologue -> user visibly types "tldr..." in the input -> sends */}
+      <BeatStage fromFrame={automationsCue - 6}>
         <div
           style={{
             position: "relative",
@@ -586,12 +640,12 @@ export const Scene01Hook: React.FC = () => {
                   fontWeight: 600,
                   padding: "4px 10px",
                   borderRadius: 999,
-                  backgroundColor: isTldrSent ? c.coralSoft : c.amberSoft,
-                  border: `1px solid ${isTldrSent ? c.coralBorder : c.amberBorder}`,
-                  color: isTldrSent ? c.coral : c.amber,
+                  backgroundColor: frame >= unclearCue ? c.coralSoft : c.amberSoft,
+                  border: `1px solid ${frame >= unclearCue ? c.coralBorder : c.amberBorder}`,
+                  color: frame >= unclearCue ? c.coral : c.amber,
                 }}
               >
-                {isTldrSent ? "WORKING OR BLOCKED?" : "AUTOMATION · 12H"}
+                {frame >= unclearCue ? "WORKING OR BLOCKED?" : "AUTOMATION · 12H"}
               </span>
             </div>
 
@@ -626,17 +680,17 @@ export const Scene01Hook: React.FC = () => {
                   time="12:04"
                   enterFrame={tldrSendFrame}
                   frame={frame}
-                  maxWidth={440}
-                  fontSize={18}
+                  maxWidth={450}
+                  fontSize={17}
                 >
-                  tldr can you summarize the status and what&apos;s waiting on me?
+                  {TLDR_MSG}
                 </ChatBubble>
 
                 <ChatBubble
                   role="agent"
                   sender="AGENT"
                   time="12:04"
-                  enterFrame={tldrSendFrame + 28}
+                  enterFrame={tldrSendFrame + 20}
                   frame={frame}
                   maxWidth={460}
                   fontSize={16}
@@ -646,34 +700,61 @@ export const Scene01Hook: React.FC = () => {
               </div>
             </div>
 
+            {/* Live-typing bottom input composer — watch the user type "tldr..." character by character */}
             <div
               style={{
-                height: 54,
-                padding: "0 18px",
-                borderTop: `1px solid ${c.hairline}`,
-                backgroundColor: c.chatHeaderBg,
+                minHeight: 62,
+                padding: "12px 18px",
+                borderTop: `1.5px solid ${isTldrTyping ? c.amberBorder : c.hairline}`,
+                backgroundColor: isTldrTyping ? c.bg : c.chatHeaderBg,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
+                gap: 12,
                 flexShrink: 0,
               }}
             >
-              <span style={{ fontSize: 15, color: isTldrSent ? c.muted : c.inkSoft }}>
-                {isTldrSent
-                  ? "Message gh-green-loop..."
-                  : "tldr can you summarize the status and what's waiting on me?"}
+              <span
+                style={{
+                  fontSize: 16,
+                  fontWeight: isTldrTyping ? 500 : 400,
+                  color: isTldrTyping ? c.ink : c.muted,
+                  lineHeight: 1.35,
+                }}
+              >
+                {isTldrTyping ? (
+                  <>
+                    {TLDR_MSG.slice(0, tldrTyped)}
+                    <span
+                      style={{
+                        display: "inline-block",
+                        width: 2.5,
+                        height: 18,
+                        backgroundColor: c.amber,
+                        marginLeft: 2,
+                        verticalAlign: "-3px",
+                        opacity: cursorBlink || tldrTyped < TLDR_MSG.length ? 1 : 0,
+                      }}
+                    />
+                  </>
+                ) : (
+                  "Message gh-green-loop..."
+                )}
               </span>
               <span
                 style={{
                   fontFamily: FONTS.mono,
                   fontSize: 12,
-                  color: c.muted,
-                  padding: "4px 10px",
+                  fontWeight: 700,
+                  color: isTldrTyping ? c.bg : c.muted,
+                  padding: "6px 13px",
                   borderRadius: 999,
-                  backgroundColor: c.chipBg,
+                  backgroundColor: isTldrTyping ? c.ink : c.chipBg,
+                  transform: tldrSendPulse ? "scale(0.9)" : "scale(1)",
+                  flexShrink: 0,
                 }}
               >
-                ↵
+                Send ↵
               </span>
             </div>
           </div>
