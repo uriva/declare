@@ -1251,7 +1251,7 @@ export const IssuesTab = ({
                       #{selectedIssue.number}
                     </span>
                     <span
-                      dir="auto"
+                      dir={detectTextDirection(selectedIssue.title) ?? "auto"}
                       className="text-sm font-medium text-neutral-950 dark:text-white truncate min-w-0 group-hover:underline underline-offset-2"
                     >
                       {selectedIssue.title}
@@ -1299,7 +1299,7 @@ export const IssuesTab = ({
 
               <h1
                 ref={issueTitleRef}
-                dir="auto"
+                dir={detectTextDirection(selectedIssue.title) ?? "auto"}
                 className="text-2xl font-medium tracking-tight text-neutral-950 dark:text-white leading-snug text-start"
               >
                 {selectedIssue.title}
@@ -2084,7 +2084,7 @@ export const IssuesTab = ({
                       </div>
 
                       <p
-                        dir="auto"
+                        dir={detectTextDirection(issue.title) ?? "auto"}
                         className={`${isNested ? "text-sm" : "text-[15px]"} leading-snug text-start ${
                           unread
                             ? "font-semibold text-neutral-950 dark:text-white"
@@ -2096,7 +2096,7 @@ export const IssuesTab = ({
 
                       {issue.docExcerpt && (
                         <p
-                          dir="auto"
+                          dir={detectTextDirection(issue.docExcerpt) ?? "auto"}
                           className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate text-start"
                         >
                           &ldquo;{issue.docExcerpt}&rdquo;

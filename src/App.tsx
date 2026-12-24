@@ -2053,6 +2053,23 @@ export const App = () => {
     }
   };
 
+  const handleWakeSharedFile = async (
+    id: string,
+    input?: { previousContent?: string; previousTitle?: string },
+  ) => {
+    const res = await api.wakeSharedFile(id, input);
+    if (res.wokenProjectIds.length > 0) {
+      flash(
+        `Woke ${res.wokenProjectIds.length} ${res.wokenProjectIds.length === 1 ? "project" : "projects"} for "${res.sharedFile.title}"`,
+      );
+    } else {
+      flash(`No active projects to wake for "${res.sharedFile.title}"`);
+    }
+    if (selectedId && res.sharedFile.projectIds.includes(selectedId)) {
+      void loadDetail(selectedId, false).catch(() => {});
+    }
+  };
+
   const handleDeleteSharedFile = async (id: string) => {
     const existing = sharedFiles.find((f) => f.id === id);
     const res = await api.deleteSharedFile(id);
@@ -3248,6 +3265,7 @@ export const App = () => {
           initialSharedFileId={initialSharedFileId}
           onCreateSharedFile={handleCreateSharedFile}
           onUpdateSharedFile={handleUpdateSharedFile}
+          onWakeSharedFile={handleWakeSharedFile}
           onDeleteSharedFile={handleDeleteSharedFile}
           onToggleSharedFileProject={handleToggleSharedFileProject}
           onSetSharedFileProjects={handleSetSharedFileProjects}

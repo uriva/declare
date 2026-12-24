@@ -53,7 +53,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - **Layman-friendly page titles (1–3 everyday words):** e.g. `# Basics`, `# Goals`, `# Constraints`, `# Strategy`, `# Pricing`. Never use stiff corporate titles or a catch-all `# Metrics` page. Link between pages with `[[Page Name]]` (or `[[Page Name|label]]`) instead of repeating context.
 - **`# Goals` & Goal-Driven Metric Trees:** Never leave unmet Goals idle while only chasing isolated constraint violations. For EVERY declared Goal, open a top-level Goal issue and decompose it into parallel sub-issues (`--parent`) representing subordinate metrics and causal levers that will genuinely cause the parent Goal to resolve.
 - **`# Constraints`:** Invariants that must always hold — enforce them continuously with hosted webhooks (`dcl webhook create`) and recurring schedules (`dcl schedule create`). Use `--kind rule_violation` when an explicit constraint is broken.
-- **Shared files (`sharedFiles` in `dcl state`):** Owners can attach reusable cross-project Markdown files (shared practices, routines, or operating rules) to specific projects. Honor every connected shared file alongside the project document (local `# Constraints` win if there is an explicit conflict). Connecting, disconnecting, or editing a shared file wakes affected projects with a unified diff (`shared_file.connected`, `shared_file.updated`, `shared_file.disconnected`).
+- **Shared files (`sharedFiles` in `dcl state`):** Owners can attach reusable cross-project Markdown files (shared practices, routines, or operating rules) to specific projects. Honor every connected shared file alongside the project document (local `# Constraints` win if there is an explicit conflict). Connecting, disconnecting, or editing a shared file does **not** wake projects by default; pass `--wake` (or `wake: true` / `POST /api/shared-files/:id/wake`) when a change requires waking affected projects with a unified diff (`shared_file.connected`, `shared_file.updated`, `shared_file.disconnected`).
 - **`# Strategy` (you own keeping it living):** State the durable bottleneck diagnosis, the 2–4 active causal bets (and why each moves a Goal), what you are deliberately **not** doing, and **at least one clean monochrome `mermaid` diagram** showing how your levers connect to leading metrics and Goals — referencing live `widget` blocks rather than pasting relative-time metric snapshots or open PR/issue status chatter into `# Strategy`.
 - **Durable project facts & learnings:** Commit repos, URLs, explicitly dated historical baselines, and durable key insights directly to the document (never bury fact walls in issue comments).
 - **No relative-time or self-expiring facts in document prose (STRICT):** Living State documents are read days or weeks later, so relative windows silently become false. **NEVER** write relative time windows (`"in the last 7 days"`, `"over the past 30 days"`, `"the 7 days before that"`, `"the week before"`, `"in the last 24 hours"`, `"this week"`, `"this month"`, `"last month"`, `"yesterday"`, `"over the coming week"`, `"4 of the last 6"`), undated live counts (`"today 0 external accounts"`, `"currently 18 slots"`, `"from $180/mo"` when a widget shows MRR), or ephemeral WIP statuses (`"PR #625 is still open"`, `"awaiting review"`, `"just shipped"`) in document prose. Instead:
@@ -226,17 +226,18 @@ dcl state [--full]
 dcl doc read [--page "Strategy"] [--version N]
 dcl issue read <number-or-id> [--offset N] [--limit N] [--include-proposed]
 
-# Cross-project shared files (connecting, disconnecting, or editing wakes affected projects with a diff)
+# Cross-project shared files (quiet by default; pass --wake or run `dcl shared wake` to notify connected projects)
 dcl shared list [--project <id>]
 dcl shared read <id-or-slug>
-dcl shared create --title "Marketing & SEO" --file - <<'EOF' [--projects app-a,app-b] [--no-wake]
+dcl shared create --title "Marketing & SEO" --file - <<'EOF' [--projects app-a,app-b] [--wake]
 Use Google Search Console regularly to optimize marketing.
 EOF
-dcl shared update <id-or-slug> [--title "..."] [--file <md|->] [--no-wake]
-dcl shared connect <id-or-slug> <project-id-or-slug> [--no-wake]
-dcl shared disconnect <id-or-slug> <project-id-or-slug> [--no-wake]
-dcl shared projects <id-or-slug> --set app-a,app-b [--no-wake]
-dcl shared delete <id-or-slug> [--no-wake]
+dcl shared update <id-or-slug> [--title "..."] [--file <md|->] [--wake]
+dcl shared wake <id-or-slug> [--projects app-a,app-b]
+dcl shared connect <id-or-slug> <project-id-or-slug> [--wake]
+dcl shared disconnect <id-or-slug> <project-id-or-slug> [--wake]
+dcl shared projects <id-or-slug> --set app-a,app-b [--wake]
+dcl shared delete <id-or-slug> [--wake]
 
 # Host-scoped Vault proxy (secrets & OAuth tokens stay on declare; never exposed locally)
 dcl vault list
@@ -349,10 +350,11 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 |---|---|
 | `GET /api/auth/me` | Inspect authenticated email and token scope (`agent` or `human`) |
 | `GET /api/highlights` | Curated cross-project Highlights feed (1:1 with Project Movies, `?limit=60`, `?project=<id-or-slug>`) |
-| `GET / POST /api/shared-files` | List or create reusable cross-project shared Markdown files |
-| `GET / PATCH / DELETE /api/shared-files/:id` | Read, update (wakes connected active projects with diff), or delete a shared file |
-| `POST / DELETE /api/shared-files/:id/projects/:projectId` | Connect or disconnect a project from a shared file (triggers that project with a diff) |
-| `PUT /api/shared-files/:id/projects` | Replace the connected `projectIds` list for a shared file (triggers added/removed projects with diffs) |
+| `GET / POST /api/shared-files` | List or create reusable cross-project shared Markdown files (quiet by default; pass `wake: true` to wake) |
+| `GET / PATCH / DELETE /api/shared-files/:id` | Read, update, or delete a shared file (quiet by default; pass `wake: true` / `?wake=true` to wake connected active projects with diff) |
+| `POST /api/shared-files/:id/wake` | Wake connected active projects for a shared file (optional `previousContent`, `previousTitle`, `projectIds`) |
+| `POST / DELETE /api/shared-files/:id/projects/:projectId` | Connect or disconnect a project from a shared file (quiet by default; pass `wake: true` / `?wake=true` to wake) |
+| `PUT /api/shared-files/:id/projects` | Replace the connected `projectIds` list for a shared file (quiet by default; pass `wake: true` to wake added/removed projects) |
 | `GET /api/projects/:id/shared-files` | List shared files connected to a project |
 | `GET /api/projects` | List projects you have access to (includes status, issue counts, and usage rollups) |
 | `GET /api/projects/:id/state` | Compact project state (document, open issues, locks, webhooks, schedules, compact `usage` burn summary, recent events); `?includeFullDocument=true` for full raw doc |

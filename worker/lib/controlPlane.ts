@@ -65,6 +65,7 @@ const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   { method: "GET", match: /^\/api\/shared-files\/[^/]+$/ },
   { method: "PATCH", match: /^\/api\/shared-files\/[^/]+$/ },
   { method: "DELETE", match: /^\/api\/shared-files\/[^/]+$/ },
+  { method: "POST", match: /^\/api\/shared-files\/[^/]+\/wake$/ },
   { method: "PUT", match: /^\/api\/shared-files\/[^/]+\/projects$/ },
   { method: "POST", match: /^\/api\/shared-files\/[^/]+\/projects\/[^/]+$/ },
   { method: "DELETE", match: /^\/api\/shared-files\/[^/]+\/projects\/[^/]+$/ },

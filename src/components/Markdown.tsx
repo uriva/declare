@@ -131,7 +131,7 @@ export const Markdown = ({
     () => ({
       h1: ({ children }) => (
         <h1
-          dir="auto"
+          dir={detectNodeDirection(children)}
           className={
             ctxRef.current.isDoc
               ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight text-start"
@@ -143,7 +143,7 @@ export const Markdown = ({
       ),
       h2: ({ children }) => (
         <h2
-          dir="auto"
+          dir={detectNodeDirection(children)}
           className={
             ctxRef.current.isDoc
               ? "text-xs font-mono uppercase tracking-widest text-neutral-400 dark:text-neutral-500 pt-3 first:pt-0 text-start"
@@ -155,7 +155,7 @@ export const Markdown = ({
       ),
       h3: ({ children }) => (
         <h3
-          dir="auto"
+          dir={detectNodeDirection(children)}
           className="text-base font-semibold text-neutral-900 dark:text-neutral-100 pt-1 first:pt-0 text-start"
         >
           {children}
@@ -179,7 +179,7 @@ export const Markdown = ({
           );
         }
         return (
-          <p dir="auto" className="text-start">
+          <p dir={detectNodeDirection(children)} className="text-start">
             {children}
           </p>
         );
@@ -209,7 +209,10 @@ export const Markdown = ({
         </ol>
       ),
       li: ({ children }) => (
-        <li dir="auto" className="leading-relaxed space-y-2 text-start">
+        <li
+          dir={detectNodeDirection(children)}
+          className="leading-relaxed space-y-2 text-start"
+        >
           {children}
         </li>
       ),
@@ -390,7 +393,7 @@ export const Markdown = ({
       ),
       th: ({ children }) => (
         <th
-          dir="auto"
+          dir={detectNodeDirection(children)}
           className="border-b border-neutral-200 dark:border-neutral-800 py-1.5 pe-4 text-start font-medium text-neutral-900 dark:text-neutral-100"
         >
           {children}
@@ -398,7 +401,7 @@ export const Markdown = ({
       ),
       td: ({ children }) => (
         <td
-          dir="auto"
+          dir={detectNodeDirection(children)}
           className="border-b border-neutral-100 dark:border-neutral-800/70 py-1.5 pe-4 text-start"
         >
           {children}

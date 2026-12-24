@@ -106,6 +106,8 @@ import {
   listProjectSharedFiles,
   listSharedFilesByOwner,
   notifyProjectOfSharedFileChange,
+  shouldWakeSharedFileFromBody,
+  shouldWakeSharedFileFromQuery,
   updateSharedFile,
 } from "./lib/sharedFiles";
 import {
@@ -1128,6 +1130,7 @@ app.post("/api/shared-files", async (c) => {
     title?: string;
     content?: string;
     projectIds?: string[];
+    wake?: boolean;
     wakeClaire?: boolean;
   };
   if (!body.title?.trim()) {
@@ -1167,7 +1170,7 @@ app.post("/api/shared-files", async (c) => {
         kind: "connected",
         file: { ...created, projectIds: connectedIds },
         actorEmail,
-        wake: body.wakeClaire !== false,
+        wake: shouldWakeSharedFileFromBody(body),
       });
       if (res.woken) wokenProjectIds.push(access.project.id);
     }
@@ -1210,6 +1213,7 @@ app.patch("/api/shared-files/:id", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     title?: string;
     content?: string;
+    wake?: boolean;
     wakeClaire?: boolean;
   };
 
@@ -1237,7 +1241,7 @@ app.patch("/api/shared-files/:id", async (c) => {
         previousContent: result.previous.content,
         previousTitle: result.previous.title,
         actorEmail,
-        wake: body.wakeClaire !== false,
+        wake: shouldWakeSharedFileFromBody(body),
       });
       if (res.woken) wokenProjectIds.push(project.id);
     }
@@ -1250,6 +1254,45 @@ app.patch("/api/shared-files/:id", async (c) => {
   });
 });
 
+app.post("/api/shared-files/:id/wake", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
+  if (!existing) return c.json({ error: "Shared file not found" }, 404);
+  if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
+    return c.json({ error: "Only the owner can wake projects for this shared file" }, 403);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as {
+    previousContent?: string;
+    previousTitle?: string;
+    projectIds?: string[];
+  };
+
+  const targetProjectIds = Array.isArray(body.projectIds)
+    ? existing.projectIds.filter((pid) => body.projectIds!.includes(pid))
+    : existing.projectIds;
+
+  const wokenProjectIds: string[] = [];
+  for (const pid of targetProjectIds) {
+    const project = await getProjectById(c.env.DB, pid);
+    if (!project) continue;
+    const res = await notifyProjectOfSharedFileChange(c.env, project, {
+      kind: "updated",
+      file: existing,
+      previousContent:
+        typeof body.previousContent === "string"
+          ? body.previousContent
+          : undefined,
+      previousTitle:
+        typeof body.previousTitle === "string" ? body.previousTitle : undefined,
+      actorEmail,
+      wake: true,
+    });
+    if (res.woken) wokenProjectIds.push(project.id);
+  }
+
+  return c.json({ sharedFile: existing, wokenProjectIds });
+});
+
 app.delete("/api/shared-files/:id", async (c) => {
   const actorEmail = c.get("userEmail");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
@@ -1257,8 +1300,7 @@ app.delete("/api/shared-files/:id", async (c) => {
   if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
     return c.json({ error: "Only the owner can delete this shared file" }, 403);
   }
-  const wakeParam = c.req.query("wake");
-  const shouldWake = wakeParam !== "false" && wakeParam !== "0";
+  const shouldWake = shouldWakeSharedFileFromQuery(c.req.query("wake"));
 
   const wokenProjectIds: string[] = [];
   for (const pid of existing.projectIds) {
@@ -1291,6 +1333,7 @@ app.post("/api/shared-files/:id/projects/:projectId", async (c) => {
   if (!access) return c.json({ error: "Project not found" }, 404);
 
   const body = (await c.req.json().catch(() => ({}))) as {
+    wake?: boolean;
     wakeClaire?: boolean;
   };
 
@@ -1307,7 +1350,7 @@ app.post("/api/shared-files/:id/projects/:projectId", async (c) => {
       kind: "connected",
       file: updated,
       actorEmail,
-      wake: body.wakeClaire !== false,
+      wake: shouldWakeSharedFileFromBody(body),
     });
     woken = res.woken;
   }
@@ -1328,8 +1371,7 @@ app.delete("/api/shared-files/:id/projects/:projectId", async (c) => {
   const access = await getProjectAccess(c, c.req.param("projectId"));
   if (!access) return c.json({ error: "Project not found" }, 404);
 
-  const wakeParam = c.req.query("wake");
-  const shouldWake = wakeParam !== "false" && wakeParam !== "0";
+  const shouldWake = shouldWakeSharedFileFromQuery(c.req.query("wake"));
 
   const { disconnected } = await disconnectSharedFileFromProject(c.env.DB, {
     sharedFileId: existing.id,
@@ -1363,6 +1405,7 @@ app.put("/api/shared-files/:id/projects", async (c) => {
   }
   const body = (await c.req.json().catch(() => ({}))) as {
     projectIds?: string[];
+    wake?: boolean;
     wakeClaire?: boolean;
   };
   if (!Array.isArray(body.projectIds)) {
@@ -1418,7 +1461,7 @@ app.put("/api/shared-files/:id/projects", async (c) => {
       kind: "connected",
       file: updated,
       actorEmail,
-      wake: body.wakeClaire !== false,
+      wake: shouldWakeSharedFileFromBody(body),
     });
     if (res.woken) wokenProjectIds.push(project.id);
   }
@@ -1430,7 +1473,7 @@ app.put("/api/shared-files/:id/projects", async (c) => {
       kind: "disconnected",
       file: existing,
       actorEmail,
-      wake: body.wakeClaire !== false,
+      wake: shouldWakeSharedFileFromBody(body),
     });
     if (res.woken) wokenProjectIds.push(project.id);
   }

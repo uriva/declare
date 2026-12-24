@@ -3622,7 +3622,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       return match.id;
     };
 
-    const noWake = boolFlag(flags, "no-wake");
+    const wake = boolFlag(flags, "wake") && !boolFlag(flags, "no-wake");
     const parseProjectList = (raw: string | undefined): string[] =>
       (raw ?? "")
         .split(",")
@@ -3652,7 +3652,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const title = strFlag(flags, "title");
       if (!title?.trim()) {
         throw new Error(
-          'Usage: dcl shared create --title "..." [--file <md|-> | --content \'...\'] [--projects p1,p2] [--no-wake]',
+          'Usage: dcl shared create --title "..." [--file <md|-> | --content \'...\'] [--projects p1,p2] [--wake]',
         );
       }
       const contentRes = resolveTextOption(flags, "content", "file");
@@ -3674,7 +3674,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             title,
             content: contentRes.value ?? "",
             ...(projectIds.length > 0 ? { projectIds } : {}),
-            ...(noWake ? { wakeClaire: false } : {}),
+            ...(wake ? { wake: true } : {}),
           },
         }),
       );
@@ -3685,7 +3685,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const ref = positional[2];
       if (!ref) {
         throw new Error(
-          'Usage: dcl shared update <id-or-slug> [--title "..."] [--file <md|-> | --content \'...\'] [--no-wake]',
+          'Usage: dcl shared update <id-or-slug> [--title "..."] [--file <md|-> | --content \'...\'] [--wake]',
         );
       }
       const id = await resolveSharedFileId(ref);
@@ -3712,18 +3712,40 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             ...(contentRes.value !== undefined
               ? { content: contentRes.value }
               : {}),
-            ...(noWake ? { wakeClaire: false } : {}),
+            ...(wake ? { wake: true } : {}),
           },
         }),
       );
       return;
     }
 
+    if (sub === "wake") {
+      const ref = positional[2];
+      if (!ref) {
+        throw new Error(
+          "Usage: dcl shared wake <id-or-slug> [--projects p1,p2]",
+        );
+      }
+      const id = await resolveSharedFileId(ref);
+      const projectIds = parseProjectList(strFlag(flags, "projects"));
+      printJson(
+        await apiCall(
+          conn,
+          `/api/shared-files/${encodeURIComponent(id)}/wake`,
+          {
+            method: "POST",
+            body: projectIds.length > 0 ? { projectIds } : {},
+          },
+        ),
+      );
+      return;
+    }
+
     if (sub === "delete") {
       const ref = positional[2];
-      if (!ref) throw new Error("Usage: dcl shared delete <id-or-slug>");
+      if (!ref) throw new Error("Usage: dcl shared delete <id-or-slug> [--wake]");
       const id = await resolveSharedFileId(ref);
-      const qs = noWake ? "?wake=false" : "";
+      const qs = wake ? "?wake=true" : "";
       printJson(
         await apiCall(
           conn,
@@ -3739,7 +3761,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const projectRef = positional[3] || strFlag(flags, "project", "project-id");
       if (!ref || !projectRef) {
         throw new Error(
-          "Usage: dcl shared connect <id-or-slug> <project-id-or-slug> [--no-wake]",
+          "Usage: dcl shared connect <id-or-slug> <project-id-or-slug> [--wake]",
         );
       }
       const id = await resolveSharedFileId(ref);
@@ -3749,7 +3771,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           `/api/shared-files/${encodeURIComponent(id)}/projects/${encodeURIComponent(projectRef)}`,
           {
             method: "POST",
-            body: noWake ? { wakeClaire: false } : {},
+            body: wake ? { wake: true } : {},
           },
         ),
       );
@@ -3761,11 +3783,11 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const projectRef = positional[3] || strFlag(flags, "project", "project-id");
       if (!ref || !projectRef) {
         throw new Error(
-          "Usage: dcl shared disconnect <id-or-slug> <project-id-or-slug> [--no-wake]",
+          "Usage: dcl shared disconnect <id-or-slug> <project-id-or-slug> [--wake]",
         );
       }
       const id = await resolveSharedFileId(ref);
-      const qs = noWake ? "?wake=false" : "";
+      const qs = wake ? "?wake=true" : "";
       printJson(
         await apiCall(
           conn,
@@ -3781,7 +3803,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const setRaw = strFlag(flags, "set");
       if (!ref || setRaw === undefined) {
         throw new Error(
-          "Usage: dcl shared projects <id-or-slug> --set <p1,p2,...> [--no-wake]",
+          "Usage: dcl shared projects <id-or-slug> --set <p1,p2,...> [--wake]",
         );
       }
       const id = await resolveSharedFileId(ref);
@@ -3794,7 +3816,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             method: "PUT",
             body: {
               projectIds,
-              ...(noWake ? { wakeClaire: false } : {}),
+              ...(wake ? { wake: true } : {}),
             },
           },
         ),
@@ -3803,7 +3825,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     }
 
     throw new Error(
-      `Unknown shared subcommand: ${sub}. Expected list, read, create, update, delete, connect, disconnect, or projects.`,
+      `Unknown shared subcommand: ${sub}. Expected list, read, create, update, wake, delete, connect, disconnect, or projects.`,
     );
   }
 

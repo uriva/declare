@@ -65,6 +65,10 @@ interface AssignedIssuesPageProps {
     id: string,
     input: { title: string; content: string },
   ) => Promise<void>;
+  onWakeSharedFile?: (
+    id: string,
+    input?: { previousContent?: string; previousTitle?: string },
+  ) => Promise<void>;
   onDeleteSharedFile?: (id: string) => Promise<void>;
   onToggleSharedFileProject?: (
     sharedFileId: string,
@@ -136,6 +140,7 @@ export const AssignedIssuesPage = ({
   initialSharedFileId = null,
   onCreateSharedFile,
   onUpdateSharedFile,
+  onWakeSharedFile,
   onDeleteSharedFile,
   onToggleSharedFileProject,
   onSetSharedFileProjects,
@@ -368,6 +373,7 @@ export const AssignedIssuesPage = ({
       ) : view === "shared" &&
         onCreateSharedFile &&
         onUpdateSharedFile &&
+        onWakeSharedFile &&
         onDeleteSharedFile &&
         onToggleSharedFileProject &&
         onSetSharedFileProjects ? (
@@ -378,6 +384,7 @@ export const AssignedIssuesPage = ({
           initialSelectedId={initialSharedFileId}
           onCreate={onCreateSharedFile}
           onUpdate={onUpdateSharedFile}
+          onWake={onWakeSharedFile}
           onDelete={onDeleteSharedFile}
           onToggleProject={onToggleSharedFileProject}
           onSetProjects={onSetSharedFileProjects}

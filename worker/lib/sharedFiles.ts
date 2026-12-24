@@ -360,6 +360,14 @@ export const buildSharedFileChangeDiff = (input: {
   });
 };
 
+export const shouldWakeSharedFileFromBody = (
+  body: { wake?: boolean; wakeClaire?: boolean } | null | undefined,
+): boolean => body?.wake === true || body?.wakeClaire === true;
+
+export const shouldWakeSharedFileFromQuery = (
+  wakeParam: string | undefined | null,
+): boolean => wakeParam === "true" || wakeParam === "1";
+
 export const notifyProjectOfSharedFileChange = async (
   env: Env,
   project: Project,
@@ -412,7 +420,7 @@ export const notifyProjectOfSharedFileChange = async (
     metadata,
   });
 
-  if (input.wake === false || project.status !== "active") {
+  if (input.wake !== true || project.status !== "active") {
     return { woken: false, diff };
   }
 

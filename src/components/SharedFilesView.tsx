@@ -28,6 +28,10 @@ interface SharedFilesViewProps {
     id: string,
     input: { title: string; content: string },
   ) => Promise<void>;
+  onWake: (
+    id: string,
+    input?: { previousContent?: string; previousTitle?: string },
+  ) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onToggleProject: (
     sharedFileId: string,
@@ -45,6 +49,7 @@ export const SharedFilesView = ({
   initialSelectedId = null,
   onCreate,
   onUpdate,
+  onWake,
   onDelete,
   onToggleProject,
   onSetProjects,
@@ -66,6 +71,12 @@ export const SharedFilesView = ({
   const [editContent, setEditContent] = useState("");
   const [previewMode, setPreviewMode] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [waking, setWaking] = useState(false);
+  const [pendingWake, setPendingWake] = useState<{
+    fileId: string;
+    previousContent: string;
+    previousTitle: string;
+  } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [busyProjectId, setBusyProjectId] = useState<string | null>(null);
@@ -98,6 +109,12 @@ export const SharedFilesView = ({
     setConfirmDeleteId(null);
     setError(null);
   }, [selectedFile?.id, selectedFile?.version]);
+
+  useEffect(() => {
+    setPendingWake((curr) =>
+      curr && curr.fileId === selectedFile?.id ? curr : null,
+    );
+  }, [selectedFile?.id]);
 
   const sortedProjects = useMemo(() => {
     return [...projects].sort((a, b) => {
@@ -165,14 +182,42 @@ export const SharedFilesView = ({
       setError("Title is required");
       return;
     }
+    const fileId = selectedFile.id;
+    const previousContent = selectedFile.content;
+    const previousTitle = selectedFile.title;
+    const shouldAskWake = connectedActiveCount > 0;
     setSaving(true);
     setError(null);
     try {
-      await onUpdate(selectedFile.id, { title, content: editContent });
+      await onUpdate(fileId, { title, content: editContent });
+      if (shouldAskWake) {
+        setPendingWake((curr) =>
+          curr && curr.fileId === fileId
+            ? curr
+            : { fileId, previousContent, previousTitle },
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConfirmWake = async () => {
+    if (!selectedFile || !pendingWake || waking) return;
+    setWaking(true);
+    setError(null);
+    try {
+      await onWake(selectedFile.id, {
+        previousContent: pendingWake.previousContent,
+        previousTitle: pendingWake.previousTitle,
+      });
+      setPendingWake(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWaking(false);
     }
   };
 
@@ -249,8 +294,8 @@ export const SharedFilesView = ({
             <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
               Create reusable Markdown files — like marketing habits, SEO
               routines, or engineering rules — and connect or disconnect them to
-              any project. Connecting, disconnecting, or editing notifies each
-              affected project with the diff.
+              any project. Edits save quietly and let you choose whether to wake
+              connected projects.
             </p>
             <button
               type="button"
@@ -467,13 +512,7 @@ export const SharedFilesView = ({
                           {saving && (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           )}
-                          <span>
-                            {saving
-                              ? "Saving…"
-                              : connectedActiveCount > 0 && isDirty
-                                ? `Save & notify ${connectedActiveCount}`
-                                : "Save"}
-                          </span>
+                          <span>{saving ? "Saving…" : "Save"}</span>
                         </button>
 
                         {confirmDeleteId === selectedFile.id ? (
@@ -524,6 +563,46 @@ export const SharedFilesView = ({
                       )}
                     </div>
 
+                    {pendingWake &&
+                      pendingWake.fileId === selectedFile.id &&
+                      connectedActiveCount > 0 && (
+                        <div className="flex items-center justify-between gap-3 flex-wrap px-3.5 py-2.5 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/60">
+                          <span className="text-xs text-neutral-700 dark:text-neutral-200">
+                            Saved v{selectedFile.version}. Wake{" "}
+                            {connectedActiveCount} connected{" "}
+                            {connectedActiveCount === 1
+                              ? "project"
+                              : "projects"}
+                            ?
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={waking}
+                              onClick={() => void handleConfirmWake()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40"
+                            >
+                              {waking && (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              )}
+                              <span>
+                                {waking
+                                  ? "Waking…"
+                                  : `Wake ${connectedActiveCount}`}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={waking}
+                              onClick={() => setPendingWake(null)}
+                              className="px-2.5 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+                            >
+                              No
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                     {previewMode ? (
                       <div className="min-h-[200px] p-4 rounded-lg border border-neutral-200/80 dark:border-neutral-800 bg-neutral-50/40 dark:bg-neutral-900/30">
                         {editContent.trim() ? (
@@ -559,8 +638,8 @@ export const SharedFilesView = ({
                           Connected projects
                         </h3>
                         <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-0.5">
-                          Connecting or disconnecting triggers that project with
-                          a diff.
+                          Connected projects include this file in their agent
+                          state.
                         </p>
                       </div>
 

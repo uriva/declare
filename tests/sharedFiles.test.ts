@@ -13,6 +13,8 @@ import {
   listProjectSharedFiles,
   listSharedFilesByOwner,
   notifyProjectOfSharedFileChange,
+  shouldWakeSharedFileFromBody,
+  shouldWakeSharedFileFromQuery,
   slugifySharedFileTitle,
   updateSharedFile,
 } from "../worker/lib/sharedFiles";
@@ -356,10 +358,25 @@ describe("shared files", () => {
     const fileAfterConnect = (await getSharedFileById(db, created.id))!;
     expect(fileAfterConnect.projectIds).toEqual(["prj_a"]);
 
+    // Connect to active project: quiet by default (no wake unless wake: true)
+    const notifyConnectQuiet = await notifyProjectOfSharedFileChange(
+      env,
+      activeProject,
+      {
+        kind: "connected",
+        file: fileAfterConnect,
+        actorEmail: "owner@example.com",
+      },
+    );
+    expect(notifyConnectQuiet.woken).toBe(false);
+    expect(wakes).toHaveLength(0);
+
+    // Connect with explicit wake: true -> wakes with addition diff
     const notifyConnect = await notifyProjectOfSharedFileChange(env, activeProject, {
       kind: "connected",
       file: fileAfterConnect,
       actorEmail: "owner@example.com",
+      wake: true,
     });
     expect(notifyConnect.woken).toBe(true);
     expect(notifyConnect.diff).toContain(
@@ -371,7 +388,7 @@ describe("shared files", () => {
       "+ - Use Google Search Console regularly",
     );
 
-    // Connect to paused project -> logs event but does NOT wake
+    // Connect to paused project -> logs event but does NOT wake even with wake: true
     await connectSharedFileToProject(db, {
       sharedFileId: created.id,
       projectId: pausedProject.id,
@@ -381,11 +398,12 @@ describe("shared files", () => {
       kind: "connected",
       file: fileAfterConnect,
       actorEmail: "owner@example.com",
+      wake: true,
     });
     expect(notifyPaused.woken).toBe(false);
     expect(wakes).toHaveLength(1);
 
-    // Update content -> bumps version & wakes active project with unified diff
+    // Update content -> bumps version & wakes active project only when wake: true
     const updated = await updateSharedFile(db, created.id, {
       content:
         "# Marketing\n- Use Google Search Console weekly to optimize marketing.\n- Track branded vs non-branded queries.\n",
@@ -398,6 +416,7 @@ describe("shared files", () => {
       file: updated.file,
       previousContent: updated.previous.content,
       actorEmail: "owner@example.com",
+      wake: true,
     });
     expect(notifyUpdate.woken).toBe(true);
     expect(notifyUpdate.diff).toContain(
@@ -412,7 +431,7 @@ describe("shared files", () => {
     expect(wakes).toHaveLength(2);
     expect(wakes[1].kind).toBe("shared_file.updated");
 
-    // Disconnect active project -> wakes with removal diff
+    // Disconnect active project -> wakes with removal diff when wake: true
     const disc = await disconnectSharedFileFromProject(db, {
       sharedFileId: created.id,
       projectId: activeProject.id,
@@ -426,6 +445,7 @@ describe("shared files", () => {
         kind: "disconnected",
         file: updated.file,
         actorEmail: "owner@example.com",
+        wake: true,
       },
     );
     expect(notifyDisconnect.woken).toBe(true);
@@ -522,6 +542,7 @@ describe("shared files", () => {
     expect(isAllowedForHumanToken("POST", "/api/shared-files")).toBe(true);
     expect(isAllowedForHumanToken("PATCH", "/api/shared-files/shf_1")).toBe(true);
     expect(isAllowedForHumanToken("DELETE", "/api/shared-files/shf_1")).toBe(true);
+    expect(isAllowedForHumanToken("POST", "/api/shared-files/shf_1/wake")).toBe(true);
     expect(
       isAllowedForHumanToken("POST", "/api/shared-files/shf_1/projects/prj_1"),
     ).toBe(true);
@@ -534,5 +555,16 @@ describe("shared files", () => {
     expect(
       isAllowedForHumanToken("GET", "/api/projects/prj_1/shared-files"),
     ).toBe(true);
+
+    expect(shouldWakeSharedFileFromBody({})).toBe(false);
+    expect(shouldWakeSharedFileFromBody({ wake: false })).toBe(false);
+    expect(shouldWakeSharedFileFromBody({ wake: true })).toBe(true);
+    expect(shouldWakeSharedFileFromBody({ wakeClaire: true })).toBe(true);
+
+    expect(shouldWakeSharedFileFromQuery(undefined)).toBe(false);
+    expect(shouldWakeSharedFileFromQuery("false")).toBe(false);
+    expect(shouldWakeSharedFileFromQuery("0")).toBe(false);
+    expect(shouldWakeSharedFileFromQuery("true")).toBe(true);
+    expect(shouldWakeSharedFileFromQuery("1")).toBe(true);
   });
 });
