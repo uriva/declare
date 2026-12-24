@@ -1628,6 +1628,8 @@ export const App = () => {
   if (appView === "login") {
     return (
       <LoginView
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onOpenHowItWorks={openHowItWorks}
         onAuthenticated={(email) => {
           setUserEmail(email);
