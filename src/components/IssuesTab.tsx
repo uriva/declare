@@ -6,6 +6,7 @@ import { DiffView } from "./DiffView";
 import { detectTextDirection } from "../lib/bidi";
 import {
   buildIssueThreadEntries,
+  computeExpandedHistoryScrollTop,
   computeMobileChromeHidden,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
@@ -360,6 +361,9 @@ export const IssuesTab = ({
   const [isTitleSticky, setIsTitleSticky] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showAllComments, setShowAllComments] = useState(false);
+  const [maxHiddenComments, setMaxHiddenComments] = useState<number | null>(
+    null,
+  );
   const [scrollToBottomNonce, setScrollToBottomNonce] = useState(0);
   const [activeBottomPinNonce, setActiveBottomPinNonce] = useState<
     number | null
@@ -381,6 +385,12 @@ export const IssuesTab = ({
   const newDividerRef = useRef<HTMLDivElement | null>(null);
   const selectedIssueIdRef = useRef<string | null>(null);
   const pendingScrollToBottomRef = useRef(false);
+  const pendingExpandAnchorRef = useRef<{
+    issueId: string;
+    anchorCommentId: string | null;
+    anchorTopBefore: number | null;
+    scrollHeightBefore: number;
+  } | null>(null);
   const consumedScrollToBottomNonceRef = useRef<number | null>(null);
   const scrollToBottomTargetRef = useRef<IssueScrollToBottomTarget | null>(
     scrollToBottomTarget,
@@ -457,10 +467,12 @@ export const IssuesTab = ({
     clearUploadError();
     setIsDraggingOver(false);
     setShowAllComments(false);
+    setMaxHiddenComments(null);
     setNewCommentDividerId(null);
     setIsNewBelowFold(false);
     setIsTitleSticky(false);
     pendingScrollToBottomRef.current = false;
+    pendingExpandAnchorRef.current = null;
     lastScrolledHighlightRef.current = null;
     if (selectedIssueNumber == null) {
       skipAutoReadIssueIdRef.current = null;
@@ -601,6 +613,29 @@ export const IssuesTab = ({
     busy,
   ]);
 
+  useLayoutEffect(() => {
+    const pending = pendingExpandAnchorRef.current;
+    if (!pending || !showAllComments) return;
+    pendingExpandAnchorRef.current = null;
+    const scrollEl = issueScrollRef.current;
+    if (!scrollEl || !selectedIssue || selectedIssue.id !== pending.issueId) {
+      return;
+    }
+    const anchorEl = pending.anchorCommentId
+      ? document.getElementById(`comment-${pending.anchorCommentId}`)
+      : null;
+    const nextScrollTop = computeExpandedHistoryScrollTop({
+      currentScrollTop: scrollEl.scrollTop,
+      anchorTopBefore: pending.anchorTopBefore,
+      anchorTopAfter: anchorEl ? anchorEl.getBoundingClientRect().top : null,
+      scrollHeightBefore: pending.scrollHeightBefore,
+      scrollHeightAfter: scrollEl.scrollHeight,
+    });
+    scrollEl.scrollTop = nextScrollTop;
+    chromeScrollStateRef.current.prevScrollTop = scrollEl.scrollTop;
+    chromeScrollStateRef.current.accumulatedDelta = 0;
+  }, [showAllComments, selectedIssue?.id]);
+
   // Keep pinned to the bottom briefly after jumping to an issue while the New
   // divider, async refresh comments, keyboard dismissal, or media settle;
   // disengage immediately on any manual user scroll interaction.
@@ -739,6 +774,7 @@ export const IssuesTab = ({
     newCommentDividerId,
     selectedThreadCount,
     showAllComments,
+    maxHiddenComments,
   ]);
 
   // Reveal compact sticky title bar once the main issue heading scrolls out of view
@@ -801,6 +837,7 @@ export const IssuesTab = ({
     selectedIssue?.title,
     selectedThreadCount,
     showAllComments,
+    maxHiddenComments,
     scrollToBottomTarget,
     scrollToBottomNonce,
   ]);
@@ -959,10 +996,40 @@ export const IssuesTab = ({
     }
   };
 
+  const handleExpandEarlierComments = (anchorCommentId: string | null) => {
+    const scrollEl = issueScrollRef.current;
+    if (scrollEl && selectedIssue) {
+      const anchorEl = anchorCommentId
+        ? document.getElementById(`comment-${anchorCommentId}`)
+        : null;
+      pendingExpandAnchorRef.current = {
+        issueId: selectedIssue.id,
+        anchorCommentId,
+        anchorTopBefore: anchorEl ? anchorEl.getBoundingClientRect().top : null,
+        scrollHeightBefore: scrollEl.scrollHeight,
+      };
+    }
+    setActiveBottomPinNonce(null);
+    pendingScrollToBottomRef.current = false;
+    setShowAllComments(true);
+  };
+
+  const preserveVisibleHistory = () => {
+    const currentHiddenCount = partitionComments(selectedThreadEntries, {
+      expanded: showAllComments,
+      highlightedId: highlightedCommentId,
+      maxHidden: maxHiddenComments,
+    }).hidden.length;
+    setMaxHiddenComments((curr) =>
+      curr === null ? currentHiddenCount : Math.min(curr, currentHiddenCount),
+    );
+  };
+
   const handleSendReply = async (issueId: string) => {
     const trimmed = replyText.trim();
     if (!trimmed || busy) return;
     const rawDraft = replyText;
+    preserveVisibleHistory();
     setBusy(true);
     setReplyText("");
     pendingScrollToBottomRef.current = true;
@@ -1020,6 +1087,7 @@ export const IssuesTab = ({
 
   const handleQuickAction = async (issueId: string, action: IssueAction) => {
     if (busy) return;
+    preserveVisibleHistory();
     setBusy(true);
     setPendingActionLabel(action.label);
     pendingScrollToBottomRef.current = true;
@@ -1320,6 +1388,7 @@ export const IssuesTab = ({
               const partition = partitionComments(selectedThreadEntries, {
                 expanded: showAllComments,
                 highlightedId: highlightedCommentId,
+                maxHidden: maxHiddenComments,
               });
               const { head, hidden, tail } = partition;
               const { visibleDividerId, hiddenNewCount } =
@@ -1445,6 +1514,7 @@ export const IssuesTab = ({
                           }
                           disabled={busy}
                           onCompleted={async (res) => {
+                            preserveVisibleHistory();
                             pendingScrollToBottomRef.current = true;
                             await onVaultRequestCompleted?.(res.message);
                           }}
@@ -1478,7 +1548,9 @@ export const IssuesTab = ({
                     />
                     <button
                       type="button"
-                      onClick={() => setShowAllComments(true)}
+                      onClick={() =>
+                        handleExpandEarlierComments(tail[0]?.id ?? null)
+                      }
                       className="relative inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer"
                     >
                       <span>

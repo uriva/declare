@@ -86,6 +86,7 @@ export const partitionComments = <T extends { id: string; author?: string }>(
     keepHead?: number;
     keepTail?: number;
     minHidden?: number;
+    maxHidden?: number | null;
   } = {},
 ): CommentPartition<T> => {
   const lastComment = comments[comments.length - 1];
@@ -100,21 +101,45 @@ export const partitionComments = <T extends { id: string; author?: string }>(
     keepHead = 0,
     keepTail = defaultKeepTail,
     minHidden = keepTail === 1 ? 3 : 2,
+    maxHidden = null,
   } = options;
 
-  if (expanded || comments.length < keepHead + keepTail + minHidden) {
+  const rawHiddenCount = comments.length - keepHead - keepTail;
+  if (expanded || rawHiddenCount < minHidden) {
+    return { head: comments, hidden: [], tail: [] };
+  }
+
+  const hiddenCount =
+    maxHidden !== null
+      ? Math.max(0, Math.min(rawHiddenCount, maxHidden))
+      : rawHiddenCount;
+  if (hiddenCount === 0) {
     return { head: comments, hidden: [], tail: [] };
   }
 
   const head = comments.slice(0, keepHead);
-  const hidden = comments.slice(keepHead, comments.length - keepTail);
-  const tail = comments.slice(comments.length - keepTail);
+  const hidden = comments.slice(keepHead, keepHead + hiddenCount);
+  const tail = comments.slice(keepHead + hiddenCount);
 
   if (highlightedId && hidden.some((c) => c.id === highlightedId)) {
     return { head: comments, hidden: [], tail: [] };
   }
 
   return { head, hidden, tail };
+};
+
+export const computeExpandedHistoryScrollTop = (input: {
+  currentScrollTop: number;
+  anchorTopBefore: number | null;
+  anchorTopAfter: number | null;
+  scrollHeightBefore: number;
+  scrollHeightAfter: number;
+}): number => {
+  const delta =
+    input.anchorTopBefore !== null && input.anchorTopAfter !== null
+      ? input.anchorTopAfter - input.anchorTopBefore
+      : input.scrollHeightAfter - input.scrollHeightBefore;
+  return Math.max(0, input.currentScrollTop + delta);
 };
 
 export interface VisibleNewDivider {

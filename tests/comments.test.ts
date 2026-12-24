@@ -4,6 +4,7 @@ import {
   applyOptimisticReplyToDetail,
   applyServerReplyToDetail,
   buildIssueThreadEntries,
+  computeExpandedHistoryScrollTop,
   computeMobileChromeHidden,
   findLatestProposedEditTarget,
   isIssueTitleScrolledPast,
@@ -186,6 +187,94 @@ describe("partitionComments", () => {
     });
     expect(res.hidden).toHaveLength(10);
     expect(res.tail.map((c) => c.id)).toEqual(["cmt_11"]);
+  });
+
+  it("respects maxHidden so previously visible comments do not collapse after posting new replies", () => {
+    // 3 -> 4 comments: previously uncollapsed (maxHidden = 0) stays uncollapsed
+    const res4 = partitionComments(makeComments(4, "owner@example.com"), {
+      maxHidden: 0,
+    });
+    expect(res4.head.map((c) => c.id)).toEqual([
+      "cmt_1",
+      "cmt_2",
+      "cmt_3",
+      "cmt_4",
+    ]);
+    expect(res4.hidden).toEqual([]);
+    expect(res4.tail).toEqual([]);
+
+    // 5 -> 7 comments: previously 4 hidden (tail was [cmt_5]); posting cmt_6 and cmt_7 keeps cmt_5 visible
+    const res7 = partitionComments(makeComments(7, "owner@example.com"), {
+      maxHidden: 4,
+    });
+    expect(res7.head).toEqual([]);
+    expect(res7.hidden.map((c) => c.id)).toEqual([
+      "cmt_1",
+      "cmt_2",
+      "cmt_3",
+      "cmt_4",
+    ]);
+    expect(res7.tail.map((c) => c.id)).toEqual(["cmt_5", "cmt_6", "cmt_7"]);
+
+    // Subsequent agent reply also does not collapse earlier visible messages
+    const res8Agent = partitionComments(makeComments(8, "claire"), {
+      maxHidden: 4,
+    });
+    expect(res8Agent.hidden).toHaveLength(4);
+    expect(res8Agent.tail.map((c) => c.id)).toEqual([
+      "cmt_5",
+      "cmt_6",
+      "cmt_7",
+      "cmt_8",
+    ]);
+  });
+});
+
+describe("computeExpandedHistoryScrollTop", () => {
+  it("anchors scroll to the previously visible comment when expanding from scrollTop 0", () => {
+    expect(
+      computeExpandedHistoryScrollTop({
+        currentScrollTop: 0,
+        anchorTopBefore: 240,
+        anchorTopAfter: 1440,
+        scrollHeightBefore: 800,
+        scrollHeightAfter: 2000,
+      }),
+    ).toBe(1200);
+  });
+
+  it("avoids double-scrolling if browser scroll anchoring already compensated", () => {
+    expect(
+      computeExpandedHistoryScrollTop({
+        currentScrollTop: 1350,
+        anchorTopBefore: 90,
+        anchorTopAfter: 90,
+        scrollHeightBefore: 800,
+        scrollHeightAfter: 2000,
+      }),
+    ).toBe(1350);
+  });
+
+  it("falls back to scrollHeight delta when anchor measurements are unavailable and clamps at 0", () => {
+    expect(
+      computeExpandedHistoryScrollTop({
+        currentScrollTop: 100,
+        anchorTopBefore: null,
+        anchorTopAfter: null,
+        scrollHeightBefore: 800,
+        scrollHeightAfter: 1700,
+      }),
+    ).toBe(1000);
+
+    expect(
+      computeExpandedHistoryScrollTop({
+        currentScrollTop: 20,
+        anchorTopBefore: 200,
+        anchorTopAfter: 100,
+        scrollHeightBefore: 800,
+        scrollHeightAfter: 700,
+      }),
+    ).toBe(0);
   });
 });
 
