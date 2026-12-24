@@ -588,6 +588,7 @@ export const buildWakePrompt = (
       : []),
     "Work the most important, highest-impact items first, align with the user on expected work pace (or ask them to set one if unset and token burn is meaningful), and if token burn looks too high, time yourself into the future (`--wait-hours` on deferred issues or a one-shot `dcl schedule create --in-hours <N>`) instead of churning through lower-priority backlog.",
     "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents, and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
+    "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
     'When updating the State document, never write relative-time prose ("in the last 7 days", "this week", "last month"), undated live counts, or ephemeral PR/queue chatter — put live numbers in `widget` blocks / `{{live_...}}` model placeholders and anchor historical findings to explicit calendar dates.',
   ];
 

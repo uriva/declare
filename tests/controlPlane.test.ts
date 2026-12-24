@@ -897,6 +897,29 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     expect(skillMd).toContain("explicit absolute calendar dates");
   });
 
+  it("instructs Claire to split independent drafts and decisions into separate small issues via wake prompt and SKILL.md", () => {
+    const prompt = buildWakePrompt("prj_1", [
+      {
+        id: 12,
+        projectId: "prj_1",
+        kind: "manual.ping",
+        actor: "owner@example.com",
+        summary: "Manual ping",
+        payload: null,
+        createdAt: 1000,
+      },
+    ]);
+    expect(prompt).toContain("never bundle multiple independent drafts");
+    expect(prompt).toContain("one item per issue");
+
+    const skillMd = readFileSync(
+      resolve(process.cwd(), "skills/declare/SKILL.md"),
+      "utf8",
+    );
+    expect(skillMd).toContain("One item per human issue — split, never bundle");
+    expect(skillMd).toContain("one small issue per item");
+  });
+
   it("supports one-shot future schedules (clamped, auto-deleted on fire) alongside recurring schedules", async () => {
     const scheduleRows = new Map<string, Record<string, unknown>>();
     const db = {
