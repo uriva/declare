@@ -5,6 +5,11 @@ export const HIGHLIGHTS_FEED_PATH = "/highlights";
 export const isHighlightsFeedPath = (pathname: string): boolean =>
   pathname.replace(/\/+$/, "") === HIGHLIGHTS_FEED_PATH;
 
+export const LANDING_PAGE_PATH = "/home";
+
+export const isLandingPagePath = (pathname: string): boolean =>
+  pathname.replace(/\/+$/, "") === LANDING_PAGE_PATH;
+
 export const HOW_IT_WORKS_PATH = "/how-it-works";
 
 export const isHowItWorksPath = (pathname: string): boolean =>

@@ -10,6 +10,7 @@ import {
   Download,
   Film,
   HelpCircle,
+  Home,
   Loader2,
   LogOut,
   MessageSquare,
@@ -75,7 +76,9 @@ import {
   isAssignedIssuesPath,
   isHighlightsFeedPath,
   isHowItWorksPath,
+  isLandingPagePath,
   isSharedFilesPath,
+  LANDING_PAGE_PATH,
   parsePublicMovieToken,
   parseRoute,
   SHARED_FILES_PATH,
@@ -191,6 +194,11 @@ export const App = () => {
   const [isHowItWorks, setIsHowItWorks] = useState<boolean>(() =>
     typeof window !== "undefined"
       ? isHowItWorksPath(window.location.pathname)
+      : false,
+  );
+  const [isLandingPage, setIsLandingPage] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? isLandingPagePath(window.location.pathname)
       : false,
   );
   const [isCrossProjectView, setIsCrossProjectView] = useState<boolean>(() =>
@@ -335,6 +343,7 @@ export const App = () => {
     if (
       authState !== "authed" ||
       isHowItWorks ||
+      isLandingPage ||
       publicMovieToken ||
       (!selectedId && projects.length === 0)
     ) {
@@ -349,7 +358,7 @@ export const App = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [authState, isHowItWorks, publicMovieToken, selectedId, projects.length]);
+  }, [authState, isHowItWorks, isLandingPage, publicMovieToken, selectedId, projects.length]);
 
   useEffect(() => {
     if (!showMobileMenu) return;
@@ -531,6 +540,7 @@ export const App = () => {
       setPublicMovieToken(nextMovieToken);
       if (nextMovieToken) {
         setIsHowItWorks(false);
+        setIsLandingPage(false);
         setIsCrossProjectView(false);
         return;
       }
@@ -539,6 +549,11 @@ export const App = () => {
         return;
       }
       setIsHowItWorks(false);
+      if (isLandingPagePath(window.location.pathname)) {
+        setIsLandingPage(true);
+        return;
+      }
+      setIsLandingPage(false);
       if (isHighlightsFeedPath(window.location.pathname)) {
         setIsCrossProjectView(true);
         setCrossProjectTab("highlights");
@@ -590,6 +605,7 @@ export const App = () => {
     if (
       publicMovieToken ||
       isHowItWorks ||
+      isLandingPage ||
       isCrossProjectView ||
       authState !== "authed" ||
       !detail?.project ||
@@ -605,6 +621,7 @@ export const App = () => {
   }, [
     publicMovieToken,
     isHowItWorks,
+    isLandingPage,
     isCrossProjectView,
     authState,
     detail?.project,
@@ -1491,6 +1508,43 @@ export const App = () => {
     [flash],
   );
 
+  const resolveWorkspacePath = (): string => {
+    if (authState === "authed" && isCrossProjectView) {
+      return crossProjectTab === "issues"
+        ? ASSIGNED_ISSUES_PATH
+        : crossProjectTab === "shared"
+          ? SHARED_FILES_PATH
+          : HIGHLIGHTS_FEED_PATH;
+    }
+    if (authState === "authed" && detail?.project) {
+      return activeTab === "issues" && selectedIssueNumber != null
+        ? buildIssuePath(detail.project.slug, selectedIssueNumber)
+        : buildProjectPath(detail.project.slug, activeTab, {
+            docPage: activeTab === "doc" ? selectedDocPage : null,
+            docVersion: activeTab === "doc" ? selectedDocVersion : null,
+            eventId: activeTab === "events" ? selectedEventId : null,
+          });
+    }
+    return "/";
+  };
+
+  const openLandingPage = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", LANDING_PAGE_PATH);
+      window.scrollTo(0, 0);
+    }
+    setIsHowItWorks(false);
+    setIsLandingPage(true);
+  };
+
+  const closeLandingPage = () => {
+    setIsLandingPage(false);
+    if (typeof window !== "undefined") {
+      window.history.pushState(null, "", resolveWorkspacePath());
+      window.scrollTo(0, 0);
+    }
+  };
+
   const openHowItWorks = () => {
     if (typeof window !== "undefined") {
       window.history.pushState(null, "", HOW_IT_WORKS_PATH);
@@ -1502,22 +1556,7 @@ export const App = () => {
   const closeHowItWorks = () => {
     setIsHowItWorks(false);
     if (typeof window !== "undefined") {
-      const target =
-        authState === "authed" && isCrossProjectView
-          ? crossProjectTab === "issues"
-            ? ASSIGNED_ISSUES_PATH
-            : crossProjectTab === "shared"
-              ? SHARED_FILES_PATH
-              : HIGHLIGHTS_FEED_PATH
-          : authState === "authed" && detail?.project
-            ? activeTab === "issues" && selectedIssueNumber != null
-              ? buildIssuePath(detail.project.slug, selectedIssueNumber)
-              : buildProjectPath(detail.project.slug, activeTab, {
-                  docPage: activeTab === "doc" ? selectedDocPage : null,
-                  docVersion: activeTab === "doc" ? selectedDocVersion : null,
-                  eventId: activeTab === "events" ? selectedEventId : null,
-                })
-            : "/";
+      const target = isLandingPage ? LANDING_PAGE_PATH : resolveWorkspacePath();
       window.history.pushState(null, "", target);
       window.scrollTo(0, 0);
     }
@@ -1532,6 +1571,7 @@ export const App = () => {
       authState !== "authed" ||
       publicMovieToken ||
       isHowItWorks ||
+      isLandingPage ||
       isCrossProjectView ||
       !detail ||
       !selectedId ||
@@ -1562,6 +1602,7 @@ export const App = () => {
     authState,
     publicMovieToken,
     isHowItWorks,
+    isLandingPage,
     isCrossProjectView,
     detail,
     selectedId,
@@ -1606,6 +1647,27 @@ export const App = () => {
         theme={theme}
         onToggleTheme={toggleTheme}
         onBack={closeHowItWorks}
+      />
+    );
+  }
+
+  if (isLandingPage) {
+    return (
+      <LoginView
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        isAuthed={authState === "authed"}
+        userEmail={userEmail}
+        onOpenWorkspace={closeLandingPage}
+        onOpenHowItWorks={openHowItWorks}
+        onAuthenticated={(email) => {
+          setUserEmail(email);
+          setAuthState("authed");
+          setIsLandingPage(false);
+          if (typeof window !== "undefined") {
+            window.history.replaceState(null, "", "/");
+          }
+        }}
       />
     );
   }
@@ -2640,6 +2702,27 @@ export const App = () => {
             </button>
           )}
 
+          <a
+            href={LANDING_PAGE_PATH}
+            onClick={(e) => {
+              if (
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey &&
+                e.button === 0
+              ) {
+                e.preventDefault();
+                openLandingPage();
+              }
+            }}
+            className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+            title="Landing page"
+            aria-label="Landing page"
+          >
+            <Home className="w-4 h-4" />
+          </a>
+
           <button
             onClick={toggleTheme}
             className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
@@ -2890,6 +2973,28 @@ export const App = () => {
                   <span>UI tour</span>
                 </button>
               )}
+
+              <a
+                href={LANDING_PAGE_PATH}
+                role="menuitem"
+                onClick={(e) => {
+                  if (
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.shiftKey &&
+                    !e.altKey &&
+                    e.button === 0
+                  ) {
+                    e.preventDefault();
+                    setShowMobileMenu(false);
+                    openLandingPage();
+                  }
+                }}
+                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+              >
+                <Home className="w-4 h-4 text-neutral-400 shrink-0" />
+                <span>Landing page</span>
+              </a>
 
               <button
                 type="button"

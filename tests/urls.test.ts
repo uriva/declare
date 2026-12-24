@@ -12,6 +12,8 @@ import {
   isAssignedIssuesPath,
   isHighlightsFeedPath,
   isHowItWorksPath,
+  isLandingPagePath,
+  LANDING_PAGE_PATH,
   parseCommentHash,
   parsePublicMovieToken,
   parseRoute,
@@ -208,6 +210,14 @@ describe("project, tab, and issue deep-link URLs", () => {
     expect(isHowItWorksPath("/how-it-works/")).toBe(true);
     expect(isHowItWorksPath("/")).toBe(false);
     expect(isHowItWorksPath("/projects/acme-app")).toBe(false);
+  });
+
+  it("recognizes the landing page path", () => {
+    expect(LANDING_PAGE_PATH).toBe("/home");
+    expect(isLandingPagePath(LANDING_PAGE_PATH)).toBe(true);
+    expect(isLandingPagePath("/home/")).toBe(true);
+    expect(isLandingPagePath("/")).toBe(false);
+    expect(isLandingPagePath("/projects/acme-app")).toBe(false);
   });
 
   it("recognizes the cross-project highlights and assigned issues page paths", () => {

@@ -12,14 +12,18 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "../api";
+import { formatUserHandle } from "../lib/format";
 import { DECLARE_PLANS } from "../lib/pricing";
-import { HOW_IT_WORKS_PATH } from "../lib/urls";
+import { HOW_IT_WORKS_PATH, LANDING_PAGE_PATH } from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { LandingHeroCanvas, type HeroScene } from "./LandingHeroCanvas";
 
 interface LoginViewProps {
   theme?: "light" | "dark";
   onToggleTheme?: () => void;
+  isAuthed?: boolean;
+  userEmail?: string | null;
+  onOpenWorkspace?: () => void;
   onOpenHowItWorks: () => void;
   onAuthenticated: (email: string) => void;
 }
@@ -62,7 +66,14 @@ const getNextPath = (): string | undefined => {
   params.delete("auth_error");
   const qs = params.toString();
   const path = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
-  if (!path || path === "/" || path === HOW_IT_WORKS_PATH) return undefined;
+  if (
+    !path ||
+    path === "/" ||
+    path === HOW_IT_WORKS_PATH ||
+    path === LANDING_PAGE_PATH
+  ) {
+    return undefined;
+  }
   return path;
 };
 
@@ -400,6 +411,9 @@ const PillarDiagramVault = () => (
 export const LoginView = ({
   theme = "light",
   onToggleTheme,
+  isAuthed = false,
+  userEmail = null,
+  onOpenWorkspace,
   onOpenHowItWorks,
   onAuthenticated,
 }: LoginViewProps) => {
@@ -424,6 +438,16 @@ export const LoginView = ({
 
   const activeScene =
     HERO_SCENES.find((item) => item.id === scene) ?? HERO_SCENES[0];
+
+  const handlePrimaryAction = () => {
+    if (isAuthed && onOpenWorkspace) {
+      onOpenWorkspace();
+      return;
+    }
+    scrollToSignIn();
+  };
+
+  const primaryCtaLabel = isAuthed ? "Open workspace" : "Start free with email";
 
   const scrollToSignIn = () => {
     const target = document.getElementById("sign-in");
@@ -589,10 +613,10 @@ export const LoginView = ({
             )}
             <button
               type="button"
-              onClick={scrollToSignIn}
+              onClick={handlePrimaryAction}
               className="px-4 h-9 rounded-full text-xs sm:text-sm font-medium border border-white/30 bg-black/25 text-white hover:bg-black/45 hover:border-white/55 transition-colors whitespace-nowrap cursor-pointer"
             >
-              Sign in
+              {isAuthed ? "Open workspace" : "Sign in"}
             </button>
           </div>
         </nav>
@@ -620,10 +644,10 @@ export const LoginView = ({
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={scrollToSignIn}
+                onClick={handlePrimaryAction}
                 className="lp-primary-pill"
               >
-                Start free with email
+                {primaryCtaLabel}
               </button>
               <button
                 type="button"
@@ -744,6 +768,29 @@ export const LoginView = ({
             <AgentPromptBox compact />
 
             <div className="rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] p-5 sm:p-6 space-y-4">
+              {isAuthed && onOpenWorkspace ? (
+                <div className="space-y-4">
+                  <div className="space-y-1">
+                    <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
+                      {userEmail
+                        ? `Signed in as ${formatUserHandle(userEmail)}`
+                        : "You're signed in"}
+                    </h3>
+                    <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
+                      Jump back into your active projects, living wiki, and
+                      assigned issues.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenWorkspace}
+                    className="lp-surface-pill w-full"
+                  >
+                    Open workspace
+                  </button>
+                </div>
+              ) : (
+                <>
               {!sentTo && (
                 <div className="space-y-1">
                   <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
@@ -864,6 +911,8 @@ export const LoginView = ({
                     {loading ? "Sending..." : "Continue free with email"}
                   </button>
                 </form>
+              )}
+                </>
               )}
             </div>
           </div>
@@ -1084,12 +1133,14 @@ export const LoginView = ({
               <div>
                 <button
                   type="button"
-                  onClick={scrollToSignIn}
+                  onClick={handlePrimaryAction}
                   className="lp-surface-pill"
                 >
-                  {plan.priceMonthlyUsd === 0
-                    ? "Start free with email"
-                    : "Get started with Pro"}
+                  {isAuthed
+                    ? "Open workspace"
+                    : plan.priceMonthlyUsd === 0
+                      ? "Start free with email"
+                      : "Get started with Pro"}
                 </button>
               </div>
             </div>
@@ -1137,10 +1188,10 @@ export const LoginView = ({
               <div className="pt-1">
                 <button
                   type="button"
-                  onClick={scrollToSignIn}
+                  onClick={handlePrimaryAction}
                   className="lp-surface-pill"
                 >
-                  Start free with email
+                  {primaryCtaLabel}
                 </button>
               </div>
             </div>
