@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, Check, Clock, FileAudio, Film, Link2, MessageSquare, RotateCcw, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Check, Clock, FileAudio, Film, Link2, MessageSquare, MoreHorizontal, RotateCcw, X } from "lucide-react";
 import type { AgentRun, DocVersion, Issue, IssueAction, VaultSecret } from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
@@ -398,6 +398,13 @@ export const IssuesTab = ({
   );
   const [isNewBelowFold, setIsNewBelowFold] = useState(false);
   const [isTitleSticky, setIsTitleSticky] = useState(false);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(max-width: 639px)").matches
+      : false,
+  );
+  const [showIssueActionsMenu, setShowIssueActionsMenu] = useState(false);
+  const issueActionsMenuRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [showAllComments, setShowAllComments] = useState(false);
   const [maxHiddenComments, setMaxHiddenComments] = useState<number | null>(
@@ -499,10 +506,52 @@ export const IssuesTab = ({
     setFilter(DEFAULT_ISSUE_FILTER);
   }, [projectSlug]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const onChange = () => setIsMobile(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!showIssueActionsMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        issueActionsMenuRef.current &&
+        !issueActionsMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowIssueActionsMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowIssueActionsMenu(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showIssueActionsMenu]);
+
+  useLayoutEffect(() => {
+    const el = replyTextareaRef.current;
+    if (!el) return;
+    if (!isMobile) {
+      el.style.height = "";
+      return;
+    }
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [replyText, isMobile, isReplyComposerOpen, selectedIssueNumber]);
+
   // Reset composer, divider, and collapse state when navigating between issues
   useEffect(() => {
     setReplyText("");
     setIsReplyComposerOpen(false);
+    setShowIssueActionsMenu(false);
     setSnoozeModalIssue(null);
     clearUploadError();
     setIsDraggingOver(false);
@@ -882,12 +931,16 @@ export const IssuesTab = ({
     scrollToBottomNonce,
   ]);
 
-  // Collapse stacked top headers on mobile when scrolling down in Issues (detail or list)
+  // Collapse stacked top headers on mobile when scrolling down in Issues list
+  // (Issue detail uses a single minimal 48px bar + pinned input so only history scrolls)
   useEffect(() => {
     if (!onMobileChromeHiddenChange) return;
-    const scrollEl = selectedIssue
-      ? issueScrollRef.current
-      : issuesListScrollRef.current;
+    if (selectedIssue) {
+      mobileChromeHiddenRef.current = false;
+      onMobileChromeHiddenChange(false);
+      return;
+    }
+    const scrollEl = issuesListScrollRef.current;
 
     const shouldKeepBottomScroll = matchesScrollToBottomTarget(
       scrollToBottomTargetRef.current,
@@ -1172,16 +1225,377 @@ export const IssuesTab = ({
       newCommentDividerId,
     );
 
+    const canSnoozeIssue =
+      Boolean(onSnooze) &&
+      selectedIssue.status === "open" &&
+      (isInUserQueue(selectedIssue, viewerEmail, now) ||
+        isSnoozedForViewer(selectedIssue, now));
+    const canMarkUnread = isInUserQueue(selectedIssue, viewerEmail, now);
+
+    const mobileDockFooter =
+      selectedIssue.status === "open" ? (
+        showReplyComposer ? (
+          <div
+            onDragOver={(e) => {
+              if (e.dataTransfer?.types?.includes("Files")) {
+                e.preventDefault();
+                setIsDraggingOver(true);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setIsDraggingOver(false);
+              }
+            }}
+            onDrop={(e) => {
+              const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
+              setIsDraggingOver(false);
+              if (files.length > 0) {
+                e.preventDefault();
+                void uploadFiles(files);
+              }
+            }}
+            className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-1.5"
+          >
+            {replyMediaRefs.length > 0 && (
+              <div className="flex items-center flex-wrap gap-2">
+                {replyMediaRefs.map((ref, idx) => (
+                  <div
+                    key={`${ref.mediaId}-${idx}`}
+                    className="group relative inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] overflow-hidden pr-1"
+                  >
+                    {ref.kind === "image" ? (
+                      <img
+                        src={ref.url}
+                        alt={ref.alt}
+                        className="w-10 h-10 object-cover"
+                      />
+                    ) : (
+                      <div className="px-2 py-1.5 inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300 max-w-[160px]">
+                        {ref.kind === "video" ? (
+                          <Film className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                        ) : (
+                          <FileAudio className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                        )}
+                        <span className="truncate">{ref.alt || ref.kind}</span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReplyText((curr) =>
+                          replaceFirstExact(curr, ref.fullMatch, ""),
+                        )
+                      }
+                      title="Remove attachment"
+                      aria-label="Remove attachment"
+                      className={`${
+                        ref.kind === "image"
+                          ? "absolute top-0.5 right-0.5 p-0.5 rounded-full bg-black/65 text-white opacity-90 hover:opacity-100"
+                          : "p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white"
+                      } cursor-pointer transition-opacity`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {uploadError && (
+              <p className="text-xs text-red-600 dark:text-red-400 px-1">
+                {uploadError}
+              </p>
+            )}
+            <div
+              className={`flex items-end gap-1 rounded-2xl border pl-3 pr-1.5 py-1.5 transition-colors ${
+                isDraggingOver
+                  ? "border-black dark:border-white bg-neutral-50/70 dark:bg-[#141414]"
+                  : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#121212] focus-within:border-neutral-400 dark:focus-within:border-neutral-600"
+              }`}
+            >
+              <textarea
+                ref={replyTextareaRef}
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                onPaste={(e) => {
+                  const files = extractMediaFilesFromDataTransfer(
+                    e.clipboardData,
+                  );
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    void uploadFiles(files);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSendReply(selectedIssue.id);
+                  }
+                }}
+                rows={1}
+                placeholder="Reply to agent…"
+                className="flex-1 min-w-0 max-h-32 resize-none bg-transparent text-base leading-snug py-1 focus:outline-none placeholder:text-neutral-400 dark:placeholder:text-neutral-500"
+              />
+              <div className="flex items-center gap-0.5 shrink-0">
+                <MediaAttachButton
+                  onFilesSelected={uploadFiles}
+                  disabled={busy}
+                  uploading={isUploading}
+                />
+                <VoiceInputButton
+                  key={selectedIssue.id}
+                  value={replyText}
+                  onChange={setReplyText}
+                  inputRef={replyTextareaRef}
+                  disabled={busy}
+                  ariaLabel="Dictate reply"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSendReply(selectedIssue.id)}
+                  disabled={!replyText.trim() || busy || isUploading}
+                  aria-label={isUploading ? "Uploading…" : "Send reply"}
+                  title={isUploading ? "Uploading…" : "Send reply"}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-25 transition-opacity cursor-pointer shrink-0 ml-0.5"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-1">
+              <AssignBackCheckbox
+                checked={reassignToClaire}
+                onChange={setReassignToClaire}
+              />
+              {canAcknowledge && onAcknowledge && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAcknowledge(selectedIssue.id);
+                    onSelectIssueNumber(null);
+                  }}
+                  disabled={busy || isUploading}
+                  title="Acknowledge and remove from your queue without waking the agent"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white disabled:opacity-30 transition-colors cursor-pointer shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Acknowledge
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setIsReplyComposerOpen(true);
+                requestAnimationFrame(() => {
+                  replyTextareaRef.current?.focus();
+                });
+              }}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Comment
+            </button>
+            {onAcknowledge && (
+              <button
+                type="button"
+                onClick={() => {
+                  onAcknowledge(selectedIssue.id);
+                  onSelectIssueNumber(null);
+                }}
+                disabled={busy}
+                title="Acknowledge and remove from your queue without waking the agent"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Acknowledge
+              </button>
+            )}
+          </div>
+        )
+      ) : onReopenIssue ? (
+        <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-3">
+          <span className="text-xs text-neutral-500 dark:text-neutral-400">
+            This issue is closed.
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleReopenIssue(selectedIssue.id)}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            {busy ? "Reopening…" : "Reopen issue"}
+          </button>
+        </div>
+      ) : null;
+
     return (
-      <div className="flex flex-col h-full">
-        <div
-          className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
-            mobileChromeHidden
-              ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-              : "max-h-24 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
-          }`}
-        >
-          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="flex flex-col h-full min-h-0">
+        <div className="shrink-0 border-b border-neutral-100 dark:border-neutral-800/80">
+          {/* Mobile: single minimal 48px bar */}
+          <div className="sm:hidden h-12 px-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => onSelectIssueNumber(null)}
+                aria-label="Back to issues"
+                className="inline-flex items-center gap-1.5 h-8 px-1.5 -ml-1.5 rounded-full text-sm text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                {!isTitleSticky && <span>Issues</span>}
+              </button>
+              {isTitleSticky && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    issueScrollRef.current?.scrollTo({
+                      top: 0,
+                      behavior: "smooth",
+                    });
+                  }}
+                  title={selectedIssue.title}
+                  className="flex-1 text-left flex items-center gap-1.5 min-w-0 cursor-pointer"
+                >
+                  <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                    #{selectedIssue.number}
+                  </span>
+                  <span
+                    dir={detectTextDirection(selectedIssue.title) ?? "auto"}
+                    className="text-sm font-medium text-neutral-950 dark:text-white truncate min-w-0"
+                  >
+                    {selectedIssue.title}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="relative shrink-0" ref={issueActionsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowIssueActionsMenu((v) => !v)}
+                aria-label="Issue actions"
+                aria-expanded={showIssueActionsMenu}
+                aria-haspopup="menu"
+                className="p-2 -mr-1 rounded-full text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+
+              {showIssueActionsMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full mt-1 z-40 w-48 py-1.5 rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowIssueActionsMenu(false);
+                      void handleCopyLink(selectedIssue.number);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    {copiedNumber === selectedIssue.number ? (
+                      <Check className="w-4 h-4 text-neutral-400 shrink-0" />
+                    ) : (
+                      <Link2 className="w-4 h-4 text-neutral-400 shrink-0" />
+                    )}
+                    <span>
+                      {copiedNumber === selectedIssue.number
+                        ? "Copied link"
+                        : "Copy link"}
+                    </span>
+                  </button>
+
+                  {canSnoozeIssue && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowIssueActionsMenu(false);
+                        setSnoozeModalIssue(selectedIssue);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Clock className="w-4 h-4 text-neutral-400 shrink-0" />
+                      <span>
+                        {isSnoozedForViewer(selectedIssue, now)
+                          ? "Snoozed…"
+                          : "Snooze"}
+                      </span>
+                    </button>
+                  )}
+
+                  {canMarkUnread && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowIssueActionsMenu(false);
+                        skipAutoReadIssueIdRef.current = selectedIssue.id;
+                        onMarkUnread(selectedIssue.id);
+                        onSelectIssueNumber(null);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="w-2 h-2 mx-1 rounded-full bg-blue-500 shrink-0"
+                      />
+                      <span>Mark unread</span>
+                    </button>
+                  )}
+
+                  {selectedIssue.status === "open" && onCloseIssue && (
+                    <>
+                      <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={busy || isUploading}
+                        onClick={() => {
+                          setShowIssueActionsMenu(false);
+                          void handleCloseIssue(selectedIssue.id);
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-40"
+                      >
+                        <X className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <span>Close issue</span>
+                      </button>
+                    </>
+                  )}
+
+                  {selectedIssue.status !== "open" && onReopenIssue && (
+                    <>
+                      <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={busy}
+                        onClick={() => {
+                          setShowIssueActionsMenu(false);
+                          void handleReopenIssue(selectedIssue.id);
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-40"
+                      >
+                        <RotateCcw className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <span>Reopen issue</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Desktop: full action bar */}
+          <div className="hidden sm:flex max-w-3xl mx-auto px-6 py-3 items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => onSelectIssueNumber(null)}
@@ -1191,7 +1605,7 @@ export const IssuesTab = ({
               Issues
             </button>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               {canAcknowledge && onAcknowledge && (
                   <button
                     type="button"
@@ -1207,10 +1621,7 @@ export const IssuesTab = ({
                   </button>
                 )}
 
-              {onSnooze &&
-                selectedIssue.status === "open" &&
-                (isInUserQueue(selectedIssue, viewerEmail, now) ||
-                  isSnoozedForViewer(selectedIssue, now)) && (
+              {canSnoozeIssue && (
                   <button
                     type="button"
                     onClick={() => setSnoozeModalIssue(selectedIssue)}
@@ -1219,7 +1630,7 @@ export const IssuesTab = ({
                         ? `Snoozed until ${formatSnoozeUntil(selectedIssue.snoozedUntil!, now)}`
                         : "Snooze this issue until later"
                     }
-                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                       isSnoozedForViewer(selectedIssue, now)
                         ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15"
                         : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800"
@@ -1232,7 +1643,7 @@ export const IssuesTab = ({
                   </button>
                 )}
 
-              {isInUserQueue(selectedIssue, viewerEmail, now) && (
+              {canMarkUnread && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1240,7 +1651,7 @@ export const IssuesTab = ({
                     onMarkUnread(selectedIssue.id);
                     onSelectIssueNumber(null);
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
                 >
                   <span
                     aria-hidden="true"
@@ -1253,7 +1664,7 @@ export const IssuesTab = ({
               <button
                 type="button"
                 onClick={() => void handleCopyLink(selectedIssue.number)}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
               >
                 {copiedNumber === selectedIssue.number ? (
                   <>
@@ -1274,11 +1685,11 @@ export const IssuesTab = ({
         <div className="relative flex-1 min-h-0 flex flex-col">
           <div
             ref={issueScrollRef}
-            className="flex-1 overflow-y-auto overflow-x-hidden"
+            className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain"
           >
             <div
               aria-hidden={!isTitleSticky}
-              className="sticky top-0 z-10 h-0 overflow-visible pointer-events-none"
+              className="hidden sm:block sticky top-0 z-10 h-0 overflow-visible pointer-events-none"
             >
               <div
                 className={`border-b border-neutral-100 dark:border-neutral-800/80 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-sm transition-all duration-150 motion-reduce:transition-none ${
@@ -1287,19 +1698,7 @@ export const IssuesTab = ({
                     : "opacity-0 -translate-y-1 pointer-events-none"
                 }`}
               >
-                <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2 flex items-center gap-2 min-w-0">
-                  {mobileChromeHidden && (
-                    <button
-                      type="button"
-                      tabIndex={isTitleSticky ? 0 : -1}
-                      onClick={() => onSelectIssueNumber(null)}
-                      aria-label="Back to issues"
-                      title="Back to issues"
-                      className="sm:hidden inline-flex items-center justify-center p-1 -ml-1 rounded-full text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer shrink-0"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                  )}
+                <div className="max-w-3xl mx-auto px-6 py-2 flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     tabIndex={isTitleSticky ? 0 : -1}
@@ -1328,7 +1727,7 @@ export const IssuesTab = ({
 
             <div
               ref={issueContentRef}
-              className="max-w-3xl mx-auto px-6 py-8 space-y-6"
+              className="max-w-3xl mx-auto px-4 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-6"
             >
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1668,7 +2067,7 @@ export const IssuesTab = ({
                 </div>
               )}
 
-            {selectedIssue.status === "open" ? (
+            {!isMobile && (selectedIssue.status === "open" ? (
               showReplyComposer ? (
               <div
                 onDragOver={(e) => {
@@ -1895,7 +2294,7 @@ export const IssuesTab = ({
                   </button>
                 </div>
               )
-            )}
+            ))}
             </div>
           </div>
 
@@ -1923,6 +2322,8 @@ export const IssuesTab = ({
             </div>
           )}
         </div>
+
+        {isMobile && mobileDockFooter}
 
         {snoozeModalIssue && onSnooze && (
           <SnoozeIssueModal

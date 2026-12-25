@@ -249,7 +249,7 @@ export const AssignedIssuesPage = ({
     <div className="flex-1 flex flex-col min-h-0">
       {/* Sub-header */}
       <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 pt-0.5 pb-2 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
           <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
             <button
               type="button"

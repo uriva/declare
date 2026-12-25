@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ArrowUpRight,
   Bell,
   BellOff,
@@ -2578,21 +2579,37 @@ export const App = () => {
     }
   };
 
+  const isMobileIssueDetail =
+    activeTab === "issues" &&
+    selectedIssueNumber != null &&
+    !isCrossProjectView &&
+    appView === "workspace" &&
+    Boolean(activeDetail && project);
+
+  const hasSubNav =
+    appView === "assigned_issues" ||
+    (appView === "workspace" && Boolean(activeDetail && project));
+
   const isMobileChromeCollapsed =
     mobileChromeHidden &&
     activeTab === "issues" &&
+    selectedIssueNumber == null &&
     !isCrossProjectView &&
     !showMobileMenu &&
     !showCommandPalette;
 
   return (
-    <div className="h-screen flex flex-col bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100 overflow-hidden">
+    <div className="h-dvh flex flex-col bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100 overflow-hidden">
       {/* Header */}
       <header
-        className={`h-14 px-3.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+        className={`h-11 sm:h-14 px-3.5 sm:px-6 items-center justify-between gap-2 sm:gap-4 shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:flex sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+          isMobileIssueDetail ? "hidden" : "flex"
+        } ${
           isMobileChromeCollapsed
             ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-            : "max-h-20 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
+            : hasSubNav
+              ? "max-h-20 opacity-100 border-b-0"
+              : "max-h-20 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
         }`}
       >
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
@@ -2611,7 +2628,7 @@ export const App = () => {
               }
             }}
             title="Highlights feed & all projects"
-            className="text-base sm:text-lg font-semibold tracking-tight shrink-0 hover:opacity-75 transition-opacity cursor-pointer"
+            className="text-[15px] sm:text-lg font-semibold tracking-tight shrink-0 hover:opacity-75 transition-opacity cursor-pointer"
           >
             declare
           </a>
@@ -2680,7 +2697,7 @@ export const App = () => {
             <button
               type="button"
               onClick={() => setShowNewModal(true)}
-              className="inline-flex items-center justify-center p-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer shrink-0"
+              className="hidden sm:inline-flex items-center justify-center p-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer shrink-0"
               title="New project"
               aria-label="New project"
             >
@@ -3068,8 +3085,42 @@ export const App = () => {
           {showMobileMenu && (
             <div
               role="menu"
-              className="absolute right-0 top-full mt-1.5 z-40 w-52 py-1.5 rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg"
+              className="absolute right-0 top-full mt-1.5 z-40 w-56 py-1.5 rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg"
             >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMobileMenu(false);
+                  setShowNewModal(true);
+                }}
+                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-neutral-400 shrink-0" />
+                <span>New project</span>
+              </button>
+
+              {project && activeDetail && primaryUsage && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    navigateTab("events");
+                  }}
+                  title={usageTooltip}
+                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center justify-between gap-2.5 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Activity className="w-4 h-4 text-neutral-400 shrink-0" />
+                    <span>Usage</span>
+                  </span>
+                  <span className="text-xs font-mono tabular-nums text-neutral-400">
+                    {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
+                  </span>
+                </button>
+              )}
+
               {project && detail && (
                 <>
                   <button
@@ -3500,13 +3551,15 @@ export const App = () => {
         <div className="flex-1 flex flex-col min-h-0">
           {/* Single-focus top navigation */}
           <nav
-            className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+            className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:block sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+              isMobileIssueDetail ? "hidden" : ""
+            } ${
               isMobileChromeCollapsed
                 ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
                 : "max-h-36 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
             }`}
           >
-            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 pt-0.5 pb-2 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-3">
               <div className="flex items-center gap-0.5 sm:gap-1 flex-nowrap overflow-x-auto no-scrollbar min-w-0">
                 {(
                   [
@@ -3565,7 +3618,7 @@ export const App = () => {
                       data-tour={`tab-${t.id}`}
                       title={t.title}
                       onClick={() => navigateTab(t.id)}
-                      className={`px-2.5 py-1.5 rounded-full text-[13px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 shrink-0 ${
+                      className={`px-2.5 py-1 sm:py-1.5 rounded-full text-xs sm:text-[13px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 shrink-0 ${
                         active
                           ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                           : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
@@ -3651,39 +3704,6 @@ export const App = () => {
                 </div>
               ) : null}
             </div>
-
-            {(Boolean(primaryUsage) ||
-              (isProjectAdmin && project.status === "active")) && (
-              <div className="sm:hidden border-t border-neutral-100/80 dark:border-neutral-800/70">
-                <div className="max-w-3xl mx-auto px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {primaryUsage && (
-                      <button
-                        type="button"
-                        onClick={() => navigateTab("events")}
-                        title={usageTooltip}
-                        className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 border border-neutral-200/80 dark:border-neutral-800 cursor-pointer shrink-0"
-                      >
-                        {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
-                      </button>
-                    )}
-                  </div>
-                  {isProjectAdmin && project.status === "active" && (
-                    <button
-                      type="button"
-                      disabled={togglingPause}
-                      onClick={() =>
-                        void handleToggleProjectStatus(project.id, "paused")
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white cursor-pointer disabled:opacity-40 shrink-0"
-                    >
-                      <Pause className="w-3 h-3 shrink-0" />
-                      <span>{togglingPause ? "Pausing…" : "Pause"}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
           </nav>
 
           {/* Single active view */}
