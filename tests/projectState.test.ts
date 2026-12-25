@@ -511,7 +511,7 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         cachedTokens: 120_000,
         totalTokens: 135_000,
         costUsd: null,
-        avgTokensPerTurn: 67_500,
+        avgUncachedTokensPerTurn: 7_500,
       },
       last24h: {
         turns: 8,
@@ -519,8 +519,8 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         cachedTokens: 420_000,
         totalTokens: 480_000,
         costUsd: 0.42,
-        avgTokensPerTurn: 60_000,
-        tokensPerHour: 20_000,
+        avgUncachedTokensPerTurn: 7_500,
+        uncachedTokensPerHour: 2_500,
       },
       last7d: {
         turns: 20,
@@ -528,8 +528,8 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         cachedTokens: 1_050_000,
         totalTokens: 1_200_000,
         costUsd: 1.1,
-        avgTokensPerTurn: 60_000,
-        tokensPerDay: 171_429,
+        avgUncachedTokensPerTurn: 7_500,
+        uncachedTokensPerDay: 21_429,
       },
       allTime: {
         turns: 40,
@@ -537,7 +537,7 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         cachedTokens: 2_100_000,
         totalTokens: 2_400_000,
         costUsd: 2.5,
-        avgTokensPerTurn: 60_000,
+        avgUncachedTokensPerTurn: 7_500,
       },
       lastTurnAt: 1_700_000_090_000,
     };
@@ -591,7 +591,7 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         uncachedTokens: 15_000,
         cachedTokens: 120_000,
         totalTokens: 135_000,
-        avgTokensPerTurn: 67_500,
+        avgUncachedTokensPerTurn: 7_500,
       },
       last24h: {
         turns: 8,
@@ -599,8 +599,8 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         cachedTokens: 420_000,
         totalTokens: 480_000,
         costUsd: 0.42,
-        avgTokensPerTurn: 60_000,
-        tokensPerHour: 20_000,
+        avgUncachedTokensPerTurn: 7_500,
+        uncachedTokensPerHour: 2_500,
       },
       last7d: {
         turns: 20,
@@ -608,8 +608,8 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         cachedTokens: 1_050_000,
         totalTokens: 1_200_000,
         costUsd: 1.1,
-        avgTokensPerTurn: 60_000,
-        tokensPerDay: 171_429,
+        avgUncachedTokensPerTurn: 7_500,
+        uncachedTokensPerDay: 21_429,
       },
       allTime: {
         turns: 40,
@@ -617,7 +617,7 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         cachedTokens: 2_100_000,
         totalTokens: 2_400_000,
         costUsd: 2.5,
-        avgTokensPerTurn: 60_000,
+        avgUncachedTokensPerTurn: 7_500,
       },
       lastTurnAt: 1_700_000_090_000,
     });

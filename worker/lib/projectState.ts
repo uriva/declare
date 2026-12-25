@@ -233,12 +233,14 @@ const compactBurnWindowForState = (w: UsageBurnWindow) => ({
   cachedTokens: w.cachedTokens,
   totalTokens: w.totalTokens,
   ...(w.costUsd != null ? { costUsd: w.costUsd } : {}),
-  ...(w.turns > 0 ? { avgTokensPerTurn: w.avgTokensPerTurn } : {}),
-  ...(w.turns > 0 && w.tokensPerHour !== undefined
-    ? { tokensPerHour: w.tokensPerHour }
+  ...(w.turns > 0
+    ? { avgUncachedTokensPerTurn: w.avgUncachedTokensPerTurn }
     : {}),
-  ...(w.turns > 0 && w.tokensPerDay !== undefined
-    ? { tokensPerDay: w.tokensPerDay }
+  ...(w.turns > 0 && w.uncachedTokensPerHour !== undefined
+    ? { uncachedTokensPerHour: w.uncachedTokensPerHour }
+    : {}),
+  ...(w.turns > 0 && w.uncachedTokensPerDay !== undefined
+    ? { uncachedTokensPerDay: w.uncachedTokensPerDay }
     : {}),
 });
 

@@ -229,9 +229,9 @@ export interface UsageBurnWindow {
   cachedTokens: number;
   totalTokens: number;
   costUsd: number | null;
-  avgTokensPerTurn: number;
-  tokensPerHour?: number;
-  tokensPerDay?: number;
+  avgUncachedTokensPerTurn: number;
+  uncachedTokensPerHour?: number;
+  uncachedTokensPerDay?: number;
 }
 
 export interface ProjectUsageCompact {
@@ -251,10 +251,10 @@ export interface ProjectUsageWindowSummary {
   totals: TokenUsageTotals & {
     uncachedTokens: number;
     cachedTokens: number;
-    avgTokensPerTurn: number;
+    avgUncachedTokensPerTurn: number;
     totalSubagents: number;
     avgDurationMs: number | null;
-    tokensPerHour: number | null;
+    uncachedTokensPerHour: number | null;
   };
   byModel: ModelUsageBreakdown[];
 }

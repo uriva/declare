@@ -124,14 +124,16 @@ const aggregateByModel = (rows: UsageRecordRow[]): ModelUsageBreakdown[] => {
     }
     addIntoTotals(entry, row);
   }
-  return Array.from(byModelMap.values()).sort(
-    (a, b) => b.totalTokens - a.totalTokens,
-  );
+  return Array.from(byModelMap.values()).sort((a, b) => {
+    const uncachedDiff =
+      b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens);
+    return uncachedDiff !== 0 ? uncachedDiff : b.totalTokens - a.totalTokens;
+  });
 };
 
 const toBurnWindow = (
   totals: TokenUsageTotals,
-  extra?: { tokensPerHour?: number; tokensPerDay?: number },
+  extra?: { uncachedTokensPerHour?: number; uncachedTokensPerDay?: number },
 ): UsageBurnWindow => {
   const uncachedTokens = totals.inputTokens + totals.outputTokens;
   const cachedTokens = totals.cacheReadTokens + totals.cacheWriteTokens;
@@ -141,13 +143,13 @@ const toBurnWindow = (
     cachedTokens,
     totalTokens: totals.totalTokens,
     costUsd: totals.costUsd,
-    avgTokensPerTurn:
-      totals.turns > 0 ? Math.round(totals.totalTokens / totals.turns) : 0,
-    ...(extra?.tokensPerHour !== undefined
-      ? { tokensPerHour: extra.tokensPerHour }
+    avgUncachedTokensPerTurn:
+      totals.turns > 0 ? Math.round(uncachedTokens / totals.turns) : 0,
+    ...(extra?.uncachedTokensPerHour !== undefined
+      ? { uncachedTokensPerHour: extra.uncachedTokensPerHour }
       : {}),
-    ...(extra?.tokensPerDay !== undefined
-      ? { tokensPerDay: extra.tokensPerDay }
+    ...(extra?.uncachedTokensPerDay !== undefined
+      ? { uncachedTokensPerDay: extra.uncachedTokensPerDay }
       : {}),
   };
 };
@@ -179,10 +181,14 @@ export const summarizeCompactUsage = (
   return {
     last1h: toBurnWindow(last1h),
     last24h: toBurnWindow(last24h, {
-      tokensPerHour: Math.round(last24h.totalTokens / 24),
+      uncachedTokensPerHour: Math.round(
+        (last24h.inputTokens + last24h.outputTokens) / 24,
+      ),
     }),
     last7d: toBurnWindow(last7d, {
-      tokensPerDay: Math.round(last7d.totalTokens / 7),
+      uncachedTokensPerDay: Math.round(
+        (last7d.inputTokens + last7d.outputTokens) / 7,
+      ),
     }),
     allTime: toBurnWindow(allTime),
     lastTurnAt,
@@ -387,14 +393,14 @@ export const buildProjectUsageQueryResult = (
         ...totals,
         uncachedTokens,
         cachedTokens,
-        avgTokensPerTurn:
-          totals.turns > 0 ? Math.round(totals.totalTokens / totals.turns) : 0,
+        avgUncachedTokensPerTurn:
+          totals.turns > 0 ? Math.round(uncachedTokens / totals.turns) : 0,
         totalSubagents,
         avgDurationMs:
           durationCount > 0 ? Math.round(durationSum / durationCount) : null,
-        tokensPerHour:
+        uncachedTokensPerHour:
           spanHours !== null && spanHours > 0
-            ? Math.round(totals.totalTokens / spanHours)
+            ? Math.round(uncachedTokens / spanHours)
             : null,
       },
       byModel: aggregateByModel(matchingRows),

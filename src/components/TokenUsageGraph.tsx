@@ -85,7 +85,7 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
   }, [window, usage, buckets]);
 
   const scale = useMemo(
-    () => computeYAxisScale(buckets.map((b) => b.totalTokens)),
+    () => computeYAxisScale(buckets.map((b) => b.uncachedTokens)),
     [buckets],
   );
   const formattedTicks = useMemo(
@@ -132,11 +132,11 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="space-y-0.5 min-w-0">
           <div className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
-            Token usage
+            Uncached tokens
           </div>
           <div className="flex items-baseline gap-2 flex-wrap">
             <span className="text-xl font-medium font-mono tabular-nums text-neutral-950 dark:text-white leading-none">
-              {formatTokenCount(activeTotals.totalTokens)}
+              {formatTokenCount(activeTotals.uncachedTokens)}
             </span>
             {costLabel && (
               <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
@@ -145,11 +145,11 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
             )}
             <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
               {activeTotals.turns > 0
-                ? `${formatTokenCount(activeTotals.uncachedTokens)} uncached${
+                ? `${
                     activeTotals.cachedTokens > 0
-                      ? ` · ${formatTokenCount(activeTotals.cachedTokens)} cached`
+                      ? `${formatTokenCount(activeTotals.cachedTokens)} cached · `
                       : ""
-                  } · ${activeTotals.turns} ${activeTotals.turns === 1 ? "turn" : "turns"}`
+                  }${activeTotals.turns} ${activeTotals.turns === 1 ? "turn" : "turns"}`
                 : `0 turns in ${window}`}
             </span>
           </div>
@@ -189,15 +189,14 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
                 {formatBucketHoverLabel(hovered)}
               </span>
               <span className="text-[11px] font-mono font-semibold text-neutral-950 dark:text-white tabular-nums">
-                {formatTokenCount(hovered.totalTokens)}
+                {formatTokenCount(hovered.uncachedTokens)} uncached
               </span>
-              {hovered.totalTokens > 0 && (
+              {hovered.turns > 0 && (
                 <span className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
-                  ({formatTokenCount(hovered.uncachedTokens)} uncached
-                  {hovered.cachedTokens > 0
-                    ? ` · ${formatTokenCount(hovered.cachedTokens)} cached`
-                    : ""}{" "}
-                  · {hovered.turns} {hovered.turns === 1 ? "turn" : "turns"})
+                  ({hovered.cachedTokens > 0
+                    ? `${formatTokenCount(hovered.cachedTokens)} cached · `
+                    : ""}
+                  {hovered.turns} {hovered.turns === 1 ? "turn" : "turns"})
                 </span>
               )}
             </div>
@@ -244,15 +243,10 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
               const cx = centerX(i);
               const bx = cx - barW / 2;
               const isHovered = hoverIdx === i;
-              const totalH =
-                b.totalTokens > 0 ? Math.max(3, baselineY - yFor(b.totalTokens)) : 0;
               const uncachedH =
-                totalH > 0 && b.uncachedTokens > 0
-                  ? Math.min(totalH, Math.max(3, (b.uncachedTokens / b.totalTokens) * totalH))
+                b.uncachedTokens > 0
+                  ? Math.max(3, baselineY - yFor(b.uncachedTokens))
                   : 0;
-              const cachedH = Math.max(0, totalH - uncachedH);
-              const cachedBarH =
-                cachedH > 0 && uncachedH > 0 ? Math.max(1.5, cachedH - 1) : cachedH;
               const showXLabel = visibleXIndices.has(i);
               const xLabel =
                 window === "24h"
@@ -279,37 +273,19 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
                     fill="transparent"
                   />
 
-                  {totalH > 0 ? (
-                    <>
-                      {cachedH > 0 && (
-                        <rect
-                          x={bx}
-                          y={baselineY - totalH}
-                          width={barW}
-                          height={cachedBarH}
-                          rx={1.5}
-                          className={
-                            isHovered
-                              ? "fill-neutral-400 dark:fill-neutral-500 transition-colors"
-                              : "fill-neutral-300 dark:fill-neutral-700 transition-colors"
-                          }
-                        />
-                      )}
-                      {uncachedH > 0 && (
-                        <rect
-                          x={bx}
-                          y={baselineY - uncachedH}
-                          width={barW}
-                          height={uncachedH}
-                          rx={1.5}
-                          className={
-                            isHovered
-                              ? "fill-black dark:fill-white"
-                              : "fill-neutral-950 dark:fill-white transition-colors"
-                          }
-                        />
-                      )}
-                    </>
+                  {uncachedH > 0 ? (
+                    <rect
+                      x={bx}
+                      y={baselineY - uncachedH}
+                      width={barW}
+                      height={uncachedH}
+                      rx={1.5}
+                      className={
+                        isHovered
+                          ? "fill-black dark:fill-white"
+                          : "fill-neutral-950 dark:fill-white transition-colors"
+                      }
+                    />
                   ) : (
                     <rect
                       x={bx}
@@ -346,17 +322,15 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
 
       <div className="flex items-center justify-between gap-x-4 gap-y-1.5 flex-wrap text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
         <div className="flex items-center gap-3 flex-wrap">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-[2px] bg-neutral-950 dark:bg-white shrink-0" />
-            uncached
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-[2px] bg-neutral-300 dark:bg-neutral-700 shrink-0" />
-            cached
-          </span>
           <span className="text-neutral-400 dark:text-neutral-500">
-            7d: {formatTokenCount(usage.last7d.totalTokens)} · All:{" "}
-            {formatTokenCount(usage.allTime.totalTokens)}
+            7d:{" "}
+            {formatTokenCount(
+              usage.last7d.inputTokens + usage.last7d.outputTokens,
+            )}{" "}
+            · All:{" "}
+            {formatTokenCount(
+              usage.allTime.inputTokens + usage.allTime.outputTokens,
+            )}
           </span>
         </div>
 
@@ -374,7 +348,7 @@ export const TokenUsageGraph = ({ usage }: { usage: ProjectUsageSummary }) => {
               <span className="text-neutral-700 dark:text-neutral-300">
                 {m.model}
               </span>{" "}
-              {formatTokenCount(m.totalTokens)} ({m.turns}{" "}
+              {formatTokenCount(m.inputTokens + m.outputTokens)} ({m.turns}{" "}
               {m.turns === 1 ? "turn" : "turns"})
             </span>
           ))}

@@ -869,7 +869,7 @@ describe("parseUsageTimestamp, summarizeCompactUsage & buildProjectUsageQueryRes
       cachedTokens: 100_000,
       totalTokens: 112_000,
       costUsd: 0.1,
-      avgTokensPerTurn: 112_000,
+      avgUncachedTokensPerTurn: 12_000,
     });
     expect(compact.last24h).toEqual({
       turns: 2,
@@ -877,8 +877,8 @@ describe("parseUsageTimestamp, summarizeCompactUsage & buildProjectUsageQueryRes
       cachedTokens: 150_000,
       totalTokens: 168_000,
       costUsd: 0.15000000000000002,
-      avgTokensPerTurn: 84_000,
-      tokensPerHour: Math.round(168_000 / 24),
+      avgUncachedTokensPerTurn: 9_000,
+      uncachedTokensPerHour: Math.round(18_000 / 24),
     });
     expect(compact.last7d).toEqual({
       turns: 3,
@@ -886,8 +886,8 @@ describe("parseUsageTimestamp, summarizeCompactUsage & buildProjectUsageQueryRes
       cachedTokens: 160_000,
       totalTokens: 183_000,
       costUsd: 0.35000000000000003,
-      avgTokensPerTurn: 61_000,
-      tokensPerDay: Math.round(183_000 / 7),
+      avgUncachedTokensPerTurn: Math.round(23_000 / 3),
+      uncachedTokensPerDay: Math.round(23_000 / 7),
     });
     expect(compact.allTime.totalTokens).toBe(183_000);
   });
@@ -983,7 +983,10 @@ describe("parseUsageTimestamp, summarizeCompactUsage & buildProjectUsageQueryRes
     expect(last12h.window!.totals.totalTokens).toBe(28_800);
     expect(last12h.window!.totals.totalSubagents).toBe(2);
     expect(last12h.window!.totals.avgDurationMs).toBe(8_000);
-    expect(last12h.window!.totals.tokensPerHour).toBe(Math.round(28_800 / 12));
+    expect(last12h.window!.totals.avgUncachedTokensPerTurn).toBe(1_900);
+    expect(last12h.window!.totals.uncachedTokensPerHour).toBe(
+      Math.round(3_800 / 12),
+    );
 
     // Filter by --days 5 and --model neon (substring match) and --turns 0
     const modelFiltered = buildProjectUsageQueryResult(

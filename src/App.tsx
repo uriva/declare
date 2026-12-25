@@ -1922,20 +1922,24 @@ export const App = () => {
   const activeClaireRun =
     activeDetail?.runs.find((r) => isRunActive(r, clockNow)) ?? null;
   const projectUsage = activeDetail?.usage ?? null;
+  const uncachedOf = (t: { inputTokens: number; outputTokens: number }) =>
+    t.inputTokens + t.outputTokens;
+  const cachedOf = (t: { cacheReadTokens: number; cacheWriteTokens: number }) =>
+    t.cacheReadTokens + t.cacheWriteTokens;
   const primaryUsage =
     projectUsage && projectUsage.allTime.totalTokens > 0
       ? projectUsage.last24h.totalTokens > 0
-        ? { label: "24h", totalTokens: projectUsage.last24h.totalTokens }
+        ? { label: "24h", uncachedTokens: uncachedOf(projectUsage.last24h) }
         : projectUsage.last7d.totalTokens > 0
-          ? { label: "7d", totalTokens: projectUsage.last7d.totalTokens }
-          : { label: "all", totalTokens: projectUsage.allTime.totalTokens }
+          ? { label: "7d", uncachedTokens: uncachedOf(projectUsage.last7d) }
+          : { label: "all", uncachedTokens: uncachedOf(projectUsage.allTime) }
       : null;
   const usageTooltip =
     projectUsage && projectUsage.allTime.totalTokens > 0
       ? [
-          `24h: ${formatTokenCount(projectUsage.last24h.totalTokens)} (${formatTokenCount(projectUsage.last24h.inputTokens + projectUsage.last24h.outputTokens)} uncached)`,
-          `7d: ${formatTokenCount(projectUsage.last7d.totalTokens)}`,
-          `All time: ${formatTokenCount(projectUsage.allTime.totalTokens)}`,
+          `24h: ${formatTokenCount(uncachedOf(projectUsage.last24h))} uncached (${formatTokenCount(cachedOf(projectUsage.last24h))} cached)`,
+          `7d: ${formatTokenCount(uncachedOf(projectUsage.last7d))} uncached`,
+          `All time: ${formatTokenCount(uncachedOf(projectUsage.allTime))} uncached`,
         ].join(" · ")
       : undefined;
 
@@ -2693,7 +2697,7 @@ export const App = () => {
                   title={usageTooltip}
                   className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono tabular-nums text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
                 >
-                  {formatTokenCount(primaryUsage.totalTokens)} / {primaryUsage.label}
+                  {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
                 </button>
               )}
 
@@ -3660,7 +3664,7 @@ export const App = () => {
                         title={usageTooltip}
                         className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 border border-neutral-200/80 dark:border-neutral-800 cursor-pointer shrink-0"
                       >
-                        {formatTokenCount(primaryUsage.totalTokens)} / {primaryUsage.label}
+                        {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
                       </button>
                     )}
                   </div>

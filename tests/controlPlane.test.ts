@@ -856,6 +856,7 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     expect(prompt).toContain("dcl usage --project prj_1");
     expect(prompt).toContain("most important, highest-impact items first");
     expect(prompt).toContain("expected work pace");
+    expect(prompt).toContain("uncached token burn");
     expect(prompt).toContain("--wait-hours");
     expect(prompt).toContain("dcl schedule create --in-hours");
 
@@ -864,9 +865,10 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
       "utf8",
     );
     expect(skillMd).toContain("dcl usage");
+    expect(skillMd).toContain("uncachedTokensPerHour");
     expect(skillMd).toContain("Set pace expectations with the owner");
     expect(skillMd).toContain("Do the most important things first");
-    expect(skillMd).toContain("Time yourself into the future if token burn is too high");
+    expect(skillMd).toContain("Time yourself into the future if uncached token burn is too high");
     expect(skillMd).toContain("--wait-hours");
     expect(skillMd).toContain("--in-hours");
   });

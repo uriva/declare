@@ -187,9 +187,10 @@ export const AssignedIssuesPage = ({
 
   const sortedProjects = useMemo(() => {
     return [...projects].sort((a, b) => {
-      const aTok = getWindowTokens(a).total;
-      const bTok = getWindowTokens(b).total;
-      if (bTok !== aTok) return bTok - aTok;
+      const aWin = getWindowTokens(a);
+      const bWin = getWindowTokens(b);
+      if (bWin.uncached !== aWin.uncached) return bWin.uncached - aWin.uncached;
+      if (bWin.total !== aWin.total) return bWin.total - aWin.total;
       if (a.status !== b.status) {
         const rank = (s: ProjectSummary["status"]) =>
           s === "active" ? 0 : s === "paused" ? 1 : 2;
@@ -199,15 +200,15 @@ export const AssignedIssuesPage = ({
     });
   }, [projects, usageWindow]);
 
-  const totalWindowTokens = useMemo(
+  const totalWindowUncached = useMemo(
     () =>
-      sortedProjects.reduce((sum, p) => sum + getWindowTokens(p).total, 0),
+      sortedProjects.reduce((sum, p) => sum + getWindowTokens(p).uncached, 0),
     [sortedProjects, usageWindow],
   );
-  const maxProjectTokens = useMemo(
+  const maxProjectUncached = useMemo(
     () =>
       sortedProjects.reduce(
-        (max, p) => Math.max(max, getWindowTokens(p).total),
+        (max, p) => Math.max(max, getWindowTokens(p).uncached),
         0,
       ),
     [sortedProjects, usageWindow],
@@ -410,8 +411,8 @@ export const AssignedIssuesPage = ({
                   {projects.filter((p) => p.status === "paused").length} paused
                 </span>
                 <span>
-                  {totalWindowTokens > 0
-                    ? `${formatTokenCount(totalWindowTokens)} tokens (${usageWindow})`
+                  {totalWindowUncached > 0
+                    ? `${formatTokenCount(totalWindowUncached)} uncached (${usageWindow})`
                     : `No usage recorded (${usageWindow})`}
                 </span>
               </div>
@@ -419,8 +420,11 @@ export const AssignedIssuesPage = ({
                 const win = getWindowTokens(proj);
                 const cached = Math.max(0, win.total - win.uncached);
                 const pct =
-                  maxProjectTokens > 0 && win.total > 0
-                    ? Math.max(4, Math.round((win.total / maxProjectTokens) * 100))
+                  maxProjectUncached > 0 && win.uncached > 0
+                    ? Math.max(
+                        4,
+                        Math.round((win.uncached / maxProjectUncached) * 100),
+                      )
                     : 0;
                 const isPaused = proj.status === "paused";
                 const isKilled = proj.status === "killed";
@@ -460,7 +464,9 @@ export const AssignedIssuesPage = ({
 
                       <div className="flex items-center gap-2.5 shrink-0">
                         <span className="text-xs font-mono tabular-nums text-neutral-700 dark:text-neutral-300">
-                          {win.total > 0 ? formatTokenCount(win.total) : "0"}
+                          {win.uncached > 0
+                            ? formatTokenCount(win.uncached)
+                            : "0"}
                         </span>
                         {isAdmin && !isKilled && onToggleProjectStatus && (
                           <button
@@ -494,48 +500,28 @@ export const AssignedIssuesPage = ({
                       </div>
                     </div>
 
-                    {win.total > 0 && (() => {
-                      const uncachedWidth =
-                        pct > 0 && win.uncached > 0
-                          ? Math.min(
-                              100,
-                              Math.max(
-                                2,
-                                Math.round((win.uncached / win.total) * 100),
-                              ),
-                            )
-                          : 0;
-                      return (
-                        <div className="space-y-1.5">
-                          <div className="h-1.5 w-full rounded-full bg-neutral-100 dark:bg-neutral-800/90 overflow-hidden">
+                    {win.total > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="h-1.5 w-full rounded-full bg-neutral-100 dark:bg-neutral-800/90 overflow-hidden">
+                          {pct > 0 && (
                             <div
-                              className="h-full rounded-full overflow-hidden flex transition-all"
+                              className={`h-full rounded-full transition-all ${
+                                isPaused
+                                  ? "bg-neutral-500 dark:bg-neutral-400"
+                                  : "bg-neutral-950 dark:bg-white"
+                              }`}
                               style={{ width: `${pct}%` }}
-                            >
-                              {uncachedWidth > 0 && (
-                                <div
-                                  className={`h-full shrink-0 ${
-                                    isPaused
-                                      ? "bg-neutral-500 dark:bg-neutral-400"
-                                      : "bg-neutral-950 dark:bg-white"
-                                  }`}
-                                  style={{ width: `${uncachedWidth}%` }}
-                                />
-                              )}
-                              <div
-                                className="h-full flex-1 bg-neutral-300 dark:bg-neutral-600"
-                              />
-                            </div>
-                          </div>
-                          <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
-                            {formatTokenCount(win.uncached)} uncached
-                            {cached > 0
-                              ? ` · ${formatTokenCount(cached)} cached`
-                              : ""}
-                          </div>
+                            />
+                          )}
                         </div>
-                      );
-                    })()}
+                        <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
+                          {formatTokenCount(win.uncached)} uncached
+                          {cached > 0
+                            ? ` · ${formatTokenCount(cached)} cached`
+                            : ""}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
