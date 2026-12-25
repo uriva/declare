@@ -516,8 +516,120 @@ export const supportsMidTurnInterrupt = (
   return true;
 };
 
+export const DEFAULT_SKILL_SYNC_INTERVAL_MS = 10 * 60_000;
+
+export const getInstalledSkillPath = (): string =>
+  join(homedir(), ".agents", "skills", "declare", "SKILL.md");
+
+export const isValidDeclareSkillMarkdown = (text: string): boolean => {
+  const trimmed = text.trim();
+  if (trimmed.length < 200) return false;
+  return /^---\r?\n[\s\S]*?\bname:\s*declare\b[\s\S]*?\r?\n---/.test(trimmed);
+};
+
+export interface SkillSyncState {
+  lastCheckedAt: number;
+  etag?: string | null;
+  revision: number;
+  inFlight?: Promise<{ checked: boolean; updated: boolean; error?: string }> | null;
+}
+
+export const syncSkillFromServer = async (options: {
+  baseUrl: string;
+  targetPath: string;
+  state: SkillSyncState;
+  force?: boolean;
+  minIntervalMs?: number;
+  now?: number;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{ checked: boolean; updated: boolean; error?: string }> => {
+  if (options.state.inFlight) {
+    return options.state.inFlight;
+  }
+  const now = options.now ?? Date.now();
+  const minIntervalMs = options.minIntervalMs ?? DEFAULT_SKILL_SYNC_INTERVAL_MS;
+  if (
+    !options.force &&
+    options.state.lastCheckedAt > 0 &&
+    now - options.state.lastCheckedAt < minIntervalMs
+  ) {
+    return { checked: false, updated: false };
+  }
+
+  const run = (async (): Promise<{
+    checked: boolean;
+    updated: boolean;
+    error?: string;
+  }> => {
+    options.state.lastCheckedAt = now;
+    const baseUrl = options.baseUrl.replace(/\/+$/, "");
+    if (!baseUrl) return { checked: false, updated: false };
+    const fetchFn = options.fetchImpl ?? fetch;
+    const headers: Record<string, string> = {};
+    if (options.state.etag) {
+      headers["If-None-Match"] = options.state.etag;
+    }
+    const timeoutMs = options.timeoutMs ?? 5_000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    try {
+      const res = await fetchFn(`${baseUrl}/cli/SKILL.md`, {
+        headers,
+        signal: controller.signal,
+      });
+      if (res.status === 304) {
+        return { checked: true, updated: false };
+      }
+      if (!res.ok) {
+        return { checked: true, updated: false, error: `HTTP ${res.status}` };
+      }
+      const content = await res.text();
+      if (!isValidDeclareSkillMarkdown(content)) {
+        return {
+          checked: true,
+          updated: false,
+          error: "Invalid SKILL.md response",
+        };
+      }
+      const nextEtag = res.headers?.get?.("etag");
+      if (nextEtag) {
+        options.state.etag = nextEtag;
+      }
+      let existing: string | null = null;
+      if (existsSync(options.targetPath)) {
+        try {
+          existing = readFileSync(options.targetPath, "utf8");
+        } catch {
+          existing = null;
+        }
+      }
+      if (existing === content) {
+        return { checked: true, updated: false };
+      }
+      mkdirSync(dirname(options.targetPath), { recursive: true });
+      writeFileSync(options.targetPath, content, "utf8");
+      options.state.revision += 1;
+      return { checked: true, updated: true };
+    } catch (err) {
+      return {
+        checked: true,
+        updated: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+      options.state.inFlight = null;
+    }
+  })();
+
+  options.state.inFlight = run;
+  return run;
+};
+
 export const resolveSkillPath = (): string => {
-  const installed = join(homedir(), ".agents", "skills", "declare", "SKILL.md");
+  const installed = getInstalledSkillPath();
   if (existsSync(installed)) return installed;
   const here = dirname(fileURLToPath(import.meta.url));
   return resolve(here, "..", "skills", "declare", "SKILL.md");
@@ -530,6 +642,7 @@ export const buildWakePrompt = (
     isNewThread?: boolean;
     skillPath?: string;
     inlineSkillText?: string | null;
+    skillUpdated?: boolean;
     interruptedEvents?: WakeEventMsg[];
   },
 ): string => {
@@ -592,11 +705,29 @@ export const buildWakePrompt = (
     'When updating the State document, never write relative-time prose ("in the last 7 days", "this week", "last month"), undated live counts, or ephemeral PR/queue chatter — put live numbers in `widget` blocks / `{{live_...}}` model placeholders and anchor historical findings to explicit calendar dates.',
   ];
 
+  const skillPath = options?.skillPath ?? resolveSkillPath();
   if (!options?.isNewThread) {
+    if (options?.skillUpdated) {
+      if (options.inlineSkillText) {
+        return [
+          "NOTE: The `declare` skill was updated from the server. Follow these updated instructions strictly:",
+          "",
+          options.inlineSkillText.trim(),
+          "",
+          "---",
+          "",
+          ...base,
+        ].join("\n");
+      }
+      return [
+        `NOTE: The \`declare\` skill at \`${skillPath}\` was just updated from the server — re-read it before acting.`,
+        "",
+        ...base,
+      ].join("\n");
+    }
     return base.join("\n");
   }
 
-  const skillPath = options.skillPath ?? resolveSkillPath();
   if (options.inlineSkillText) {
     return [
       `You are the coordinator agent (\`claire\`) for project \`${projectId}\`.`,
@@ -1962,8 +2093,9 @@ interface WatchSingleProjectOpts {
   explicitThreadId?: string;
   resetThread: boolean;
   takeoverOnConnect: boolean;
-  skillPath: string;
-  inlineSkillText: string | null;
+  inlineSkill: boolean;
+  syncSkill: (force?: boolean) => Promise<void>;
+  skillSyncState: SkillSyncState;
   stateMap: WatchStateMap;
   signal: AbortSignal;
   throwOnConflict: boolean;
@@ -2026,13 +2158,15 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     interruptEnabled,
     explicitThreadId,
     resetThread,
-    skillPath,
-    inlineSkillText,
+    inlineSkill,
+    syncSkill,
+    skillSyncState,
     stateMap,
     signal,
     throwOnConflict,
   } = opts;
   let takeoverOnConnect = opts.takeoverOnConnect;
+  let seenSkillRevision = 0;
   const prefix = `[dcl watch:${projectLabel}]`;
 
   const projectState: WatchProjectState = stateMap[projectId] ?? {
@@ -2204,11 +2338,18 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       }
     }
 
+    await syncSkill(false);
     const isNewThread = !projectState.threadId;
+    const skillUpdated = !isNewThread && skillSyncState.revision > seenSkillRevision;
+    seenSkillRevision = skillSyncState.revision;
+    const skillPath = resolveSkillPath();
+    const inlineSkillText =
+      inlineSkill && existsSync(skillPath) ? readFileSync(skillPath, "utf8") : null;
     const prompt = buildWakePrompt(projectId, batch, {
       isNewThread,
       skillPath,
       inlineSkillText,
+      skillUpdated,
       interruptedEvents: pendingInterruptedEvents,
     });
     const currentTurn: ActiveTurnState = {
@@ -2660,9 +2801,29 @@ const runWatchLoop = async (
     Number.isFinite(parsedMaxTurns) && parsedMaxTurns >= 0
       ? Math.floor(parsedMaxTurns)
       : DEFAULT_MAX_TURNS;
-  const skillPath = resolveSkillPath();
-  const inlineSkillText =
-    inlineSkill && existsSync(skillPath) ? readFileSync(skillPath, "utf8") : null;
+  const noSkillSync =
+    boolFlag(flags, "no-skill-sync") || process.env.DECLARE_NO_SKILL_SYNC === "1";
+  const installedSkillPath = getInstalledSkillPath();
+  const skillSyncState: SkillSyncState = {
+    lastCheckedAt: 0,
+    etag: null,
+    revision: 0,
+  };
+  const syncSkill = async (force = false) => {
+    if (noSkillSync) return;
+    const res = await syncSkillFromServer({
+      baseUrl: conn.url,
+      targetPath: installedSkillPath,
+      state: skillSyncState,
+      force,
+    });
+    if (res.updated) {
+      process.stderr.write(
+        `[dcl watch] synced updated declare skill -> ${installedSkillPath}\n`,
+      );
+    }
+  };
+  await syncSkill(true);
   const stateMap = loadWatchState();
 
   const rootController = new AbortController();
@@ -2727,8 +2888,9 @@ const runWatchLoop = async (
       explicitThreadId,
       resetThread,
       takeoverOnConnect,
-      skillPath,
-      inlineSkillText,
+      inlineSkill,
+      syncSkill,
+      skillSyncState,
       stateMap,
       signal: rootController.signal,
       throwOnConflict: true,
@@ -2748,6 +2910,7 @@ const runWatchLoop = async (
 
   const syncProjects = async () => {
     if (rootController.signal.aborted) return;
+    await syncSkill(false);
     try {
       const res = (await apiCall(conn, "/api/projects")) as {
         projects?: Array<{ id: string; slug?: string; name?: string; status?: string }>;
@@ -2799,8 +2962,9 @@ const runWatchLoop = async (
           explicitThreadId: undefined,
           resetThread,
           takeoverOnConnect,
-          skillPath,
-          inlineSkillText,
+          inlineSkill,
+          syncSkill,
+          skillSyncState,
           stateMap,
           signal: controller.signal,
           throwOnConflict: false,

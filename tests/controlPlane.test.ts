@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildHarnessInvocation,
@@ -8,7 +9,10 @@ import {
   detectHarness,
   extractThreadId,
   formatCliVersion,
+  isValidDeclareSkillMarkdown,
   parseArgs,
+  syncSkillFromServer,
+  type SkillSyncState,
 } from "../cli/declare";
 import { isAgentAuthor } from "../src/lib/format";
 import {
@@ -922,6 +926,15 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     expect(skillMd).toContain("one small issue per item");
   });
 
+  it("instructs Claire to own non-webhook external waits with --wait-hours backoff instead of punting reminders to humans", () => {
+    const skillMd = readFileSync(
+      resolve(process.cwd(), "skills/declare/SKILL.md"),
+      "utf8",
+    );
+    expect(skillMd).toContain("Own non-webhook external waits instead of punting reminders to humans");
+    expect(skillMd).toContain("dcl issue reassign <N> bot --wait-hours <N>");
+  });
+
   it("supports one-shot future schedules (clamped, auto-deleted on fire) alongside recurring schedules", async () => {
     const scheduleRows = new Map<string, Record<string, unknown>>();
     const db = {
@@ -1058,5 +1071,155 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
       oneShot: true,
       firstRunAt: "2026-12-17T08:00:00Z",
     });
+  });
+
+  it("auto-syncs SKILL.md from the declare server with throttling, ETag, and validation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "declare-skill-sync-"));
+    try {
+      const targetPath = join(dir, "skills", "declare", "SKILL.md");
+      const validV1 = `---\nname: declare\ndescription: test\n---\n\n# declare\n\n${"a".repeat(220)}\n`;
+      const validV2 = `---\nname: declare\ndescription: test v2\n---\n\n# declare\n\n${"b".repeat(220)}\n`;
+
+      expect(isValidDeclareSkillMarkdown(validV1)).toBe(true);
+      expect(isValidDeclareSkillMarkdown("<html>404 Not Found</html>")).toBe(false);
+
+      const seenHeaders: Array<Record<string, string>> = [];
+      let mode: "v1" | "304" | "html" | "v2" = "v1";
+      const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+        seenHeaders.push((init?.headers as Record<string, string>) ?? {});
+        if (mode === "304") {
+          return new Response(null, { status: 304 });
+        }
+        if (mode === "html") {
+          return new Response("<html><body>error</body></html>", { status: 200 });
+        }
+        const body = mode === "v1" ? validV1 : validV2;
+        const etag = mode === "v1" ? '"etag-v1"' : '"etag-v2"';
+        return new Response(body, { status: 200, headers: { etag } });
+      }) as typeof fetch;
+
+      const state: SkillSyncState = { lastCheckedAt: 0, etag: null, revision: 0 };
+
+      // 1. Initial sync writes file and bumps revision
+      const r1 = await syncSkillFromServer({
+        baseUrl: "https://declare.example.com/",
+        targetPath,
+        state,
+        force: true,
+        now: 1_000,
+        fetchImpl,
+      });
+      expect(r1).toEqual({ checked: true, updated: true });
+      expect(readFileSync(targetPath, "utf8")).toBe(validV1);
+      expect(state.revision).toBe(1);
+      expect(state.etag).toBe('"etag-v1"');
+
+      // 2. Within minIntervalMs -> skipped without network call
+      const r2 = await syncSkillFromServer({
+        baseUrl: "https://declare.example.com",
+        targetPath,
+        state,
+        now: 2_000,
+        minIntervalMs: 60_000,
+        fetchImpl,
+      });
+      expect(r2).toEqual({ checked: false, updated: false });
+      expect(seenHeaders).toHaveLength(1);
+
+      // 3. After interval, sends If-None-Match and honors 304
+      mode = "304";
+      const r3 = await syncSkillFromServer({
+        baseUrl: "https://declare.example.com",
+        targetPath,
+        state,
+        now: 70_000,
+        minIntervalMs: 60_000,
+        fetchImpl,
+      });
+      expect(r3).toEqual({ checked: true, updated: false });
+      expect(seenHeaders[1]?.["If-None-Match"]).toBe('"etag-v1"');
+      expect(state.revision).toBe(1);
+
+      // 4. Invalid HTML response never overwrites existing valid skill
+      mode = "html";
+      const r4 = await syncSkillFromServer({
+        baseUrl: "https://declare.example.com",
+        targetPath,
+        state,
+        now: 140_000,
+        minIntervalMs: 60_000,
+        fetchImpl,
+      });
+      expect(r4.updated).toBe(false);
+      expect(r4.error).toContain("Invalid SKILL.md");
+      expect(readFileSync(targetPath, "utf8")).toBe(validV1);
+
+      // 5. New valid skill updates file and bumps revision
+      mode = "v2";
+      const r5 = await syncSkillFromServer({
+        baseUrl: "https://declare.example.com",
+        targetPath,
+        state,
+        now: 210_000,
+        minIntervalMs: 60_000,
+        fetchImpl,
+      });
+      expect(r5).toEqual({ checked: true, updated: true });
+      expect(readFileSync(targetPath, "utf8")).toBe(validV2);
+      expect(state.revision).toBe(2);
+      expect(state.etag).toBe('"etag-v2"');
+
+      // 6. Existing identical file on disk does not bump revision
+      writeFileSync(targetPath, validV2, "utf8");
+      const freshState: SkillSyncState = { lastCheckedAt: 0, etag: null, revision: 0 };
+      const r6 = await syncSkillFromServer({
+        baseUrl: "https://declare.example.com",
+        targetPath,
+        state: freshState,
+        force: true,
+        now: 220_000,
+        fetchImpl,
+      });
+      expect(r6).toEqual({ checked: true, updated: false });
+      expect(freshState.revision).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("notifies an existing thread in buildWakePrompt when SKILL.md was updated", () => {
+    const events = [
+      {
+        id: 21,
+        projectId: "prj_1",
+        kind: "manual.ping",
+        actor: "owner@example.com",
+        summary: "Manual ping",
+        payload: null,
+        createdAt: 1000,
+      },
+    ];
+    const normal = buildWakePrompt("prj_1", events, {
+      isNewThread: false,
+      skillPath: "/tmp/SKILL.md",
+      skillUpdated: false,
+    });
+    expect(normal).not.toContain("just updated from the server");
+
+    const updated = buildWakePrompt("prj_1", events, {
+      isNewThread: false,
+      skillPath: "/tmp/SKILL.md",
+      skillUpdated: true,
+    });
+    expect(updated).toContain("`/tmp/SKILL.md` was just updated from the server");
+
+    const updatedInline = buildWakePrompt("prj_1", events, {
+      isNewThread: false,
+      skillPath: "/tmp/SKILL.md",
+      inlineSkillText: "# updated skill body",
+      skillUpdated: true,
+    });
+    expect(updatedInline).toContain("updated from the server");
+    expect(updatedInline).toContain("# updated skill body");
   });
 });
