@@ -15,7 +15,7 @@ interface VoiceInputButtonProps {
   onChange: (nextValue: string) => void;
   inputRef?: React.RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
   disabled?: boolean;
-  size?: "xs" | "sm";
+  size?: "xs" | "sm" | "md";
   ariaLabel?: string;
   className?: string;
 }
@@ -181,8 +181,10 @@ export const VoiceInputButton = ({
     }
   };
 
-  const iconClass = size === "xs" ? "w-3 h-3" : "w-3.5 h-3.5";
-  const padClass = size === "xs" ? "p-1" : "p-1.5";
+  const iconClass =
+    size === "xs" ? "w-3 h-3" : size === "md" ? "w-[18px] h-[18px]" : "w-3.5 h-3.5";
+  const padClass =
+    size === "xs" ? "p-1.5 sm:p-1" : size === "md" ? "w-10 h-10" : "p-1.5";
   const label = listening
     ? "Stop dictation"
     : error
@@ -201,7 +203,7 @@ export const VoiceInputButton = ({
       aria-label={label}
       aria-pressed={listening}
       title={label}
-      className={`inline-flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${padClass} ${
+      className={`inline-flex items-center justify-center rounded-full transition-[colors,transform] active:scale-95 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${padClass} ${
         listening
           ? "text-red-600 dark:text-red-400 bg-red-500/10 ring-1 ring-red-500/30 animate-pulse"
           : error

@@ -281,7 +281,7 @@ export const DocumentPane = ({
                   onClick={() => setShowPagesMenu((v) => !v)}
                   aria-expanded={showPagesMenu}
                   aria-label="Browse wiki pages"
-                  className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 text-xs rounded-full transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1 sm:gap-1.5 min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 text-xs rounded-full active:scale-95 transition-[colors,transform] cursor-pointer ${
                     showPagesMenu
                       ? "bg-neutral-100 text-black dark:bg-[#1c1c1c] dark:text-white"
                       : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
@@ -334,10 +334,10 @@ export const DocumentPane = ({
 
             <button
               onClick={() => setShowHistory(true)}
-              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white rounded-full transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white rounded-full active:scale-95 transition-[colors,transform] cursor-pointer"
               title="Version history"
             >
-              <History className="w-3.5 h-3.5" />
+              <History className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               {versions.length}
             </button>
           </div>
@@ -347,11 +347,11 @@ export const DocumentPane = ({
       {/* Body */}
       <div
         ref={viewScrollRef}
-        className="flex-1 overflow-y-auto overflow-x-hidden"
+        className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain"
       >
         <div
           data-tour="doc-canvas"
-          className="max-w-3xl mx-auto px-6 py-6 min-w-0"
+          className="max-w-3xl mx-auto px-4 sm:px-6 py-5 sm:py-6 min-w-0"
         >
           {projectStatus === "active" && !isClaireActive && (
             <div className="md:hidden mb-4 -ml-2">

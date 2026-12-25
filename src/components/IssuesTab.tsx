@@ -125,7 +125,7 @@ const AssignBackCheckbox = memo(
     checked: boolean;
     onChange: (checked: boolean) => void;
   }) => (
-    <label className="relative inline-flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 cursor-pointer select-none">
+    <label className="relative inline-flex items-center gap-2 min-h-[36px] sm:min-h-0 py-1 sm:py-0 text-xs text-neutral-500 dark:text-neutral-400 cursor-pointer select-none">
       <input
         type="checkbox"
         checked={checked}
@@ -134,13 +134,13 @@ const AssignBackCheckbox = memo(
       />
       <span
         aria-hidden="true"
-        className={`inline-flex items-center justify-center w-3.5 h-3.5 shrink-0 rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-neutral-900/30 dark:peer-focus-visible:ring-white/30 ${
+        className={`inline-flex items-center justify-center w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-neutral-900/30 dark:peer-focus-visible:ring-white/30 ${
           checked
             ? "bg-neutral-900 border-neutral-900 text-white dark:bg-white dark:border-white dark:text-[#0a0a0a]"
             : "bg-transparent border-neutral-300 dark:border-neutral-700"
         }`}
       >
-        {checked && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
+        {checked && <Check className="w-3 h-3 sm:w-2.5 sm:h-2.5" strokeWidth={3} />}
       </span>
       Assign back to agent
     </label>
@@ -169,7 +169,7 @@ const QuickActionButtons = ({
           type="button"
           disabled={busy}
           onClick={() => onSelect(action)}
-          className={`px-3.5 py-1.5 rounded-2xl text-xs font-medium text-left leading-snug transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+          className={`min-h-[42px] sm:min-h-0 px-4 py-2.5 sm:px-3.5 sm:py-1.5 rounded-2xl text-[13px] sm:text-xs font-medium text-left leading-snug active:scale-[0.98] transition-[colors,transform] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
             isPrimary
               ? "bg-neutral-950 text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200"
               : "bg-white dark:bg-[#0f0f0f] border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-neutral-900 hover:text-black dark:hover:border-neutral-400 dark:hover:text-white"
@@ -1307,7 +1307,7 @@ export const IssuesTab = ({
               </p>
             )}
             <div
-              className={`flex items-end gap-1 rounded-2xl border pl-3 pr-1.5 py-1.5 transition-colors ${
+              className={`flex items-end gap-1 rounded-[22px] border pl-3.5 pr-1.5 py-1.5 transition-colors ${
                 isDraggingOver
                   ? "border-black dark:border-white bg-neutral-50/70 dark:bg-[#141414]"
                   : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#121212] focus-within:border-neutral-400 dark:focus-within:border-neutral-600"
@@ -1335,13 +1335,14 @@ export const IssuesTab = ({
                 }}
                 rows={1}
                 placeholder="Reply to agent…"
-                className="flex-1 min-w-0 max-h-32 resize-none bg-transparent text-base leading-snug py-1 focus:outline-none placeholder:text-neutral-400 dark:placeholder:text-neutral-500"
+                className="flex-1 min-w-0 max-h-32 resize-none bg-transparent text-base leading-snug py-2 focus:outline-none placeholder:text-neutral-400 dark:placeholder:text-neutral-500"
               />
-              <div className="flex items-center gap-0.5 shrink-0">
+              <div className="flex items-center shrink-0">
                 <MediaAttachButton
                   onFilesSelected={uploadFiles}
                   disabled={busy}
                   uploading={isUploading}
+                  size="md"
                 />
                 <VoiceInputButton
                   key={selectedIssue.id}
@@ -1349,6 +1350,7 @@ export const IssuesTab = ({
                   onChange={setReplyText}
                   inputRef={replyTextareaRef}
                   disabled={busy}
+                  size="md"
                   ariaLabel="Dictate reply"
                 />
                 <button
@@ -1357,9 +1359,9 @@ export const IssuesTab = ({
                   disabled={!replyText.trim() || busy || isUploading}
                   aria-label={isUploading ? "Uploading…" : "Send reply"}
                   title={isUploading ? "Uploading…" : "Send reply"}
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-25 transition-opacity cursor-pointer shrink-0 ml-0.5"
+                  className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-25 active:scale-95 transition-[opacity,transform] cursor-pointer shrink-0 ml-0.5"
                 >
-                  <ArrowUp className="w-4 h-4" />
+                  <ArrowUp className="w-[18px] h-[18px]" strokeWidth={2.25} />
                 </button>
               </div>
             </div>
@@ -1377,7 +1379,7 @@ export const IssuesTab = ({
                   }}
                   disabled={busy || isUploading}
                   title="Acknowledge and remove from your queue without waking the agent"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white disabled:opacity-30 transition-colors cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white active:scale-95 disabled:opacity-30 transition-[colors,transform] cursor-pointer shrink-0"
                 >
                   <Check className="w-3.5 h-3.5" />
                   Acknowledge
@@ -1386,7 +1388,7 @@ export const IssuesTab = ({
             </div>
           </div>
         ) : (
-          <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2">
+          <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2.5">
             <button
               type="button"
               onClick={() => {
@@ -1396,9 +1398,9 @@ export const IssuesTab = ({
                 });
               }}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 text-sm font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 active:scale-[0.97] active:bg-neutral-100 dark:active:bg-neutral-800 disabled:opacity-30 transition-[colors,transform] cursor-pointer"
             >
-              <MessageSquare className="w-3.5 h-3.5" />
+              <MessageSquare className="w-4 h-4" />
               Comment
             </button>
             {onAcknowledge && (
@@ -1410,9 +1412,9 @@ export const IssuesTab = ({
                 }}
                 disabled={busy}
                 title="Acknowledge and remove from your queue without waking the agent"
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
+                className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] active:scale-[0.98] disabled:opacity-30 transition-[opacity,transform] cursor-pointer"
               >
-                <Check className="w-3.5 h-3.5" />
+                <Check className="w-4 h-4" />
                 Acknowledge
               </button>
             )}
@@ -1427,9 +1429,9 @@ export const IssuesTab = ({
             type="button"
             onClick={() => void handleReopenIssue(selectedIssue.id)}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-5 text-sm font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 active:scale-[0.97] active:bg-neutral-100 dark:active:bg-neutral-800 disabled:opacity-40 transition-[colors,transform] cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-4 h-4" />
             {busy ? "Reopening…" : "Reopen issue"}
           </button>
         </div>
@@ -1437,18 +1439,18 @@ export const IssuesTab = ({
 
     return (
       <div className="flex flex-col h-full min-h-0">
-        <div className="shrink-0 border-b border-neutral-100 dark:border-neutral-800/80">
+        <div className="shrink-0 border-b border-neutral-100 dark:border-neutral-800/80 select-none">
           {/* Mobile: single minimal 48px bar */}
           <div className="sm:hidden h-12 px-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <div className="flex items-center gap-1 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => onSelectIssueNumber(null)}
                 aria-label="Back to issues"
-                className="inline-flex items-center gap-1.5 h-8 px-1.5 -ml-1.5 rounded-full text-sm text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-2 -ml-2 rounded-full text-sm text-neutral-600 hover:text-black dark:text-neutral-300 dark:hover:text-white active:opacity-60 transition-[colors,opacity] cursor-pointer shrink-0"
               >
-                <ArrowLeft className="w-4 h-4" />
-                {!isTitleSticky && <span>Issues</span>}
+                <ArrowLeft className="w-[18px] h-[18px]" />
+                {!isTitleSticky && <span className="font-medium">Issues</span>}
               </button>
               {isTitleSticky && (
                 <button
@@ -1460,7 +1462,7 @@ export const IssuesTab = ({
                     });
                   }}
                   title={selectedIssue.title}
-                  className="flex-1 text-left flex items-center gap-1.5 min-w-0 cursor-pointer"
+                  className="flex-1 text-left flex items-center gap-1.5 min-w-0 min-h-[44px] cursor-pointer"
                 >
                   <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
                     #{selectedIssue.number}
@@ -1482,113 +1484,128 @@ export const IssuesTab = ({
                 aria-label="Issue actions"
                 aria-expanded={showIssueActionsMenu}
                 aria-haspopup="menu"
-                className="p-2 -mr-1 rounded-full text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center w-11 h-11 -mr-2 rounded-full text-neutral-500 hover:text-black active:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:active:bg-neutral-900 active:scale-95 transition-[colors,transform] cursor-pointer"
               >
-                <MoreHorizontal className="w-4 h-4" />
+                <MoreHorizontal className="w-[18px] h-[18px]" />
               </button>
 
               {showIssueActionsMenu && (
                 <div
-                  role="menu"
-                  className="absolute right-0 top-full mt-1 z-40 w-48 py-1.5 rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
+                  className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end justify-center sm:hidden"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) {
                       setShowIssueActionsMenu(false);
-                      void handleCopyLink(selectedIssue.number);
-                    }}
-                    className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                    }
+                  }}
+                >
+                  <div
+                    role="menu"
+                    className="animate-sheet-up w-full max-w-lg rounded-t-3xl bg-white dark:bg-[#141414] border-t border-neutral-200 dark:border-neutral-800 shadow-2xl px-2 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
                   >
-                    {copiedNumber === selectedIssue.number ? (
-                      <Check className="w-4 h-4 text-neutral-400 shrink-0" />
-                    ) : (
-                      <Link2 className="w-4 h-4 text-neutral-400 shrink-0" />
-                    )}
-                    <span>
-                      {copiedNumber === selectedIssue.number
-                        ? "Copied link"
-                        : "Copy link"}
-                    </span>
-                  </button>
-
-                  {canSnoozeIssue && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowIssueActionsMenu(false);
-                        setSnoozeModalIssue(selectedIssue);
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <Clock className="w-4 h-4 text-neutral-400 shrink-0" />
-                      <span>
-                        {isSnoozedForViewer(selectedIssue, now)
-                          ? "Snoozed…"
-                          : "Snooze"}
-                      </span>
-                    </button>
-                  )}
-
-                  {canMarkUnread && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowIssueActionsMenu(false);
-                        skipAutoReadIssueIdRef.current = selectedIssue.id;
-                        onMarkUnread(selectedIssue.id);
-                        onSelectIssueNumber(null);
-                      }}
-                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-                    >
+                    <div className="pb-2 flex justify-center">
                       <span
                         aria-hidden="true"
-                        className="w-2 h-2 mx-1 rounded-full bg-blue-500 shrink-0"
+                        className="w-9 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700"
                       />
-                      <span>Mark unread</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowIssueActionsMenu(false);
+                        void handleCopyLink(selectedIssue.number);
+                      }}
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                    >
+                      {copiedNumber === selectedIssue.number ? (
+                        <Check className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                      ) : (
+                        <Link2 className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                      )}
+                      <span>
+                        {copiedNumber === selectedIssue.number
+                          ? "Copied link"
+                          : "Copy link"}
+                      </span>
                     </button>
-                  )}
 
-                  {selectedIssue.status === "open" && onCloseIssue && (
-                    <>
-                      <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+                    {canSnoozeIssue && (
                       <button
                         type="button"
                         role="menuitem"
-                        disabled={busy || isUploading}
                         onClick={() => {
                           setShowIssueActionsMenu(false);
-                          void handleCloseIssue(selectedIssue.id);
+                          setSnoozeModalIssue(selectedIssue);
                         }}
-                        className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-40"
+                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
                       >
-                        <X className="w-4 h-4 text-neutral-400 shrink-0" />
-                        <span>Close issue</span>
+                        <Clock className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                        <span>
+                          {isSnoozedForViewer(selectedIssue, now)
+                            ? "Snoozed…"
+                            : "Snooze"}
+                        </span>
                       </button>
-                    </>
-                  )}
+                    )}
 
-                  {selectedIssue.status !== "open" && onReopenIssue && (
-                    <>
-                      <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+                    {canMarkUnread && (
                       <button
                         type="button"
                         role="menuitem"
-                        disabled={busy}
                         onClick={() => {
                           setShowIssueActionsMenu(false);
-                          void handleReopenIssue(selectedIssue.id);
+                          skipAutoReadIssueIdRef.current = selectedIssue.id;
+                          onMarkUnread(selectedIssue.id);
+                          onSelectIssueNumber(null);
                         }}
-                        className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-40"
+                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
                       >
-                        <RotateCcw className="w-4 h-4 text-neutral-400 shrink-0" />
-                        <span>Reopen issue</span>
+                        <span
+                          aria-hidden="true"
+                          className="w-2.5 h-2.5 mx-1 rounded-full bg-blue-500 shrink-0"
+                        />
+                        <span>Mark unread</span>
                       </button>
-                    </>
-                  )}
+                    )}
+
+                    {selectedIssue.status === "open" && onCloseIssue && (
+                      <>
+                        <div className="my-1.5 border-t border-neutral-100 dark:border-neutral-800" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={busy || isUploading}
+                          onClick={() => {
+                            setShowIssueActionsMenu(false);
+                            void handleCloseIssue(selectedIssue.id);
+                          }}
+                          className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer disabled:opacity-40"
+                        >
+                          <X className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                          <span>Close issue</span>
+                        </button>
+                      </>
+                    )}
+
+                    {selectedIssue.status !== "open" && onReopenIssue && (
+                      <>
+                        <div className="my-1.5 border-t border-neutral-100 dark:border-neutral-800" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={busy}
+                          onClick={() => {
+                            setShowIssueActionsMenu(false);
+                            void handleReopenIssue(selectedIssue.id);
+                          }}
+                          className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer disabled:opacity-40"
+                        >
+                          <RotateCcw className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                          <span>Reopen issue</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -2352,32 +2369,29 @@ export const IssuesTab = ({
   return (
     <div className="flex flex-col h-full">
       {/* Pill filters */}
-      <div
-        className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
-          mobileChromeHidden
-            ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-            : "max-h-32 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
-        }`}
-      >
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
-          <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap">
+      <div className="shrink-0 border-b border-neutral-100 dark:border-neutral-800/80 select-none">
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto no-scrollbar min-w-0">
             {(
               [
                 {
                   id: "mine",
                   label: "Assigned to you",
+                  mobileLabel: "Mine",
                   count: mineCount,
                   hasUnread: unreadMineCount > 0,
                 },
                 {
                   id: "open",
                   label: "All open",
+                  mobileLabel: "Open",
                   count: openCount,
                   hasUnread: unreadOpenCount > 0,
                 },
                 {
                   id: "closed",
                   label: "Closed",
+                  mobileLabel: "Closed",
                   count: closedCount,
                   hasUnread: false,
                 },
@@ -2388,7 +2402,7 @@ export const IssuesTab = ({
                 <button
                   key={tab.id}
                   onClick={() => setFilter(tab.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-full text-[13px] sm:text-xs font-medium active:scale-95 transition-[colors,transform] cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                     active
                       ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                       : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
@@ -2400,7 +2414,8 @@ export const IssuesTab = ({
                       className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
                     />
                   )}
-                  {tab.label}
+                  <span className="sm:hidden">{tab.mobileLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
                   <span className="font-mono text-xs opacity-70">
                     {tab.count}
                   </span>
@@ -2413,7 +2428,7 @@ export const IssuesTab = ({
             <button
               type="button"
               onClick={() => onMarkAllRead(visibleUnreadIds)}
-              className="text-xs text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+              className="min-h-[36px] sm:min-h-0 px-2 sm:px-0 text-xs text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white active:opacity-60 transition-colors cursor-pointer shrink-0"
             >
               Mark all read
             </button>
@@ -2421,8 +2436,8 @@ export const IssuesTab = ({
         </div>
       </div>
 
-      <div ref={issuesListScrollRef} className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-6 py-6 space-y-3">
+      <div ref={issuesListScrollRef} className="flex-1 overflow-y-auto overscroll-y-contain">
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3.5 sm:py-6 space-y-3">
           {visible.length === 0 ? (
             <div className="text-center py-16 px-4 space-y-2.5 text-sm text-neutral-400 dark:text-neutral-500">
               <p>
@@ -2469,8 +2484,8 @@ export const IssuesTab = ({
                           onSelectIssueNumber(issue.number);
                         }
                       }}
-                      className={`rounded-2xl border transition-colors cursor-pointer ${
-                        isNested ? "px-4 py-3" : "px-5 py-4"
+                      className={`rounded-2xl border active:scale-[0.99] transition-[colors,transform] cursor-pointer ${
+                        isNested ? "px-4 py-3" : "px-4 sm:px-5 py-4"
                       } ${
                         unread
                           ? "bg-white dark:bg-[#111111]"
@@ -2559,9 +2574,9 @@ export const IssuesTab = ({
                                 onAcknowledge(issue.id);
                               }}
                               title="Acknowledge and remove from your queue"
-                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 min-h-[36px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-0.5 rounded-full text-xs font-medium border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white active:scale-95 transition-[colors,transform] cursor-pointer"
                             >
-                              <Check className="w-3 h-3" />
+                              <Check className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                               Acknowledge
                             </button>
                           )}

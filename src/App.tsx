@@ -9,9 +9,11 @@ import {
   CircleDot,
   CreditCard,
   Download,
+  FileText,
   Film,
   HelpCircle,
   Home,
+  KeyRound,
   Loader2,
   LogOut,
   MessageSquare,
@@ -2586,30 +2588,12 @@ export const App = () => {
     appView === "workspace" &&
     Boolean(activeDetail && project);
 
-  const hasSubNav =
-    appView === "assigned_issues" ||
-    (appView === "workspace" && Boolean(activeDetail && project));
-
-  const isMobileChromeCollapsed =
-    mobileChromeHidden &&
-    activeTab === "issues" &&
-    selectedIssueNumber == null &&
-    !isCrossProjectView &&
-    !showMobileMenu &&
-    !showCommandPalette;
-
   return (
     <div className="h-dvh flex flex-col bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100 overflow-hidden">
       {/* Header */}
       <header
-        className={`h-11 sm:h-14 px-3.5 sm:px-6 items-center justify-between gap-2 sm:gap-4 shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:flex sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
+        className={`h-12 sm:h-14 px-3.5 sm:px-6 items-center justify-between gap-2 sm:gap-4 shrink-0 border-b border-neutral-100 dark:border-neutral-800/80 select-none sm:flex ${
           isMobileIssueDetail ? "hidden" : "flex"
-        } ${
-          isMobileChromeCollapsed
-            ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-            : hasSubNav
-              ? "max-h-20 opacity-100 border-b-0"
-              : "max-h-20 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
         }`}
       >
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
@@ -2628,7 +2612,7 @@ export const App = () => {
               }
             }}
             title="Highlights feed & all projects"
-            className="text-[15px] sm:text-lg font-semibold tracking-tight shrink-0 hover:opacity-75 transition-opacity cursor-pointer"
+            className="text-[15px] sm:text-lg font-semibold tracking-tight shrink-0 min-h-[40px] inline-flex items-center hover:opacity-75 active:opacity-60 transition-opacity cursor-pointer"
           >
             declare
           </a>
@@ -2636,7 +2620,7 @@ export const App = () => {
             /
           </span>
 
-          <div className="relative inline-flex items-center gap-1 py-1 min-w-0 max-w-full sm:max-w-[240px] rounded-md group has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400/60 dark:has-[:focus-visible]:ring-neutral-600">
+          <div className="relative inline-flex items-center gap-1 min-h-[40px] px-1 -mx-1 min-w-0 max-w-full sm:max-w-[240px] rounded-lg group has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400/60 dark:has-[:focus-visible]:ring-neutral-600">
             <span
               aria-hidden="true"
               className="text-sm sm:text-[15px] font-medium text-neutral-900 dark:text-neutral-100 min-w-0 truncate pointer-events-none select-none"
@@ -3005,8 +2989,8 @@ export const App = () => {
           </button>
         </div>
 
-        {/* Mobile quick actions + overflow menu */}
-        <div className="flex items-center gap-0.5 sm:hidden shrink-0">
+        {/* Mobile quick actions + bottom action sheet */}
+        <div className="flex items-center gap-0.5 sm:hidden shrink-0 -mr-1.5">
           <a
             href={ASSIGNED_ISSUES_PATH}
             onClick={(e) => {
@@ -3028,14 +3012,14 @@ export const App = () => {
             }
             title="Issues assigned to you across projects"
             aria-label={`My issues (${mergedAssignedIssues.length})`}
-            className={`inline-flex items-center gap-1 rounded-full transition-colors cursor-pointer shrink-0 ${
+            className={`inline-flex items-center justify-center gap-1 h-8 min-w-[36px] rounded-full transition-[colors,transform] active:scale-95 cursor-pointer shrink-0 ${
               mergedAssignedIssues.length > 0 || totalUnreadAssignedCount > 0
-                ? "px-2 py-1.5"
-                : "p-2"
+                ? "px-2.5"
+                : "px-2"
             } ${
               isCrossProjectView && crossProjectTab === "issues"
                 ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                : "text-neutral-500 hover:text-black active:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:active:bg-neutral-900"
             }`}
           >
             {totalUnreadAssignedCount > 0 && (
@@ -3044,9 +3028,9 @@ export const App = () => {
                 className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
               />
             )}
-            <CircleDot className="w-4 h-4 shrink-0" />
+            <CircleDot className="w-[18px] h-[18px] shrink-0" />
             {mergedAssignedIssues.length > 0 && (
-              <span className="text-[11px] font-mono tabular-nums leading-none">
+              <span className="text-xs font-mono tabular-nums leading-none">
                 {mergedAssignedIssues.length}
               </span>
             )}
@@ -3061,11 +3045,11 @@ export const App = () => {
                 setShowMobileMenu(false);
                 setShowCommandPalette(true);
               }}
-              className="p-2 rounded-full text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-full text-neutral-500 hover:text-black active:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:active:bg-neutral-900 active:scale-95 transition-[colors,transform] cursor-pointer"
               title="Switch projects or ask agent"
               aria-label="Switch projects or ask agent"
             >
-              <MessageSquare className="w-4 h-4" />
+              <MessageSquare className="w-[18px] h-[18px]" />
             </button>
           )}
 
@@ -3073,293 +3057,308 @@ export const App = () => {
           <button
             type="button"
             onClick={() => setShowMobileMenu((v) => !v)}
-            className="p-2 rounded-full text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-full text-neutral-500 hover:text-black active:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:active:bg-neutral-900 active:scale-95 transition-[colors,transform] cursor-pointer"
             title="Project & account menu"
             aria-label="Project and account menu"
             aria-expanded={showMobileMenu}
             aria-haspopup="menu"
           >
-            <MoreHorizontal className="w-4 h-4" />
+            <MoreHorizontal className="w-[18px] h-[18px]" />
           </button>
 
           {showMobileMenu && (
             <div
-              role="menu"
-              className="absolute right-0 top-full mt-1.5 z-40 w-56 py-1.5 rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg"
+              className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end justify-center sm:hidden"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setShowMobileMenu(false);
+              }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowMobileMenu(false);
-                  setShowNewModal(true);
-                }}
-                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+              <div
+                role="menu"
+                className="animate-sheet-up w-full max-w-lg rounded-t-3xl bg-white dark:bg-[#141414] border-t border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col max-h-[82dvh]"
               >
-                <Plus className="w-4 h-4 text-neutral-400 shrink-0" />
-                <span>New project</span>
-              </button>
-
-              {project && activeDetail && primaryUsage && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setShowMobileMenu(false);
-                    navigateTab("events");
-                  }}
-                  title={usageTooltip}
-                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center justify-between gap-2.5 cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Activity className="w-4 h-4 text-neutral-400 shrink-0" />
-                    <span>Usage</span>
-                  </span>
-                  <span className="text-xs font-mono tabular-nums text-neutral-400">
-                    {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
-                  </span>
-                </button>
-              )}
-
-              {project && detail && (
-                <>
+                <div className="pt-2.5 pb-1 flex justify-center shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="w-9 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700"
+                  />
+                </div>
+                <div className="overflow-y-auto overscroll-y-contain px-2 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setShowMobileMenu(false);
-                      setShowMovieModal(true);
+                      setShowNewModal(true);
                     }}
-                    className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                    className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
                   >
-                    <Film className="w-4 h-4 text-neutral-400 shrink-0" />
-                    <span>Project movie</span>
+                    <Plus className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                    <span>New project</span>
                   </button>
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowMobileMenu(false);
-                      setShowCollaboratorsModal(true);
-                    }}
-                    className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center justify-between gap-2.5 cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Users className="w-4 h-4 text-neutral-400 shrink-0" />
-                      <span>Collaborators</span>
-                    </span>
-                    {detail.members.length > 1 && (
-                      <span className="text-xs font-mono text-neutral-400">
-                        {detail.members.length}
-                      </span>
-                    )}
-                  </button>
-
-                  {isProjectAdmin && (
+                  {project && activeDetail && primaryUsage && (
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setShowMobileMenu(false);
-                        setShowRenameModal(true);
+                        navigateTab("events");
                       }}
-                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
+                      title={usageTooltip}
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center justify-between gap-3 cursor-pointer"
                     >
-                      <Pencil className="w-4 h-4 text-neutral-400 shrink-0" />
-                      <span>Rename project</span>
+                      <span className="flex items-center gap-3">
+                        <Activity className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                        <span>Usage</span>
+                      </span>
+                      <span className="text-xs font-mono tabular-nums text-neutral-400">
+                        {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
+                      </span>
                     </button>
                   )}
-                </>
-              )}
 
-              {installPrompt && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setShowMobileMenu(false);
-                    void handleInstallApp();
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-                >
-                  <Download className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <span>Install app</span>
-                </button>
-              )}
+                  {project && detail && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowMobileMenu(false);
+                          setShowMovieModal(true);
+                        }}
+                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                      >
+                        <Film className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                        <span>Project movie</span>
+                      </button>
 
-              {pushState !== "unsupported" && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={pushBusy}
-                  onClick={() => {
-                    setShowMobileMenu(false);
-                    void handleToggleNotifications();
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-50"
-                >
-                  {pushState === "enabled" ? (
-                    <BellRing className="w-4 h-4 text-neutral-900 dark:text-neutral-100 shrink-0" />
-                  ) : pushState === "denied" ? (
-                    <BellOff className="w-4 h-4 text-neutral-400 shrink-0" />
-                  ) : (
-                    <Bell className="w-4 h-4 text-neutral-400 shrink-0" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowMobileMenu(false);
+                          setShowCollaboratorsModal(true);
+                        }}
+                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center justify-between gap-3 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-3">
+                          <Users className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                          <span>Collaborators</span>
+                        </span>
+                        {detail.members.length > 1 && (
+                          <span className="text-xs font-mono text-neutral-400">
+                            {detail.members.length}
+                          </span>
+                        )}
+                      </button>
+
+                      {isProjectAdmin && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            setShowRenameModal(true);
+                          }}
+                          className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                        >
+                          <Pencil className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                          <span>Rename project</span>
+                        </button>
+                      )}
+                    </>
                   )}
-                  <span>
-                    {pushState === "enabled"
-                      ? "Notifications on"
-                      : pushState === "denied"
-                        ? "Notifications blocked"
-                        : "Enable notifications"}
-                  </span>
-                </button>
-              )}
 
-              {project && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setShowMobileMenu(false);
-                    setShowConnectAgentModal(true);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-                >
-                  <Terminal className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <span>Connect agent &amp; API</span>
-                </button>
-              )}
-
-              {billingStatus?.stripeConfigured && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setShowMobileMenu(false);
-                    setShowBillingModal(true);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-                >
-                  <CreditCard className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <span>Plan ({billingStatus.planName})</span>
-                </button>
-              )}
-
-              {project && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setShowMobileMenu(false);
-                    setActiveTab("doc");
-                    setSelectedIssueNumber(null);
-                    setShowTour(true);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-                >
-                  <HelpCircle className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <span>UI tour</span>
-                </button>
-              )}
-
-              <a
-                href={LANDING_PAGE_PATH}
-                role="menuitem"
-                onClick={(e) => {
-                  if (
-                    !e.metaKey &&
-                    !e.ctrlKey &&
-                    !e.shiftKey &&
-                    !e.altKey &&
-                    e.button === 0
-                  ) {
-                    e.preventDefault();
-                    setShowMobileMenu(false);
-                    openLandingPage();
-                  }
-                }}
-                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-              >
-                <Home className="w-4 h-4 text-neutral-400 shrink-0" />
-                <span>Landing page</span>
-              </a>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowMobileMenu(false);
-                  toggleTheme();
-                }}
-                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-              >
-                {theme === "dark" ? (
-                  <Sun className="w-4 h-4 text-neutral-400 shrink-0" />
-                ) : (
-                  <Moon className="w-4 h-4 text-neutral-400 shrink-0" />
-                )}
-                <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
-              </button>
-
-              {project && isProjectAdmin && (
-                <>
-                  <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
-                  {project.status !== "killed" && (
+                  {installPrompt && (
                     <button
                       type="button"
                       role="menuitem"
-                      disabled={togglingPause}
                       onClick={() => {
                         setShowMobileMenu(false);
-                        void handleToggleProjectStatus(
-                          project.id,
-                          project.status === "paused" ? "active" : "paused",
-                        );
+                        void handleInstallApp();
                       }}
-                      className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer disabled:opacity-40"
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
                     >
-                      {project.status === "paused" ? (
-                        <Play className="w-4 h-4 text-neutral-400 shrink-0" />
+                      <Download className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                      <span>Install app</span>
+                    </button>
+                  )}
+
+                  {pushState !== "unsupported" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={pushBusy}
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        void handleToggleNotifications();
+                      }}
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer disabled:opacity-50"
+                    >
+                      {pushState === "enabled" ? (
+                        <BellRing className="w-[18px] h-[18px] text-neutral-900 dark:text-neutral-100 shrink-0" />
+                      ) : pushState === "denied" ? (
+                        <BellOff className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
                       ) : (
-                        <Pause className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <Bell className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
                       )}
                       <span>
-                        {project.status === "paused"
-                          ? "Resume project"
-                          : "Pause project"}
+                        {pushState === "enabled"
+                          ? "Notifications on"
+                          : pushState === "denied"
+                            ? "Notifications blocked"
+                            : "Enable notifications"}
                       </span>
                     </button>
                   )}
+
+                  {project && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        setShowConnectAgentModal(true);
+                      }}
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                    >
+                      <Terminal className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                      <span>Connect agent &amp; API</span>
+                    </button>
+                  )}
+
+                  {billingStatus?.stripeConfigured && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        setShowBillingModal(true);
+                      }}
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                    >
+                      <CreditCard className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                      <span>Plan ({billingStatus.planName})</span>
+                    </button>
+                  )}
+
+                  {project && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        setActiveTab("doc");
+                        setSelectedIssueNumber(null);
+                        setShowTour(true);
+                      }}
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                    >
+                      <HelpCircle className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                      <span>UI tour</span>
+                    </button>
+                  )}
+
+                  <a
+                    href={LANDING_PAGE_PATH}
+                    role="menuitem"
+                    onClick={(e) => {
+                      if (
+                        !e.metaKey &&
+                        !e.ctrlKey &&
+                        !e.shiftKey &&
+                        !e.altKey &&
+                        e.button === 0
+                      ) {
+                        e.preventDefault();
+                        setShowMobileMenu(false);
+                        openLandingPage();
+                      }
+                    }}
+                    className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                  >
+                    <Home className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                    <span>Landing page</span>
+                  </a>
+
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setShowMobileMenu(false);
-                      openDeleteModal();
+                      toggleTheme();
                     }}
-                    className="w-full px-3.5 py-2 text-left text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2.5 cursor-pointer"
+                    className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4 shrink-0" />
-                    <span>Delete project</span>
+                    {theme === "dark" ? (
+                      <Sun className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                    ) : (
+                      <Moon className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                    )}
+                    <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
                   </button>
-                </>
-              )}
 
-              <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void handleLogout()}
-                className="w-full px-3.5 py-2 text-left text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 flex items-center gap-2.5 cursor-pointer"
-              >
-                <LogOut className="w-4 h-4 text-neutral-400 shrink-0" />
-                <span className="truncate">
-                  {userEmail
-                    ? `Sign out (${formatUserHandle(userEmail)})`
-                    : "Sign out"}
-                </span>
-              </button>
+                  {project && isProjectAdmin && (
+                    <>
+                      <div className="my-1.5 border-t border-neutral-100 dark:border-neutral-800" />
+                      {project.status !== "killed" && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={togglingPause}
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            void handleToggleProjectStatus(
+                              project.id,
+                              project.status === "paused" ? "active" : "paused",
+                            );
+                          }}
+                          className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer disabled:opacity-40"
+                        >
+                          {project.status === "paused" ? (
+                            <Play className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                          ) : (
+                            <Pause className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                          )}
+                          <span>
+                            {project.status === "paused"
+                              ? "Resume project"
+                              : "Pause project"}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowMobileMenu(false);
+                          openDeleteModal();
+                        }}
+                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-red-600 dark:text-red-400 active:bg-red-50 dark:active:bg-red-950/40 flex items-center gap-3 cursor-pointer"
+                      >
+                        <Trash2 className="w-[18px] h-[18px] shrink-0" />
+                        <span>Delete project</span>
+                      </button>
+                    </>
+                  )}
+
+                  <div className="my-1.5 border-t border-neutral-100 dark:border-neutral-800" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleLogout()}
+                    className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                  >
+                    <LogOut className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                    <span className="truncate">
+                      {userEmail
+                        ? `Sign out (${formatUserHandle(userEmail)})`
+                        : "Sign out"}
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
           )}
           </div>
@@ -3369,13 +3368,7 @@ export const App = () => {
       {project &&
         activeDetail &&
         project.status === "paused" && (
-          <div
-            className={`px-4 bg-neutral-100/80 dark:bg-neutral-900/80 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0 transition-[max-height,opacity,padding] duration-200 motion-reduce:transition-none sm:max-h-none sm:py-2 sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-200/80 sm:dark:border-neutral-800 sm:pointer-events-auto ${
-              isMobileChromeCollapsed
-                ? "max-h-0 py-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-                : "max-h-28 py-2 opacity-100 border-b border-neutral-200/80 dark:border-neutral-800"
-            }`}
-          >
+          <div className="px-4 py-2 bg-neutral-100/80 dark:bg-neutral-900/80 border-b border-neutral-200/80 dark:border-neutral-800 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0">
             <span className="inline-flex items-center gap-2 text-neutral-700 dark:text-neutral-300">
               <Pause className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
               Project paused — agents, schedules, and webhooks won&apos;t run.
@@ -3387,7 +3380,7 @@ export const App = () => {
                 onClick={() =>
                   void handleToggleProjectStatus(project.id, "active")
                 }
-                className="px-2.5 py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 shrink-0"
+                className="px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 active:scale-95 transition-[opacity,transform] cursor-pointer disabled:opacity-40 shrink-0"
               >
                 {togglingPause ? "Resuming…" : "Resume"}
               </button>
@@ -3400,13 +3393,7 @@ export const App = () => {
         project.status === "active" &&
         (activeDetail.connectedWatchers?.length ?? 0) === 0 &&
         (isWaitingForWatcher ? (
-          <div
-            className={`px-4 bg-neutral-50/90 dark:bg-neutral-900/60 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0 transition-[max-height,opacity,padding] duration-200 motion-reduce:transition-none sm:max-h-none sm:py-2 sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-200/80 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
-              isMobileChromeCollapsed
-                ? "max-h-0 py-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-                : "max-h-28 py-2 opacity-100 border-b border-neutral-200/80 dark:border-neutral-800/80"
-            }`}
-          >
+          <div className="px-4 py-2 bg-neutral-50/90 dark:bg-neutral-900/60 border-b border-neutral-200/80 dark:border-neutral-800/80 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0">
             <span className="inline-flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
               <Loader2
                 className="w-3.5 h-3.5 animate-spin text-neutral-500 dark:text-neutral-400 shrink-0"
@@ -3416,13 +3403,7 @@ export const App = () => {
             </span>
           </div>
         ) : (
-          <div
-            className={`px-4 bg-amber-50/70 dark:bg-amber-950/20 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0 transition-[max-height,opacity,padding] duration-200 motion-reduce:transition-none sm:max-h-none sm:py-2 sm:opacity-100 sm:overflow-visible sm:border-b sm:border-amber-200/80 sm:dark:border-amber-900/50 sm:pointer-events-auto ${
-              isMobileChromeCollapsed
-                ? "max-h-0 py-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-                : "max-h-28 py-2 opacity-100 border-b border-amber-200/80 dark:border-amber-900/50"
-            }`}
-          >
+          <div className="px-4 py-2 bg-amber-50/70 dark:bg-amber-950/20 border-b border-amber-200/80 dark:border-amber-900/50 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0">
             <span className="inline-flex items-center gap-2 text-amber-900 dark:text-amber-200">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
               No agent is currently connected — edits and replies will queue until you connect one.
@@ -3430,7 +3411,7 @@ export const App = () => {
             <button
               type="button"
               onClick={() => setShowConnectAgentModal(true)}
-              className="px-2.5 py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+              className="px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 active:scale-95 transition-[opacity,transform] cursor-pointer shrink-0"
             >
               Connect agent
             </button>
@@ -3439,7 +3420,7 @@ export const App = () => {
 
       {/* Floating minimal toast */}
       {statusNotice && (
-        <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-full bg-neutral-950 text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-mono shadow-sm pointer-events-none">
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 sm:bottom-4 sm:left-auto sm:translate-x-0 sm:right-4 z-50 px-3.5 py-2 rounded-full bg-neutral-950 text-white dark:bg-white dark:text-[#0a0a0a] text-xs font-mono shadow-md pointer-events-none whitespace-nowrap">
           {statusNotice}
         </div>
       )}
@@ -3549,17 +3530,9 @@ export const App = () => {
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0">
-          {/* Single-focus top navigation */}
-          <nav
-            className={`shrink-0 transition-[max-height,opacity] duration-200 motion-reduce:transition-none sm:block sm:max-h-none sm:opacity-100 sm:overflow-visible sm:border-b sm:border-neutral-100 sm:dark:border-neutral-800/80 sm:pointer-events-auto ${
-              isMobileIssueDetail ? "hidden" : ""
-            } ${
-              isMobileChromeCollapsed
-                ? "max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none"
-                : "max-h-36 opacity-100 border-b border-neutral-100 dark:border-neutral-800/80"
-            }`}
-          >
-            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 pt-0.5 pb-2 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Desktop top navigation (mobile uses native bottom tab bar) */}
+          <nav className="hidden sm:block shrink-0 border-b border-neutral-100 dark:border-neutral-800/80 select-none">
+            <div className="max-w-3xl mx-auto px-6 py-2.5 flex items-center justify-between gap-3">
               <div className="flex items-center gap-0.5 sm:gap-1 flex-nowrap overflow-x-auto no-scrollbar min-w-0">
                 {(
                   [
@@ -3788,7 +3761,7 @@ export const App = () => {
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
                 scrollToBottomTarget={scrollIssueToBottomTarget}
-                mobileChromeHidden={isMobileChromeCollapsed}
+                mobileChromeHidden={false}
                 onMobileChromeHiddenChange={setMobileChromeHidden}
                 onSelectIssueNumber={(num) => {
                   setScrollIssueToBottomTarget(null);
@@ -4066,6 +4039,119 @@ export const App = () => {
               />
             )}
           </main>
+
+          {/* Native mobile bottom tab bar (hidden when inside an issue thread so the reply dock owns the bottom) */}
+          {!isMobileIssueDetail && (
+            <nav
+              aria-label="Project sections"
+              className="sm:hidden shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] select-none"
+            >
+              <div className="grid grid-cols-4">
+                {(
+                  [
+                    {
+                      id: "doc" as const,
+                      label: "State",
+                      Icon: FileText,
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: false,
+                    },
+                    {
+                      id: "issues" as const,
+                      label: "Issues",
+                      Icon: CircleDot,
+                      badge:
+                        myOpenIssuesCount > 0
+                          ? String(myOpenIssuesCount)
+                          : openIssues.length > 0
+                            ? String(openIssues.length)
+                            : null,
+                      emphasizeBadge: myOpenIssuesCount > 0,
+                      hasNotificationDot: unreadOpenIssuesCount > 0,
+                      hasActiveDot: false,
+                    },
+                    {
+                      id: "vault" as const,
+                      label: "Vault",
+                      Icon: KeyRound,
+                      badge:
+                        activeDetail.secrets.length > 0
+                          ? String(activeDetail.secrets.length)
+                          : null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: false,
+                    },
+                    {
+                      id: "events" as const,
+                      label: "Log",
+                      Icon: Activity,
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: hasRunningAgents,
+                    },
+                  ]
+                ).map((t) => {
+                  const active = activeTab === t.id;
+                  const Icon = t.Icon;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      data-tour={`tab-${t.id}`}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => navigateTab(t.id)}
+                      className={`min-h-[54px] pt-1.5 pb-1 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-[colors,transform] cursor-pointer ${
+                        active
+                          ? "text-neutral-950 dark:text-white"
+                          : "text-neutral-400 dark:text-neutral-500"
+                      }`}
+                    >
+                      <span className="relative inline-flex items-center justify-center">
+                        <Icon
+                          className="w-5 h-5"
+                          strokeWidth={active ? 2.2 : 1.75}
+                        />
+                        {t.hasNotificationDot && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -top-0.5 -left-1.5 w-2 h-2 rounded-full bg-blue-500 ring-2 ring-white dark:ring-[#0a0a0a]"
+                          />
+                        )}
+                        {t.hasActiveDot && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-emerald-500 animate-pulse ring-2 ring-white dark:ring-[#0a0a0a]"
+                          />
+                        )}
+                        {t.badge && (
+                          <span
+                            className={`absolute -top-1.5 -right-3.5 min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[10px] leading-none inline-flex items-center justify-center tabular-nums ${
+                              t.emphasizeBadge
+                                ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a] font-medium"
+                                : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
+                            }`}
+                          >
+                            {t.badge}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={`text-[11px] leading-tight ${
+                          active ? "font-semibold" : "font-medium"
+                        }`}
+                      >
+                        {t.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
+          )}
         </div>
       )}
 

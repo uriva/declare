@@ -6,7 +6,7 @@ interface MediaAttachButtonProps {
   onFilesSelected: (files: File[]) => void;
   disabled?: boolean;
   uploading?: boolean;
-  size?: "xs" | "sm";
+  size?: "xs" | "sm" | "md";
   ariaLabel?: string;
   className?: string;
 }
@@ -20,8 +20,10 @@ export const MediaAttachButton = memo(({
   className = "",
 }: MediaAttachButtonProps) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const iconClass = size === "xs" ? "w-3 h-3" : "w-3.5 h-3.5";
-  const padClass = size === "xs" ? "p-1" : "p-1.5";
+  const iconClass =
+    size === "xs" ? "w-3 h-3" : size === "md" ? "w-[18px] h-[18px]" : "w-3.5 h-3.5";
+  const padClass =
+    size === "xs" ? "p-1.5 sm:p-1" : size === "md" ? "w-10 h-10" : "p-1.5";
 
   return (
     <>
@@ -49,7 +51,7 @@ export const MediaAttachButton = memo(({
         disabled={disabled}
         aria-label={uploading ? "Uploading media…" : ariaLabel}
         title={uploading ? "Uploading media…" : ariaLabel}
-        className={`inline-flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800/80 ${padClass} ${className}`.trim()}
+        className={`inline-flex items-center justify-center rounded-full transition-[colors,transform] active:scale-95 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800/80 ${padClass} ${className}`.trim()}
       >
         {uploading ? (
           <Loader2 className={`${iconClass} animate-spin`} />

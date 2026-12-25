@@ -300,7 +300,7 @@ export const CommandPaletteModal = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 dark:bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] sm:pt-[15vh] p-4"
+      className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-3 sm:pt-[15vh] p-3 sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !sending) {
           onClose();
@@ -409,7 +409,7 @@ export const CommandPaletteModal = ({
             rows={1}
             placeholder={placeholder}
             aria-label="Switch project or message agent"
-            className="flex-1 min-h-[28px] max-h-[180px] resize-none bg-transparent text-[15px] leading-7 text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none disabled:opacity-50"
+            className="flex-1 min-h-[28px] max-h-[180px] resize-none bg-transparent text-base sm:text-[15px] leading-7 text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none disabled:opacity-50"
           />
 
           <div className="flex items-center gap-1.5 pt-0.5 shrink-0">
@@ -438,7 +438,7 @@ export const CommandPaletteModal = ({
               onClick={onClose}
               disabled={sending}
               aria-label="Close"
-              className="p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center justify-center w-9 h-9 sm:w-auto sm:h-auto sm:p-1 -mr-1 sm:mr-0 rounded-full text-neutral-400 hover:text-black dark:hover:text-white active:scale-95 transition-[colors,transform] cursor-pointer disabled:opacity-40"
             >
               <X className="w-4 h-4" />
             </button>

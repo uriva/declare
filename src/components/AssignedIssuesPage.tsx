@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowUpRight, Check, Clock, Link2, MessageSquare, Pause, Play } from "lucide-react";
+import { ArrowUpRight, Check, CircleDot, Clock, Files, Layers, Link2, MessageSquare, Pause, Play, Sparkles } from "lucide-react";
 import type {
   AssignedIssueSummary,
   HighlightFeedItem,
@@ -247,9 +247,9 @@ export const AssignedIssuesPage = ({
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      {/* Sub-header */}
-      <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 pt-0.5 pb-2 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 flex-wrap">
+      {/* Desktop sub-header (mobile uses native bottom tab bar) */}
+      <div className="hidden sm:block border-b border-neutral-100 dark:border-neutral-800/80 shrink-0 select-none">
+        <div className="max-w-3xl mx-auto px-6 py-3 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
             <button
               type="button"
@@ -361,6 +361,50 @@ export const AssignedIssuesPage = ({
           </div>
         </div>
       </div>
+
+      {/* Mobile contextual strip (only when a view has a quick filter/action) */}
+      {((view === "issues" && unreadIssues.length > 0) ||
+        view === "projects") && (
+        <div className="sm:hidden border-b border-neutral-100 dark:border-neutral-800/80 shrink-0 px-3.5 py-2 flex items-center justify-between gap-2">
+          {view === "issues" && unreadIssues.length > 0 && (
+            <>
+              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                {unreadIssues.length} unread
+              </span>
+              <button
+                type="button"
+                onClick={() => onMarkAllRead(unreadIssues)}
+                className="min-h-[34px] px-3 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-800 active:scale-95 transition-[colors,transform] cursor-pointer"
+              >
+                Mark all read
+              </button>
+            </>
+          )}
+          {view === "projects" && (
+            <>
+              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                Token burn
+              </span>
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
+                {(["24h", "7d", "all"] as const).map((win) => (
+                  <button
+                    key={win}
+                    type="button"
+                    onClick={() => setUsageWindow(win)}
+                    className={`min-h-[30px] px-3 rounded-full text-xs font-mono transition-colors cursor-pointer ${
+                      usageWindow === win
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                    }`}
+                  >
+                    {win}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Content */}
       {view === "highlights" ? (
@@ -574,7 +618,7 @@ export const AssignedIssuesPage = ({
                       onOpenIssue(issue);
                     }
                   }}
-                  className={`rounded-2xl border border-neutral-300 dark:border-neutral-700 border-l-[3px] border-l-black dark:border-l-white hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer px-4 sm:px-5 py-4 ${
+                  className={`rounded-2xl border border-neutral-300 dark:border-neutral-700 border-l-[3px] border-l-black dark:border-l-white hover:border-neutral-400 dark:hover:border-neutral-600 active:scale-[0.99] transition-[colors,transform] cursor-pointer px-4 sm:px-5 py-4 ${
                     unread
                       ? "bg-white dark:bg-[#111111]"
                       : "bg-neutral-50/50 dark:bg-[#0d0d0d]"
@@ -648,9 +692,9 @@ export const AssignedIssuesPage = ({
                           }}
                           title="Snooze issue"
                           aria-label={`Snooze ${issue.projectName} issue #${issue.number}`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-600 dark:hover:text-white transition-colors cursor-pointer"
+                          className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-full text-xs text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-600 dark:hover:text-white active:scale-95 transition-[colors,transform] cursor-pointer"
                         >
-                          <Clock className="w-3 h-3" />
+                          <Clock className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                           <span className="hidden sm:inline">Snooze</span>
                         </button>
                       )}
@@ -662,9 +706,9 @@ export const AssignedIssuesPage = ({
                             onAcknowledgeIssue(issue);
                           }}
                           title="Acknowledge and remove from your queue"
-                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1 min-h-[36px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-0.5 rounded-full text-xs font-medium border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white active:scale-95 transition-[colors,transform] cursor-pointer"
                         >
-                          <Check className="w-3 h-3" />
+                          <Check className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                           Acknowledge
                         </button>
                       )}
@@ -707,6 +751,103 @@ export const AssignedIssuesPage = ({
           </div>
         </main>
       )}
+
+      {/* Native mobile bottom tab bar for cross-project hub */}
+      <nav
+        aria-label="Workspace sections"
+        className="sm:hidden shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] select-none"
+      >
+        <div
+          className={`grid ${projects.length > 0 ? "grid-cols-4" : "grid-cols-3"}`}
+        >
+          {(
+            [
+              {
+                id: "highlights" as const,
+                label: "Highlights",
+                Icon: Sparkles,
+                badge: null as string | null,
+                hasDot: false,
+                visible: true,
+              },
+              {
+                id: "issues" as const,
+                label: "Issues",
+                Icon: CircleDot,
+                badge: sorted.length > 0 ? String(sorted.length) : null,
+                hasDot: unreadIssues.length > 0,
+                visible: true,
+              },
+              {
+                id: "projects" as const,
+                label: "Projects",
+                Icon: Layers,
+                badge: projects.length > 0 ? String(projects.length) : null,
+                hasDot: false,
+                visible: projects.length > 0,
+              },
+              {
+                id: "shared" as const,
+                label: "Shared",
+                Icon: Files,
+                badge:
+                  sharedFiles.length > 0 ? String(sharedFiles.length) : null,
+                hasDot: false,
+                visible: true,
+              },
+            ]
+          )
+            .filter((t) => t.visible)
+            .map((t) => {
+              const active = view === t.id;
+              const Icon = t.Icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => onViewChange(t.id)}
+                  className={`min-h-[54px] pt-1.5 pb-1 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-[colors,transform] cursor-pointer ${
+                    active
+                      ? "text-neutral-950 dark:text-white"
+                      : "text-neutral-400 dark:text-neutral-500"
+                  }`}
+                >
+                  <span className="relative inline-flex items-center justify-center">
+                    <Icon
+                      className="w-5 h-5"
+                      strokeWidth={active ? 2.2 : 1.75}
+                    />
+                    {t.hasDot && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -left-1.5 w-2 h-2 rounded-full bg-blue-500 ring-2 ring-white dark:ring-[#0a0a0a]"
+                      />
+                    )}
+                    {t.badge && (
+                      <span
+                        className={`absolute -top-1.5 -right-3.5 min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[10px] leading-none inline-flex items-center justify-center tabular-nums ${
+                          t.id === "issues"
+                            ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a] font-medium"
+                            : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
+                        }`}
+                      >
+                        {t.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`text-[11px] leading-tight ${
+                      active ? "font-semibold" : "font-medium"
+                    }`}
+                  >
+                    {t.label}
+                  </span>
+                </button>
+              );
+            })}
+        </div>
+      </nav>
 
       {snoozeTarget && onSnoozeIssue && (
         <SnoozeIssueModal
