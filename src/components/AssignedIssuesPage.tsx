@@ -17,7 +17,12 @@ import {
   resolveIssueTag,
   type ResolvedIssueTag,
 } from "../lib/issueTag";
-import { buildIssuePath, buildIssueUrl, type WorkspaceTab } from "../lib/urls";
+import {
+  buildIssuePath,
+  buildIssueUrl,
+  buildProjectPath,
+  type WorkspaceTab,
+} from "../lib/urls";
 import { HighlightsFeed } from "./HighlightsFeed";
 import { SharedFilesView } from "./SharedFilesView";
 import { SnoozeIssueModal } from "./SnoozeIssueModal";
@@ -474,17 +479,31 @@ export const AssignedIssuesPage = ({
                 const isKilled = proj.status === "killed";
                 const isAdmin = proj.viewerRole === "admin";
                 const isBusy = togglingProjectId === proj.id;
+                const projectPath = buildProjectPath(proj.slug);
                 return (
                   <div
                     key={proj.id}
-                    className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] px-4 sm:px-5 py-3.5 space-y-2.5"
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).closest("button")) return;
+                      if (e.metaKey || e.ctrlKey) {
+                        window.open(projectPath, "_blank", "noopener,noreferrer");
+                        return;
+                      }
+                      onOpenProject(proj.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onOpenProject(proj.id);
+                      }
+                    }}
+                    className="group rounded-2xl border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 bg-white dark:bg-[#111111] active:scale-[0.99] transition-[colors,transform] cursor-pointer px-4 sm:px-5 py-3.5 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-3 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => onOpenProject(proj.id)}
-                        className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
-                      >
+                      <div className="flex items-center gap-2 min-w-0 text-left">
                         <span
                           className={`text-sm font-medium truncate group-hover:underline underline-offset-2 ${
                             isPaused || isKilled
@@ -504,7 +523,7 @@ export const AssignedIssuesPage = ({
                             killed
                           </span>
                         )}
-                      </button>
+                      </div>
 
                       <div className="flex items-center gap-2.5 shrink-0">
                         <span className="text-xs font-mono tabular-nums text-neutral-700 dark:text-neutral-300">
@@ -516,12 +535,14 @@ export const AssignedIssuesPage = ({
                           <button
                             type="button"
                             disabled={Boolean(togglingProjectId)}
-                            onClick={() =>
+                            onClick={(e) => {
+                              e.stopPropagation();
                               void handleToggleStatus(
                                 proj,
                                 isPaused ? "active" : "paused",
-                              )
-                            }
+                              );
+                            }}
+                            onKeyDown={(e) => e.stopPropagation()}
                             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
                               isPaused
                                 ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90"
