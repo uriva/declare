@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Calendar, Code2, RefreshCw } from "lucide-react";
 import { api } from "../api";
+import { CodeBlock } from "./CodeBlock";
 import {
   applyClientDateRange,
   computePercentDelta,
@@ -1191,9 +1192,11 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
       ) : null}
 
       {showCode && (
-        <pre className="p-3 rounded-xl bg-neutral-100 dark:bg-[#0a0a0a] border border-neutral-200/80 dark:border-neutral-800 font-mono text-[11.5px] leading-5 overflow-x-auto text-neutral-700 dark:text-neutral-300">
-          {rawCode.trim()}
-        </pre>
+        <CodeBlock
+          code={rawCode.trim()}
+          language={rawCode.trim().startsWith("{") ? "json" : "ts"}
+          compact
+        />
       )}
     </div>
   );

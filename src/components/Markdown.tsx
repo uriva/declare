@@ -1,4 +1,4 @@
-import { isValidElement, useMemo, useRef, type ReactNode } from "react";
+import { isValidElement, memo, useMemo, useRef, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Issue } from "../types";
@@ -9,6 +9,7 @@ import { normalizeAgentMarkdown } from "../lib/markdownNormalize";
 import { buildIssuePath } from "../lib/urls";
 import { DIAGRAM_LANG_RE } from "../lib/diagramSpec";
 import { MODEL_LANG_RE } from "../lib/modelSpec";
+import { CodeBlock } from "./CodeBlock";
 import { DiagramBlock } from "./DiagramBlock";
 import { MediaBlock, MediaGalleryProvider, useMediaGallery } from "./MediaBlock";
 import { MetricWidget } from "./MetricWidget";
@@ -76,7 +77,7 @@ interface MarkdownRenderContext {
   canResolveDocLink?: (target: string) => boolean;
 }
 
-export const Markdown = ({
+export const Markdown = memo(({
   content,
   size = "doc",
   projectId,
@@ -323,12 +324,16 @@ export const Markdown = ({
             className?: string;
             children?: ReactNode;
           };
-          if (typeof props.className === "string") {
-            const lang = props.className.trim();
+          const lang =
+            typeof props.className === "string" ? props.className.trim() : "";
+          const rawCode = Array.isArray(props.children)
+            ? props.children.join("")
+            : typeof props.children === "string" ||
+                typeof props.children === "number"
+              ? String(props.children)
+              : extractNodeText(props.children);
+          if (lang) {
             if (WIDGET_LANG_RE.test(lang)) {
-              const rawCode = Array.isArray(props.children)
-                ? props.children.join("")
-                : String(props.children ?? "");
               return (
                 <MetricWidget
                   rawCode={rawCode}
@@ -337,9 +342,6 @@ export const Markdown = ({
               );
             }
             if (DIAGRAM_LANG_RE.test(lang)) {
-              const rawCode = Array.isArray(props.children)
-                ? props.children.join("")
-                : String(props.children ?? "");
               return (
                 <DiagramBlock
                   rawCode={rawCode}
@@ -350,9 +352,6 @@ export const Markdown = ({
               );
             }
             if (MODEL_LANG_RE.test(lang)) {
-              const rawCode = Array.isArray(props.children)
-                ? props.children.join("")
-                : String(props.children ?? "");
               return (
                 <ModelBlock
                   rawCode={rawCode}
@@ -363,16 +362,13 @@ export const Markdown = ({
               );
             }
           }
-          return (
-            <pre className="p-3 rounded-xl bg-neutral-100 dark:bg-[#181818] font-mono text-xs leading-6 overflow-x-auto max-w-full text-neutral-800 dark:text-neutral-200">
-              <code className="block font-mono text-xs leading-6 text-inherit">
-                {props.children}
-              </code>
-            </pre>
-          );
+          return <CodeBlock code={rawCode} language={lang || null} />;
         }
         return (
-          <pre className="p-3 rounded-xl bg-neutral-100 dark:bg-[#181818] font-mono text-xs leading-6 overflow-x-auto max-w-full text-neutral-800 dark:text-neutral-200">
+          <pre
+            dir="ltr"
+            className="p-3 rounded-xl bg-neutral-100 dark:bg-[#181818] border border-neutral-200/70 dark:border-neutral-800/80 font-mono text-xs leading-6 overflow-x-auto max-w-full text-neutral-800 dark:text-neutral-200 text-left"
+          >
             {children}
           </pre>
         );
@@ -430,4 +426,6 @@ export const Markdown = ({
     return markdownNode;
   }
   return <MediaGalleryProvider>{markdownNode}</MediaGalleryProvider>;
-};
+});
+
+Markdown.displayName = "Markdown";

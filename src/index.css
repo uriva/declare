@@ -72,3 +72,11 @@ html.dark body {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+.shiki-token {
+  color: var(--shiki-light, inherit);
+}
+
+html.dark .shiki-token {
+  color: var(--shiki-dark, inherit);
+}

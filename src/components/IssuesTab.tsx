@@ -1,5 +1,5 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, Check, Clock, FileAudio, Film, Link2, MessageSquare, MoreHorizontal, RotateCcw, X } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowLeft, Check, Clock, Link2, MoreHorizontal, RotateCcw, X } from "lucide-react";
 import type {
   AgentRun,
   DocVersion,
@@ -43,7 +43,6 @@ import {
   isAssignedToOwner,
   isInUserQueue,
   isSnoozedForViewer,
-  shouldShowIssueReplyComposer,
   sortSubIssues,
   type IssueFilter,
   type IssueTreeNode,
@@ -67,17 +66,12 @@ import {
   parseCommentHash,
 } from "../lib/urls";
 import {
-  extractDeclareMediaRefsFromMarkdown,
-  extractMediaFilesFromDataTransfer,
-  insertMarkdownAtCursor,
-  replaceFirstExact,
-} from "../lib/media";
-import { useMediaUpload } from "../lib/useMediaUpload";
+  IssueReplyComposer,
+  type IssueReplyComposerHandle,
+} from "./IssueReplyComposer";
 import { Markdown } from "./Markdown";
 import { MediaGalleryProvider } from "./MediaBlock";
-import { MediaAttachButton } from "./MediaAttachButton";
 import { SnoozeIssueModal } from "./SnoozeIssueModal";
-import { VoiceInputButton } from "./VoiceInputButton";
 
 interface IssuesTabProps {
   projectId: string;
@@ -126,70 +120,42 @@ const IssueTagBadge = ({ tag }: { tag: ResolvedIssueTag }) => {
   );
 };
 
-const AssignBackCheckbox = memo(
+const QuickActionButtons = memo(
   ({
-    checked,
-    onChange,
+    actions,
+    busy,
+    pendingLabel,
+    onSelect,
   }: {
-    checked: boolean;
-    onChange: (checked: boolean) => void;
+    actions: IssueAction[];
+    busy: boolean;
+    pendingLabel: string | null;
+    onSelect: (action: IssueAction) => void;
   }) => (
-    <label className="relative inline-flex items-center gap-2 min-h-[36px] sm:min-h-0 py-1 sm:py-0 text-xs text-neutral-500 dark:text-neutral-400 cursor-pointer select-none">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="sr-only peer"
-      />
-      <span
-        aria-hidden="true"
-        className={`inline-flex items-center justify-center w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-neutral-900/30 dark:peer-focus-visible:ring-white/30 ${
-          checked
-            ? "bg-neutral-900 border-neutral-900 text-white dark:bg-white dark:border-white dark:text-[#0a0a0a]"
-            : "bg-transparent border-neutral-300 dark:border-neutral-700"
-        }`}
-      >
-        {checked && <Check className="w-3 h-3 sm:w-2.5 sm:h-2.5" strokeWidth={3} />}
-      </span>
-      Assign back to agent
-    </label>
+    <div className="flex items-center flex-wrap gap-2 pt-1">
+      {actions.map((action) => {
+        const isPending = busy && pendingLabel === action.label;
+        const isPrimary = action.style === "primary";
+        return (
+          <button
+            key={action.label}
+            type="button"
+            disabled={busy}
+            onClick={() => onSelect(action)}
+            className={`min-h-[42px] sm:min-h-0 px-4 py-2.5 sm:px-3.5 sm:py-1.5 rounded-2xl text-[13px] sm:text-xs font-medium text-left leading-snug active:scale-[0.98] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              isPrimary
+                ? "bg-neutral-950 text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200"
+                : "bg-white dark:bg-[#0f0f0f] border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-neutral-900 hover:text-black dark:hover:border-neutral-400 dark:hover:text-white"
+            }`}
+          >
+            {isPending ? "Sending..." : action.label}
+          </button>
+        );
+      })}
+    </div>
   ),
 );
-AssignBackCheckbox.displayName = "AssignBackCheckbox";
-
-const QuickActionButtons = ({
-  actions,
-  busy,
-  pendingLabel,
-  onSelect,
-}: {
-  actions: IssueAction[];
-  busy: boolean;
-  pendingLabel: string | null;
-  onSelect: (action: IssueAction) => void;
-}) => (
-  <div className="flex items-center flex-wrap gap-2 pt-1">
-    {actions.map((action) => {
-      const isPending = busy && pendingLabel === action.label;
-      const isPrimary = action.style === "primary";
-      return (
-        <button
-          key={action.label}
-          type="button"
-          disabled={busy}
-          onClick={() => onSelect(action)}
-          className={`min-h-[42px] sm:min-h-0 px-4 py-2.5 sm:px-3.5 sm:py-1.5 rounded-2xl text-[13px] sm:text-xs font-medium text-left leading-snug active:scale-[0.98] transition-[colors,transform] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-            isPrimary
-              ? "bg-neutral-950 text-white hover:bg-neutral-800 dark:bg-white dark:text-[#0a0a0a] dark:hover:bg-neutral-200"
-              : "bg-white dark:bg-[#0f0f0f] border border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:border-neutral-900 hover:text-black dark:hover:border-neutral-400 dark:hover:text-white"
-          }`}
-        >
-          {isPending ? "Sending..." : action.label}
-        </button>
-      );
-    })}
-  </div>
-);
+QuickActionButtons.displayName = "QuickActionButtons";
 
 const findBaseDocAt = (
   versions: DocVersion[] | undefined,
@@ -205,29 +171,32 @@ const findBaseDocAt = (
   return best?.content ?? null;
 };
 
-const ProposedDocDiff = ({
-  latestDoc,
-  versions,
-  proposedAt,
-  proposedDocEdit,
-  docExcerpt,
-  isLatestActive,
-}: {
-  latestDoc: string;
-  versions?: DocVersion[];
-  proposedAt?: number;
-  proposedDocEdit: string;
-  docExcerpt: string | null;
-  isLatestActive: boolean;
-}) => {
-  const baseDoc = findBaseDocAt(versions, proposedAt);
-  const { items: diffItems, additions, removals } = computeProposedDocDiff(
+const ProposedDocDiff = memo(
+  ({
     latestDoc,
+    versions,
+    proposedAt,
     proposedDocEdit,
     docExcerpt,
-    baseDoc,
-    2,
-  );
+    isLatestActive,
+  }: {
+    latestDoc: string;
+    versions?: DocVersion[];
+    proposedAt?: number;
+    proposedDocEdit: string;
+    docExcerpt: string | null;
+    isLatestActive: boolean;
+  }) => {
+    const { items: diffItems, additions, removals } = useMemo(() => {
+      const baseDoc = findBaseDocAt(versions, proposedAt);
+      return computeProposedDocDiff(
+        latestDoc,
+        proposedDocEdit,
+        docExcerpt,
+        baseDoc,
+        2,
+      );
+    }, [latestDoc, versions, proposedAt, proposedDocEdit, docExcerpt]);
 
   return (
     <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0e0e0e] overflow-hidden">
@@ -263,7 +232,9 @@ const ProposedDocDiff = ({
       </div>
     </div>
   );
-};
+  },
+);
+ProposedDocDiff.displayName = "ProposedDocDiff";
 
 const copyText = async (text: string): Promise<void> => {
   if (navigator.clipboard?.writeText) {
@@ -403,9 +374,7 @@ export const IssuesTab = ({
 }: IssuesTabProps) => {
   const [filter, setFilter] = useState<IssueFilter>(DEFAULT_ISSUE_FILTER);
   const [snoozeModalIssue, setSnoozeModalIssue] = useState<Issue | null>(null);
-  const [replyText, setReplyText] = useState("");
-  const [isReplyComposerOpen, setIsReplyComposerOpen] = useState(false);
-  const [reassignToClaire, setReassignToClaire] = useState(true);
+  const [isUploading, setIsUploading] = useState(false);
   const [pendingActionLabel, setPendingActionLabel] = useState<string | null>(
     null,
   );
@@ -452,7 +421,9 @@ export const IssuesTab = ({
     lockedUntil: 0,
   });
   const issueTitleRef = useRef<HTMLHeadingElement | null>(null);
-  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<IssueReplyComposerHandle | null>(null);
+  const replyDraftRef = useRef("");
+  const reassignToClaireRef = useRef(true);
   const newDividerRef = useRef<HTMLDivElement | null>(null);
   const selectedIssueIdRef = useRef<string | null>(null);
   const pendingScrollToBottomRef = useRef(false);
@@ -468,55 +439,6 @@ export const IssuesTab = ({
   );
   scrollToBottomTargetRef.current = scrollToBottomTarget;
   const lastScrolledHighlightRef = useRef<string | null>(null);
-  const placeholderSeqRef = useRef(0);
-  const placeholderByFileRef = useRef<WeakMap<File, string>>(new WeakMap());
-
-  const {
-    isUploading,
-    uploadError,
-    clearUploadError,
-    isDraggingOver,
-    setIsDraggingOver,
-    uploadFiles,
-  } = useMediaUpload({
-    projectId,
-    onBeforeUpload: (file) => {
-      const seq = ++placeholderSeqRef.current;
-      const safeName = (file.name || "media").replace(/[\[\]()\r\n]/g, "");
-      const placeholder = `![Uploading ${safeName}...](#uploading-${seq})`;
-      placeholderByFileRef.current.set(file, placeholder);
-      const el = replyTextareaRef.current;
-      const selStart = el && document.activeElement === el ? el.selectionStart : undefined;
-      const selEnd = el && document.activeElement === el ? el.selectionEnd : undefined;
-      setReplyText((curr) => {
-        const inserted = insertMarkdownAtCursor(curr, placeholder, selStart, selEnd);
-        return inserted.value;
-      });
-    },
-    onUploaded: (media, file) => {
-      const placeholder = placeholderByFileRef.current.get(file);
-      if (placeholder) {
-        setReplyText((curr) =>
-          curr.includes(placeholder)
-            ? replaceFirstExact(curr, placeholder, media.markdown)
-            : insertMarkdownAtCursor(curr, media.markdown).value,
-        );
-      } else {
-        setReplyText((curr) => insertMarkdownAtCursor(curr, media.markdown).value);
-      }
-    },
-    onFailed: (file) => {
-      const placeholder = placeholderByFileRef.current.get(file);
-      if (placeholder) {
-        setReplyText((curr) => replaceFirstExact(curr, placeholder, ""));
-      }
-    },
-  });
-
-  const replyMediaRefs = useMemo(
-    () => extractDeclareMediaRefsFromMarkdown(replyText),
-    [replyText],
-  );
 
   const hasAnyRunningRow = runs.some((r) => r.status === "running");
   useEffect(() => {
@@ -561,25 +483,12 @@ export const IssuesTab = ({
     };
   }, [showIssueActionsMenu]);
 
-  useLayoutEffect(() => {
-    const el = replyTextareaRef.current;
-    if (!el) return;
-    if (!isMobile) {
-      el.style.height = "";
-      return;
-    }
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
-  }, [replyText, isMobile, isReplyComposerOpen, selectedIssueNumber]);
-
-  // Reset composer, divider, and collapse state when navigating between issues
+  // Reset divider and collapse state when navigating between issues
   useEffect(() => {
-    setReplyText("");
-    setIsReplyComposerOpen(false);
+    replyDraftRef.current = "";
+    setIsUploading(false);
     setShowIssueActionsMenu(false);
     setSnoozeModalIssue(null);
-    clearUploadError();
-    setIsDraggingOver(false);
     setShowAllComments(false);
     setMaxHiddenComments(null);
     setNewCommentDividerId(null);
@@ -1143,13 +1052,15 @@ export const IssuesTab = ({
     );
   };
 
-  const handleSendReply = async (issueId: string) => {
-    const trimmed = replyText.trim();
-    if (!trimmed || busy) return;
-    const rawDraft = replyText;
+  const handleSendReply = async (
+    issueId: string,
+    body: string,
+    reassign: boolean,
+  ): Promise<boolean> => {
+    const trimmed = body.trim();
+    if (!trimmed || busy) return false;
     preserveVisibleHistory();
     setBusy(true);
-    setReplyText("");
     pendingScrollToBottomRef.current = true;
     setNewCommentDividerId(null);
     setHighlightedCommentId(null);
@@ -1157,29 +1068,28 @@ export const IssuesTab = ({
     setScrollToBottomNonce((n) => n + 1);
     let succeeded = false;
     try {
-      await onReply(issueId, trimmed, reassignToClaire);
+      await onReply(issueId, trimmed, reassign);
       succeeded = true;
       setScrollToBottomNonce((n) => n + 1);
     } catch {
-      if (selectedIssueIdRef.current === issueId) {
-        setReplyText((curr) => (curr === "" ? rawDraft : curr));
-      }
+      // handled by caller restoring draft if still on same issue
     } finally {
       if (!succeeded) {
         pendingScrollToBottomRef.current = false;
       }
       setBusy(false);
     }
+    return succeeded;
   };
 
-  const handleCloseIssue = async (issueId: string) => {
+  const handleCloseIssue = async (issueId: string, draftBody?: string) => {
     if (!onCloseIssue || busy) return;
-    const trimmed = replyText.trim();
+    const trimmed = (draftBody ?? replyDraftRef.current).trim();
     setBusy(true);
     try {
       await onCloseIssue(issueId, trimmed || undefined);
       if (trimmed && selectedIssueIdRef.current === issueId) {
-        setReplyText("");
+        composerRef.current?.clearDraft();
       }
     } catch {
       // error feedback handled by onCloseIssue
@@ -1193,9 +1103,7 @@ export const IssuesTab = ({
     setBusy(true);
     try {
       await onReopenIssue(issueId);
-      requestAnimationFrame(() => {
-        replyTextareaRef.current?.focus();
-      });
+      composerRef.current?.focus();
     } catch {
       // error feedback handled by onReopenIssue
     } finally {
@@ -1229,6 +1137,46 @@ export const IssuesTab = ({
     }
   };
 
+  const handleQuickActionRef = useRef(handleQuickAction);
+  handleQuickActionRef.current = handleQuickAction;
+  const handleQuickActionSelect = useCallback((action: IssueAction) => {
+    const issueId = selectedIssueIdRef.current;
+    if (issueId) {
+      void handleQuickActionRef.current(issueId, action);
+    }
+  }, []);
+
+  const handleSendReplyRef = useRef(handleSendReply);
+  handleSendReplyRef.current = handleSendReply;
+  const handleComposerSendReply = useCallback(
+    (issueId: string, body: string, reassign: boolean) =>
+      handleSendReplyRef.current(issueId, body, reassign),
+    [],
+  );
+
+  const handleCloseIssueRef = useRef(handleCloseIssue);
+  handleCloseIssueRef.current = handleCloseIssue;
+  const handleComposerCloseIssue = useCallback(
+    (issueId: string, draftBody?: string) =>
+      handleCloseIssueRef.current(issueId, draftBody),
+    [],
+  );
+
+  const handleReopenIssueRef = useRef(handleReopenIssue);
+  handleReopenIssueRef.current = handleReopenIssue;
+  const handleComposerReopenIssue = useCallback(
+    (issueId: string) => handleReopenIssueRef.current(issueId),
+    [],
+  );
+
+  const handleComposerAcknowledge = useCallback(
+    (issueId: string) => {
+      onAcknowledge?.(issueId);
+      onSelectIssueNumber(null);
+    },
+    [onAcknowledge, onSelectIssueNumber],
+  );
+
   // Single-issue focused view
   if (selectedIssue) {
     const parent = selectedIssue.parentIssueId
@@ -1240,11 +1188,6 @@ export const IssuesTab = ({
     const canAcknowledge =
       Boolean(onAcknowledge) &&
       isAcknowledgeableByViewer(selectedIssue, viewerEmail);
-    const showReplyComposer = shouldShowIssueReplyComposer({
-      canAcknowledge,
-      isComposerOpen: isReplyComposerOpen,
-      hasDraftOrUpload: replyText.length > 0 || isUploading,
-    });
     const newCommentsCount = countNewCommentsFromDivider(
       selectedThreadEntries,
       newCommentDividerId,
@@ -1257,210 +1200,24 @@ export const IssuesTab = ({
         isSnoozedForViewer(selectedIssue, now));
     const canMarkUnread = isInUserQueue(selectedIssue, viewerEmail, now);
 
-    const mobileDockFooter =
-      selectedIssue.status === "open" ? (
-        showReplyComposer ? (
-          <div
-            onDragOver={(e) => {
-              if (e.dataTransfer?.types?.includes("Files")) {
-                e.preventDefault();
-                setIsDraggingOver(true);
-              }
-            }}
-            onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                setIsDraggingOver(false);
-              }
-            }}
-            onDrop={(e) => {
-              const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
-              setIsDraggingOver(false);
-              if (files.length > 0) {
-                e.preventDefault();
-                void uploadFiles(files);
-              }
-            }}
-            className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-1.5"
-          >
-            {replyMediaRefs.length > 0 && (
-              <div className="flex items-center flex-wrap gap-2">
-                {replyMediaRefs.map((ref, idx) => (
-                  <div
-                    key={`${ref.mediaId}-${idx}`}
-                    className="group relative inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] overflow-hidden pr-1"
-                  >
-                    {ref.kind === "image" ? (
-                      <img
-                        src={ref.url}
-                        alt={ref.alt}
-                        className="w-10 h-10 object-cover"
-                      />
-                    ) : (
-                      <div className="px-2 py-1.5 inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300 max-w-[160px]">
-                        {ref.kind === "video" ? (
-                          <Film className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
-                        ) : (
-                          <FileAudio className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
-                        )}
-                        <span className="truncate">{ref.alt || ref.kind}</span>
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setReplyText((curr) =>
-                          replaceFirstExact(curr, ref.fullMatch, ""),
-                        )
-                      }
-                      title="Remove attachment"
-                      aria-label="Remove attachment"
-                      className={`${
-                        ref.kind === "image"
-                          ? "absolute top-0.5 right-0.5 p-0.5 rounded-full bg-black/65 text-white opacity-90 hover:opacity-100"
-                          : "p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white"
-                      } cursor-pointer transition-opacity`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {uploadError && (
-              <p className="text-xs text-red-600 dark:text-red-400 px-1">
-                {uploadError}
-              </p>
-            )}
-            <div
-              className={`flex items-end gap-1 rounded-[22px] border pl-3.5 pr-1.5 py-1.5 transition-colors ${
-                isDraggingOver
-                  ? "border-black dark:border-white bg-neutral-50/70 dark:bg-[#141414]"
-                  : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#121212] focus-within:border-neutral-400 dark:focus-within:border-neutral-600"
-              }`}
-            >
-              <textarea
-                ref={replyTextareaRef}
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                onPaste={(e) => {
-                  const files = extractMediaFilesFromDataTransfer(
-                    e.clipboardData,
-                  );
-                  if (files.length > 0) {
-                    e.preventDefault();
-                    void uploadFiles(files);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    void handleSendReply(selectedIssue.id);
-                  }
-                }}
-                rows={1}
-                placeholder="Reply to agent…"
-                className="flex-1 min-w-0 max-h-32 resize-none bg-transparent text-base leading-snug py-2 focus:outline-none placeholder:text-neutral-400 dark:placeholder:text-neutral-500"
-              />
-              <div className="flex items-center shrink-0">
-                <MediaAttachButton
-                  onFilesSelected={uploadFiles}
-                  disabled={busy}
-                  uploading={isUploading}
-                  size="md"
-                />
-                <VoiceInputButton
-                  key={selectedIssue.id}
-                  value={replyText}
-                  onChange={setReplyText}
-                  inputRef={replyTextareaRef}
-                  disabled={busy}
-                  size="md"
-                  ariaLabel="Dictate reply"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSendReply(selectedIssue.id)}
-                  disabled={!replyText.trim() || busy || isUploading}
-                  aria-label={isUploading ? "Uploading…" : "Send reply"}
-                  title={isUploading ? "Uploading…" : "Send reply"}
-                  className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-25 active:scale-95 transition-[opacity,transform] cursor-pointer shrink-0 ml-0.5"
-                >
-                  <ArrowUp className="w-[18px] h-[18px]" strokeWidth={2.25} />
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center justify-between gap-2 px-1">
-              <AssignBackCheckbox
-                checked={reassignToClaire}
-                onChange={setReassignToClaire}
-              />
-              {canAcknowledge && onAcknowledge && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onAcknowledge(selectedIssue.id);
-                    onSelectIssueNumber(null);
-                  }}
-                  disabled={busy || isUploading}
-                  title="Acknowledge and remove from your queue without waking the agent"
-                  className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white active:scale-95 disabled:opacity-30 transition-[colors,transform] cursor-pointer shrink-0"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Acknowledge
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setIsReplyComposerOpen(true);
-                requestAnimationFrame(() => {
-                  replyTextareaRef.current?.focus();
-                });
-              }}
-              disabled={busy}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 text-sm font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 active:scale-[0.97] active:bg-neutral-100 dark:active:bg-neutral-800 disabled:opacity-30 transition-[colors,transform] cursor-pointer"
-            >
-              <MessageSquare className="w-4 h-4" />
-              Comment
-            </button>
-            {onAcknowledge && (
-              <button
-                type="button"
-                onClick={() => {
-                  onAcknowledge(selectedIssue.id);
-                  onSelectIssueNumber(null);
-                }}
-                disabled={busy}
-                title="Acknowledge and remove from your queue without waking the agent"
-                className="flex-1 inline-flex items-center justify-center gap-2 min-h-[44px] px-5 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] active:scale-[0.98] disabled:opacity-30 transition-[opacity,transform] cursor-pointer"
-              >
-                <Check className="w-4 h-4" />
-                Acknowledge
-              </button>
-            )}
-          </div>
-        )
-      ) : onReopenIssue ? (
-        <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-3">
-          <span className="text-xs text-neutral-500 dark:text-neutral-400">
-            This issue is closed.
-          </span>
-          <button
-            type="button"
-            onClick={() => void handleReopenIssue(selectedIssue.id)}
-            disabled={busy}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-5 text-sm font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 active:scale-[0.97] active:bg-neutral-100 dark:active:bg-neutral-800 disabled:opacity-40 transition-[colors,transform] cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-            {busy ? "Reopening…" : "Reopen issue"}
-          </button>
-        </div>
-      ) : null;
+    const mobileDockFooter = (
+      <IssueReplyComposer
+        ref={composerRef}
+        projectId={projectId}
+        issueId={selectedIssue.id}
+        issueStatus={selectedIssue.status}
+        variant="mobile"
+        busy={busy}
+        canAcknowledge={canAcknowledge}
+        draftRef={replyDraftRef}
+        reassignToClaireRef={reassignToClaireRef}
+        onUploadingChange={setIsUploading}
+        onSendReply={handleComposerSendReply}
+        onAcknowledge={onAcknowledge ? handleComposerAcknowledge : undefined}
+        onCloseIssue={onCloseIssue ? handleComposerCloseIssue : undefined}
+        onReopenIssue={onReopenIssue ? handleComposerReopenIssue : undefined}
+      />
+    );
 
     return (
       <div className="flex flex-col h-full min-h-0">
@@ -2063,9 +1820,7 @@ export const IssuesTab = ({
                           actions={activeActions.actions}
                           busy={busy}
                           pendingLabel={pendingActionLabel}
-                          onSelect={(action) =>
-                            void handleQuickAction(selectedIssue.id, action)
-                          }
+                          onSelect={handleQuickActionSelect}
                         />
                       )}
                     </div>
@@ -2134,234 +1889,30 @@ export const IssuesTab = ({
                 </div>
               )}
 
-            {!isMobile && (selectedIssue.status === "open" ? (
-              showReplyComposer ? (
-              <div
-                onDragOver={(e) => {
-                  if (e.dataTransfer?.types?.includes("Files")) {
-                    e.preventDefault();
-                    setIsDraggingOver(true);
-                  }
-                }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setIsDraggingOver(false);
-                  }
-                }}
-                onDrop={(e) => {
-                  const files = extractMediaFilesFromDataTransfer(e.dataTransfer);
-                  setIsDraggingOver(false);
-                  if (files.length > 0) {
-                    e.preventDefault();
-                    void uploadFiles(files);
-                  }
-                }}
-                className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-3"
-              >
-                <div className="relative">
-                  <textarea
-                    ref={replyTextareaRef}
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    onPaste={(e) => {
-                      const files = extractMediaFilesFromDataTransfer(
-                        e.clipboardData,
-                      );
-                      if (files.length > 0) {
-                        e.preventDefault();
-                        void uploadFiles(files);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return;
-                      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                        e.preventDefault();
-                        void handleSendReply(selectedIssue.id);
-                      }
-                    }}
-                    rows={3}
-                    placeholder="Reply to agent, or paste/drop an image or video... (Ctrl+Enter to send)"
-                    className={`block w-full text-sm p-3.5 pr-20 bg-transparent border rounded-2xl focus:outline-none transition-colors ${
-                      isDraggingOver
-                        ? "border-black dark:border-white bg-neutral-50/70 dark:bg-[#141414]"
-                        : "border-neutral-200 dark:border-neutral-800 focus:border-black dark:focus:border-white"
-                    }`}
-                  />
-                  <div className="absolute right-2.5 bottom-2.5 flex items-center gap-0.5">
-                    <MediaAttachButton
-                      onFilesSelected={uploadFiles}
-                      disabled={busy}
-                      uploading={isUploading}
-                    />
-                    <VoiceInputButton
-                      key={selectedIssue.id}
-                      value={replyText}
-                      onChange={setReplyText}
-                      inputRef={replyTextareaRef}
-                      disabled={busy}
-                      ariaLabel="Dictate reply"
-                    />
-                  </div>
-                </div>
-                {replyMediaRefs.length > 0 && (
-                  <div className="flex items-center flex-wrap gap-2">
-                    {replyMediaRefs.map((ref, idx) => (
-                      <div
-                        key={`${ref.mediaId}-${idx}`}
-                        className="group relative inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#141414] overflow-hidden pr-1"
-                      >
-                        {ref.kind === "image" ? (
-                          <img
-                            src={ref.url}
-                            alt={ref.alt}
-                            className="w-12 h-12 object-cover"
-                          />
-                        ) : (
-                          <div className="px-2.5 py-2 inline-flex items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300 max-w-[180px]">
-                            {ref.kind === "video" ? (
-                              <Film className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
-                            ) : (
-                              <FileAudio className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
-                            )}
-                            <span className="truncate">{ref.alt || ref.kind}</span>
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setReplyText((curr) =>
-                              replaceFirstExact(curr, ref.fullMatch, ""),
-                            )
-                          }
-                          title="Remove attachment"
-                          aria-label="Remove attachment"
-                          className={`${
-                            ref.kind === "image"
-                              ? "absolute top-1 right-1 p-0.5 rounded-full bg-black/65 text-white opacity-90 hover:opacity-100"
-                              : "p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white"
-                          } cursor-pointer transition-opacity`}
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {uploadError && (
-                  <p className="text-xs text-red-600 dark:text-red-400">
-                    {uploadError}
-                  </p>
-                )}
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <AssignBackCheckbox
-                    checked={reassignToClaire}
-                    onChange={setReassignToClaire}
-                  />
-
-                  <div className="flex items-center gap-2">
-                    {canAcknowledge && onAcknowledge && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onAcknowledge(selectedIssue.id);
-                            onSelectIssueNumber(null);
-                          }}
-                          disabled={busy || isUploading}
-                          title="Acknowledge and remove from your queue without waking the agent"
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 hover:bg-black hover:text-white hover:border-black dark:hover:bg-white dark:hover:text-[#0a0a0a] dark:hover:border-white disabled:opacity-30 transition-colors cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          Acknowledge
-                        </button>
-                      )}
-                    {onCloseIssue && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCloseIssue(selectedIssue.id)}
-                        disabled={busy || isUploading}
-                        title="Close issue without waking the agent"
-                        className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
-                      >
-                        Close issue
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleSendReply(selectedIssue.id)}
-                      disabled={!replyText.trim() || busy || isUploading}
-                      className="px-4 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
-                    >
-                      {isUploading ? "Uploading…" : "Reply"}
-                    </button>
-                  </div>
-                </div>
-              </div>
-              ) : (
-                <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsReplyComposerOpen(true);
-                      requestAnimationFrame(() => {
-                        replyTextareaRef.current?.focus();
-                      });
-                    }}
-                    disabled={busy}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    Comment
-                  </button>
-
-                  <div className="flex items-center gap-2">
-                    {onCloseIssue && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCloseIssue(selectedIssue.id)}
-                        disabled={busy}
-                        title="Close issue without waking the agent"
-                        className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
-                      >
-                        Close issue
-                      </button>
-                    )}
-                    {onAcknowledge && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onAcknowledge(selectedIssue.id);
-                          onSelectIssueNumber(null);
-                        }}
-                        disabled={busy}
-                        title="Acknowledge and remove from your queue without waking the agent"
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-30 transition-opacity cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        Acknowledge
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )
-            ) : (
-              onReopenIssue && (
-                <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-3">
-                  <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                    This issue is closed.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleReopenIssue(selectedIssue.id)}
-                    disabled={busy}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    {busy ? "Reopening…" : "Reopen issue"}
-                  </button>
-                </div>
-              )
-            ))}
+            {!isMobile && (
+              <IssueReplyComposer
+                ref={composerRef}
+                projectId={projectId}
+                issueId={selectedIssue.id}
+                issueStatus={selectedIssue.status}
+                variant="desktop"
+                busy={busy}
+                canAcknowledge={canAcknowledge}
+                draftRef={replyDraftRef}
+                reassignToClaireRef={reassignToClaireRef}
+                onUploadingChange={setIsUploading}
+                onSendReply={handleComposerSendReply}
+                onAcknowledge={
+                  onAcknowledge ? handleComposerAcknowledge : undefined
+                }
+                onCloseIssue={
+                  onCloseIssue ? handleComposerCloseIssue : undefined
+                }
+                onReopenIssue={
+                  onReopenIssue ? handleComposerReopenIssue : undefined
+                }
+              />
+            )}
             </div>
           </div>
 
