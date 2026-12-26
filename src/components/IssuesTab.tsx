@@ -67,6 +67,7 @@ import {
 } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
 import { Markdown } from "./Markdown";
+import { MediaGalleryProvider } from "./MediaBlock";
 import { MediaAttachButton } from "./MediaAttachButton";
 import { SnoozeIssueModal } from "./SnoozeIssueModal";
 import { VoiceInputButton } from "./VoiceInputButton";
@@ -2061,9 +2062,11 @@ export const IssuesTab = ({
               }
 
               return (
-                <div className="space-y-3 pt-4 border-t border-neutral-100 dark:border-neutral-800/80">
-                  {items}
-                </div>
+                <MediaGalleryProvider resetKey={selectedIssue.id}>
+                  <div className="space-y-3 pt-4 border-t border-neutral-100 dark:border-neutral-800/80">
+                    {items}
+                  </div>
+                </MediaGalleryProvider>
               );
             })()}
 

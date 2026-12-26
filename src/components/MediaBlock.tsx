@@ -1,16 +1,136 @@
-import { useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
-import { Download, FileAudio, ImageOff, Maximize2, X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileAudio,
+  ImageOff,
+  Maximize2,
+  X,
+} from "lucide-react";
 import {
   classifyMediaUrlKind,
   isMeaningfulMediaCaption,
   isSafeMediaSrc,
   parseProjectMediaUrl,
+  resolveLightboxKeyAction,
+  sortGalleryEntries,
+  stepGalleryIndex,
+  type LightboxImageItem,
 } from "../lib/media";
 
-interface MediaLightboxProps {
+interface RegisteredGalleryEntry {
+  id: string;
   src: string;
   alt?: string | null;
+  order: number;
+  getElement: () => HTMLElement | null;
+}
+
+interface MediaGalleryContextValue {
+  register: (entry: Omit<RegisteredGalleryEntry, "order">) => () => void;
+  open: (id: string) => void;
+}
+
+const MediaGalleryContext = createContext<MediaGalleryContextValue | null>(null);
+
+export const useMediaGallery = () => useContext(MediaGalleryContext);
+
+export const MediaGalleryProvider = ({
+  resetKey,
+  children,
+}: {
+  resetKey?: string | number;
+  children: ReactNode;
+}) => {
+  const entriesRef = useRef<Map<string, RegisteredGalleryEntry>>(new Map());
+  const nextOrderRef = useRef(0);
+  const [lightbox, setLightbox] = useState<{
+    items: LightboxImageItem[];
+    index: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setLightbox(null);
+  }, [resetKey]);
+
+  const handleClose = useCallback(() => setLightbox(null), []);
+  const handleStep = useCallback((delta: number) => {
+    setLightbox((prev) =>
+      prev
+        ? {
+            ...prev,
+            index: stepGalleryIndex(prev.index, delta, prev.items.length),
+          }
+        : null,
+    );
+  }, []);
+
+  const value = useMemo<MediaGalleryContextValue>(
+    () => ({
+      register: (entry) => {
+        const existing = entriesRef.current.get(entry.id);
+        const order = existing ? existing.order : nextOrderRef.current++;
+        entriesRef.current.set(entry.id, { ...entry, order });
+        return () => {
+          entriesRef.current.delete(entry.id);
+        };
+      },
+      open: (id) => {
+        const sorted = sortGalleryEntries(
+          Array.from(entriesRef.current.values()).map((entry) => ({
+            id: entry.id,
+            src: entry.src,
+            alt: entry.alt,
+            order: entry.order,
+            element: entry.getElement(),
+          })),
+        );
+        const items: LightboxImageItem[] = sorted.map(
+          ({ id: itemId, src, alt }) => ({
+            id: itemId,
+            src,
+            alt,
+          }),
+        );
+        const index = items.findIndex((item) => item.id === id);
+        if (index < 0 || items.length === 0) return;
+        setLightbox({ items, index });
+      },
+    }),
+    [],
+  );
+
+  return (
+    <MediaGalleryContext.Provider value={value}>
+      {children}
+      {lightbox && (
+        <MediaLightbox
+          items={lightbox.items}
+          index={lightbox.index}
+          onStep={handleStep}
+          onClose={handleClose}
+        />
+      )}
+    </MediaGalleryContext.Provider>
+  );
+};
+
+interface MediaLightboxProps {
+  items: readonly LightboxImageItem[];
+  index: number;
+  onStep?: (delta: number) => void;
   onClose: () => void;
 }
 
@@ -21,33 +141,68 @@ const buildDownloadHref = (src: string): string => {
   return src;
 };
 
-export const MediaLightbox = ({ src, alt, onClose }: MediaLightboxProps) => {
+export const MediaLightbox = ({
+  items,
+  index,
+  onStep,
+  onClose,
+}: MediaLightboxProps) => {
+  const hasMultiple = items.length > 1 && Boolean(onStep);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
+      const action = resolveLightboxKeyAction(e, hasMultiple ? items.length : 1);
+      if (!action) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (action === "close") {
         onClose();
+      } else if (action === "prev") {
+        onStep?.(-1);
+      } else if (action === "next") {
+        onStep?.(1);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onClose]);
+  }, [onClose, onStep, hasMultiple, items.length]);
 
-  const caption = isMeaningfulMediaCaption(alt) ? alt?.trim() : null;
-  const downloadHref = buildDownloadHref(src);
+  if (items.length === 0) return null;
+
+  const safeIndex = Math.max(0, Math.min(items.length - 1, index));
+  const current = items[safeIndex];
+  const caption = isMeaningfulMediaCaption(current.alt)
+    ? current.alt?.trim()
+    : null;
+  const downloadHref = buildDownloadHref(current.src);
 
   const node = (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={caption || "Image preview"}
+      aria-label={
+        caption ||
+        (hasMultiple
+          ? `Image preview (${safeIndex + 1} of ${items.length})`
+          : "Image preview")
+      }
       onClick={(e) => {
         e.stopPropagation();
         onClose();
       }}
-      className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 sm:p-8"
+      className={`fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 ${
+        hasMultiple ? "sm:px-16 sm:py-8" : "sm:p-8"
+      }`}
     >
+      {hasMultiple && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-4 left-4 px-2.5 py-1 rounded-full bg-white/10 text-white/90 font-mono text-xs tabular-nums select-none"
+        >
+          {safeIndex + 1} / {items.length}
+        </div>
+      )}
+
       <div
         onClick={(e) => e.stopPropagation()}
         className="absolute top-4 right-4 flex items-center gap-2"
@@ -74,9 +229,39 @@ export const MediaLightbox = ({ src, alt, onClose }: MediaLightboxProps) => {
         </button>
       </div>
 
+      {hasMultiple && (
+        <>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onStep?.(-1);
+            }}
+            title="Previous image (←)"
+            aria-label="Previous image"
+            className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-black/50 hover:bg-black/75 sm:bg-white/10 sm:hover:bg-white/20 text-white transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onStep?.(1);
+            }}
+            title="Next image (→)"
+            aria-label="Next image"
+            className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-black/50 hover:bg-black/75 sm:bg-white/10 sm:hover:bg-white/20 text-white transition-colors cursor-pointer"
+          >
+            <ChevronRight className="w-5 h-5" />
+          </button>
+        </>
+      )}
+
       <img
-        src={src}
-        alt={alt || ""}
+        key={current.id}
+        src={current.src}
+        alt={current.alt || ""}
         onClick={(e) => e.stopPropagation()}
         className="max-w-full max-h-[84vh] object-contain rounded-xl shadow-2xl select-none"
       />
@@ -112,13 +297,31 @@ export const MediaBlock = ({
   variant = "compact",
   inline = false,
 }: MediaBlockProps) => {
+  const gallery = useContext(MediaGalleryContext);
+  const instanceId = useId();
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
 
-  if (!src || !isSafeMediaSrc(src)) return null;
+  const cleanSrc = src && isSafeMediaSrc(src) ? src.trim() : null;
+  const kind = cleanSrc ? classifyMediaUrlKind(cleanSrc, mimeType) : null;
 
-  const cleanSrc = src.trim();
-  const kind = classifyMediaUrlKind(cleanSrc, mimeType);
+  useEffect(() => {
+    setLoadFailed(false);
+  }, [cleanSrc]);
+
+  useEffect(() => {
+    if (!gallery || !cleanSrc || kind !== "image" || loadFailed) return;
+    return gallery.register({
+      id: instanceId,
+      src: cleanSrc,
+      alt,
+      getElement: () => buttonRef.current,
+    });
+  }, [gallery, instanceId, cleanSrc, kind, alt, loadFailed]);
+
+  if (!cleanSrc || !kind) return null;
+
   const caption = isMeaningfulMediaCaption(alt) ? alt?.trim() ?? null : null;
   const Wrapper = inline ? "span" : "div";
 
@@ -219,10 +422,15 @@ export const MediaBlock = ({
           </span>
         ) : (
           <button
+            ref={buttonRef}
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setLightboxOpen(true);
+              if (gallery) {
+                gallery.open(instanceId);
+              } else {
+                setLightboxOpen(true);
+              }
             }}
             title="View full size"
             className="group relative block w-full text-left cursor-zoom-in focus:outline-none"
@@ -251,10 +459,10 @@ export const MediaBlock = ({
           </span>
         )}
       </Wrapper>
-      {lightboxOpen && (
+      {!gallery && lightboxOpen && (
         <MediaLightbox
-          src={cleanSrc}
-          alt={alt}
+          items={[{ id: instanceId, src: cleanSrc, alt }]}
+          index={0}
           onClose={() => setLightboxOpen(false)}
         />
       )}

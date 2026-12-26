@@ -10,7 +10,7 @@ import { buildIssuePath } from "../lib/urls";
 import { DIAGRAM_LANG_RE } from "../lib/diagramSpec";
 import { MODEL_LANG_RE } from "../lib/modelSpec";
 import { DiagramBlock } from "./DiagramBlock";
-import { MediaBlock } from "./MediaBlock";
+import { MediaBlock, MediaGalleryProvider, useMediaGallery } from "./MediaBlock";
 import { MetricWidget } from "./MetricWidget";
 import { ModelBlock } from "./ModelBlock";
 
@@ -411,7 +411,8 @@ export const Markdown = ({
     [],
   );
 
-  return (
+  const parentGallery = useMediaGallery();
+  const markdownNode = (
     <div
       className={
         isDoc
@@ -424,4 +425,9 @@ export const Markdown = ({
       </ReactMarkdown>
     </div>
   );
+
+  if (parentGallery) {
+    return markdownNode;
+  }
+  return <MediaGalleryProvider>{markdownNode}</MediaGalleryProvider>;
 };

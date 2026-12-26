@@ -14,6 +14,9 @@ import {
   parseImageDimensions,
   parseProjectMediaUrl,
   replaceFirstExact,
+  resolveLightboxKeyAction,
+  sortGalleryEntries,
+  stepGalleryIndex,
 } from "../src/lib/media";
 import {
   sanitizeHighlightInput,
@@ -909,5 +912,58 @@ describe("highlights, projectState, emailMarkdown, commandPalette, and CLI media
     });
     expect(sniffCliMediaMime(makePngBytes(), "shot.bin")).toBe("image/png");
     expect(sniffCliMediaMime(makeWebmBytes(), "note.weba")).toBe("audio/webm");
+  });
+
+  it("handles lightbox gallery stepping, DOM ordering, and keyboard navigation actions", () => {
+    expect(stepGalleryIndex(0, 1, 3)).toBe(1);
+    expect(stepGalleryIndex(2, 1, 3)).toBe(0);
+    expect(stepGalleryIndex(0, -1, 3)).toBe(2);
+    expect(stepGalleryIndex(1, -1, 3)).toBe(0);
+    expect(stepGalleryIndex(0, 1, 1)).toBe(0);
+    expect(stepGalleryIndex(0, 1, 0)).toBe(-1);
+    expect(stepGalleryIndex(99, 1, 3)).toBe(1);
+
+    // Simulate DOM order [c, a, b] even when mounted in order [a, b, c]
+    const domRank = new Map<object, number>();
+    const makeEl = (rank: number) => {
+      const el = {
+        compareDocumentPosition(other: unknown): number {
+          const otherRank = domRank.get(other as object);
+          if (otherRank === undefined) return 1; // disconnected
+          if (otherRank > rank) return 4; // following
+          if (otherRank < rank) return 2; // preceding
+          return 0;
+        },
+      };
+      domRank.set(el, rank);
+      return el;
+    };
+    const elA = makeEl(1);
+    const elB = makeEl(2);
+    const elC = makeEl(0);
+    const sorted = sortGalleryEntries([
+      { id: "a", order: 0, element: elA },
+      { id: "b", order: 1, element: elB },
+      { id: "c", order: 2, element: elC },
+    ]);
+    expect(sorted.map((item) => item.id)).toEqual(["c", "a", "b"]);
+
+    // Falls back to registration order when elements are missing or disconnected
+    const fallback = sortGalleryEntries([
+      { id: "second", order: 2, element: null },
+      { id: "first", order: 1, element: null },
+    ]);
+    expect(fallback.map((item) => item.id)).toEqual(["first", "second"]);
+
+    expect(resolveLightboxKeyAction({ key: "Escape" }, 1)).toBe("close");
+    expect(resolveLightboxKeyAction({ key: "Escape" }, 3)).toBe("close");
+    expect(resolveLightboxKeyAction({ key: "ArrowRight" }, 3)).toBe("next");
+    expect(resolveLightboxKeyAction({ key: "ArrowLeft" }, 3)).toBe("prev");
+    expect(resolveLightboxKeyAction({ key: "ArrowRight" }, 1)).toBeNull();
+    expect(resolveLightboxKeyAction({ key: "ArrowLeft" }, 1)).toBeNull();
+    expect(resolveLightboxKeyAction({ key: "ArrowLeft", metaKey: true }, 3)).toBeNull();
+    expect(resolveLightboxKeyAction({ key: "ArrowRight", ctrlKey: true }, 3)).toBeNull();
+    expect(resolveLightboxKeyAction({ key: "ArrowLeft", altKey: true }, 3)).toBeNull();
+    expect(resolveLightboxKeyAction({ key: "Enter" }, 3)).toBeNull();
   });
 });

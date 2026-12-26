@@ -605,3 +605,66 @@ export const extractMediaFilesFromDataTransfer = (
   }
   return files;
 };
+
+export interface LightboxImageItem {
+  id: string;
+  src: string;
+  alt?: string | null;
+}
+
+export const stepGalleryIndex = (
+  currentIndex: number,
+  delta: number,
+  length: number,
+): number => {
+  if (length <= 0) return -1;
+  const base =
+    Number.isInteger(currentIndex) && currentIndex >= 0 && currentIndex < length
+      ? currentIndex
+      : 0;
+  return (((base + delta) % length) + length) % length;
+};
+
+export const sortGalleryEntries = <
+  E extends { compareDocumentPosition(other: E): number },
+  T extends { id: string; order: number; element?: E | null },
+>(
+  entries: readonly T[],
+): T[] => {
+  return [...entries].sort((a, b) => {
+    const elA = a.element;
+    const elB = b.element;
+    if (
+      elA &&
+      elB &&
+      elA !== elB &&
+      typeof elA.compareDocumentPosition === "function"
+    ) {
+      const pos = elA.compareDocumentPosition(elB);
+      // Ignore DOCUMENT_POSITION_DISCONNECTED (1); otherwise FOLLOWING (4) / PRECEDING (2).
+      if (!(pos & 1)) {
+        if (pos & 4) return -1;
+        if (pos & 2) return 1;
+      }
+    }
+    return a.order - b.order;
+  });
+};
+
+export const resolveLightboxKeyAction = (
+  event: {
+    key: string;
+    metaKey?: boolean;
+    ctrlKey?: boolean;
+    altKey?: boolean;
+  },
+  itemCount: number,
+): "close" | "prev" | "next" | null => {
+  if (event.key === "Escape") return "close";
+  if (itemCount <= 1 || event.metaKey || event.ctrlKey || event.altKey) {
+    return null;
+  }
+  if (event.key === "ArrowLeft") return "prev";
+  if (event.key === "ArrowRight") return "next";
+  return null;
+};

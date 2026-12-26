@@ -39,6 +39,7 @@ import { extractMediaFilesFromDataTransfer } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
 import { DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
+import { MediaGalleryProvider } from "./MediaBlock";
 import { MediaAttachButton } from "./MediaAttachButton";
 import { NextWakeupBadge } from "./NextWakeupBadge";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
@@ -485,18 +486,20 @@ export const DocumentPane = ({
                 )}
 
                 {activePage.bodyMarkdown && (
-                  <Markdown
-                    content={activePage.bodyMarkdown}
-                    size="doc"
-                    projectId={projectId}
-                    projectSlug={projectSlug}
-                    issues={issues}
-                    onOpenIssueNumber={onOpenIssueNumber}
-                    onDocLinkClick={handleDocLinkJump}
-                    canResolveDocLink={(target) =>
-                      Boolean(resolveDocPage(graph, target))
-                    }
-                  />
+                  <MediaGalleryProvider resetKey={activePage.id}>
+                    <Markdown
+                      content={activePage.bodyMarkdown}
+                      size="doc"
+                      projectId={projectId}
+                      projectSlug={projectSlug}
+                      issues={issues}
+                      onOpenIssueNumber={onOpenIssueNumber}
+                      onDocLinkClick={handleDocLinkJump}
+                      canResolveDocLink={(target) =>
+                        Boolean(resolveDocPage(graph, target))
+                      }
+                    />
+                  </MediaGalleryProvider>
                 )}
               </article>
             ) : null}
