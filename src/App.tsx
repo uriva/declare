@@ -55,9 +55,13 @@ import {
   isAssignedToOwner,
   isInUserQueue,
   reconcileAssignedIssuesWithPendingAcknowledges,
+  reconcileAssignedIssuesWithPendingSnoozes,
   reconcileDetailWithPendingAcknowledges,
+  reconcileDetailWithPendingSnoozes,
   reconcileProjectsWithPendingAcknowledges,
+  reconcileProjectsWithPendingSnoozes,
   type PendingIssueAcknowledge,
+  type PendingIssueSnooze,
 } from "./lib/issues";
 import { isRunActive } from "./lib/runs";
 import {
@@ -297,6 +301,7 @@ export const App = () => {
   const pendingAcknowledgesRef = useRef<Map<string, PendingIssueAcknowledge>>(
     new Map(),
   );
+  const pendingSnoozesRef = useRef<Map<string, PendingIssueSnooze>>(new Map());
   const optimisticReplySeqRef = useRef(0);
   const projectMutationVersionRef = useRef<Map<string, number>>(new Map());
   const projectsMutationVersionRef = useRef(0);
@@ -452,14 +457,23 @@ export const App = () => {
       return;
     }
     const rawAssignedIssues = res.assignedIssues ?? [];
-    const nextAssignedIssues = reconcileAssignedIssuesWithPendingAcknowledges(
+    const assignedAfterAck = reconcileAssignedIssuesWithPendingAcknowledges(
       rawAssignedIssues,
       pendingAcknowledgesRef.current.values(),
     );
-    const nextProjects = reconcileProjectsWithPendingAcknowledges(
+    const projectsAfterAck = reconcileProjectsWithPendingAcknowledges(
       res.projects,
       rawAssignedIssues,
       pendingAcknowledgesRef.current.values(),
+    );
+    const nextAssignedIssues = reconcileAssignedIssuesWithPendingSnoozes(
+      assignedAfterAck,
+      pendingSnoozesRef.current.values(),
+    );
+    const nextProjects = reconcileProjectsWithPendingSnoozes(
+      projectsAfterAck,
+      assignedAfterAck,
+      pendingSnoozesRef.current.values(),
     );
     const pendingRef = pendingProjectRef.current;
     const matchedPending = pendingRef
@@ -678,13 +692,16 @@ export const App = () => {
       ) {
         return;
       }
-      const data = reconcileDetailWithPendingAcknowledges(
-        reconcileDetailWithPendingReplies(
-          rawData,
-          pendingRepliesRef.current.values(),
+      const data = reconcileDetailWithPendingSnoozes(
+        reconcileDetailWithPendingAcknowledges(
+          reconcileDetailWithPendingReplies(
+            rawData,
+            pendingRepliesRef.current.values(),
+          ),
+          pendingAcknowledgesRef.current.values(),
+          userEmailRef.current,
         ),
-        pendingAcknowledgesRef.current.values(),
-        userEmailRef.current,
+        pendingSnoozesRef.current.values(),
       );
       detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
       if (selectedIdRef.current && selectedIdRef.current !== id) {
@@ -728,13 +745,16 @@ export const App = () => {
           ) {
             return;
           }
-          const data = reconcileDetailWithPendingAcknowledges(
-            reconcileDetailWithPendingReplies(
-              rawData,
-              pendingRepliesRef.current.values(),
+          const data = reconcileDetailWithPendingSnoozes(
+            reconcileDetailWithPendingAcknowledges(
+              reconcileDetailWithPendingReplies(
+                rawData,
+                pendingRepliesRef.current.values(),
+              ),
+              pendingAcknowledgesRef.current.values(),
+              userEmailRef.current,
             ),
-            pendingAcknowledgesRef.current.values(),
-            userEmailRef.current,
+            pendingSnoozesRef.current.values(),
           );
           detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
         })
@@ -1411,6 +1431,13 @@ export const App = () => {
   const handleSnoozeIssue = useCallback(
     (projectId: string, issueId: string, snoozedUntil: number) => {
       const now = Date.now();
+      const pendingEntry: PendingIssueSnooze = {
+        projectId,
+        issueId,
+        snoozedUntil,
+        updatedAt: now,
+      };
+      pendingSnoozesRef.current.set(issueId, pendingEntry);
       projectMutationVersionRef.current.set(
         projectId,
         (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
@@ -1474,6 +1501,9 @@ export const App = () => {
             (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
           );
           projectsMutationVersionRef.current += 1;
+          if (pendingSnoozesRef.current.get(issueId) === pendingEntry) {
+            pendingSnoozesRef.current.delete(issueId);
+          }
         })
         .catch((err) => {
           projectMutationVersionRef.current.set(
@@ -1481,6 +1511,9 @@ export const App = () => {
             (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
           );
           projectsMutationVersionRef.current += 1;
+          if (pendingSnoozesRef.current.get(issueId) === pendingEntry) {
+            pendingSnoozesRef.current.delete(issueId);
+          }
           flash(
             err instanceof Error ? err.message : "Failed to snooze issue",
           );
@@ -1498,6 +1531,14 @@ export const App = () => {
 
   const handleUnsnoozeIssue = useCallback(
     (projectId: string, issueId: string) => {
+      const now = Date.now();
+      const pendingEntry: PendingIssueSnooze = {
+        projectId,
+        issueId,
+        snoozedUntil: null,
+        updatedAt: now,
+      };
+      pendingSnoozesRef.current.set(issueId, pendingEntry);
       projectMutationVersionRef.current.set(
         projectId,
         (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
@@ -1524,6 +1565,14 @@ export const App = () => {
       void api
         .unsnoozeIssue(projectId, issueId)
         .then(() => {
+          projectMutationVersionRef.current.set(
+            projectId,
+            (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+          );
+          projectsMutationVersionRef.current += 1;
+          if (pendingSnoozesRef.current.get(issueId) === pendingEntry) {
+            pendingSnoozesRef.current.delete(issueId);
+          }
           void loadProjects().catch(() => {});
           if (
             selectedIdRef.current === projectId &&
@@ -1533,6 +1582,14 @@ export const App = () => {
           }
         })
         .catch((err) => {
+          projectMutationVersionRef.current.set(
+            projectId,
+            (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+          );
+          projectsMutationVersionRef.current += 1;
+          if (pendingSnoozesRef.current.get(issueId) === pendingEntry) {
+            pendingSnoozesRef.current.delete(issueId);
+          }
           flash(
             err instanceof Error ? err.message : "Failed to unsnooze issue",
           );
@@ -2553,6 +2610,7 @@ export const App = () => {
     prefetchInFlightRef.current.clear();
     pendingRepliesRef.current.clear();
     pendingAcknowledgesRef.current.clear();
+    pendingSnoozesRef.current.clear();
     projectMutationVersionRef.current.clear();
     projectsMutationVersionRef.current += 1;
     setAuthState("anon");

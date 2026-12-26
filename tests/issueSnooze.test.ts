@@ -8,6 +8,9 @@ import {
   filterAndSortIssues,
   isInUserQueue,
   isSnoozedForViewer,
+  reconcileAssignedIssuesWithPendingSnoozes,
+  reconcileDetailWithPendingSnoozes,
+  reconcileProjectsWithPendingSnoozes,
 } from "../src/lib/issues";
 import {
   buildSnoozePresets,
@@ -15,7 +18,13 @@ import {
   toDateTimeLocalValue,
 } from "../src/lib/snooze";
 import { computeIssueUnread } from "../src/lib/unread";
-import type { Issue } from "../src/types";
+import type {
+  AssignedIssueSummary,
+  Issue,
+  Project,
+  ProjectDetail,
+  ProjectSummary,
+} from "../src/types";
 
 const makeIssue = (overrides: Partial<Issue> = {}): Issue => ({
   id: "iss_1",
@@ -240,5 +249,181 @@ describe("issue snooze backend store & permissions", () => {
       userEmail: "owner@example.com",
     });
     expect(snoozes.has("owner@example.com::iss_1")).toBe(false);
+  });
+});
+
+describe("pending snooze reconciliation against stale polls", () => {
+  const project: Project = {
+    id: "prj_1",
+    slug: "demo",
+    name: "Demo",
+    ownerEmail: "owner@example.com",
+    status: "active",
+    repoSlug: null,
+    githubWebhookSecret: "",
+    claireBotId: null,
+    claireChatLink: null,
+    claireConversationsLink: null,
+    claireViewChatGroupId: null,
+    maxOpenIssues: 10,
+    maxHumanIssues: 5,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+  };
+
+  it("keeps an in-flight snoozed issue hidden when a stale poll returns before POST /snooze finishes", () => {
+    const now = Date.now();
+    const snoozedUntil = now + 3_600_000;
+    const staleOpenIssue = makeIssue({
+      id: "iss_1",
+      number: 1,
+      snoozedUntil: null,
+      isUnread: true,
+      lastReadAt: null,
+    });
+    const otherIssue = makeIssue({
+      id: "iss_2",
+      number: 2,
+      snoozedUntil: null,
+      isUnread: true,
+    });
+    const closedIssue = makeIssue({
+      id: "iss_3",
+      number: 3,
+      status: "closed",
+      snoozedUntil: null,
+    });
+
+    const detail: ProjectDetail = {
+      project,
+      viewerRole: "admin",
+      members: [],
+      versions: [],
+      issues: [staleOpenIssue, otherIssue, closedIssue],
+      secrets: [],
+      runs: [],
+      events: [],
+      movieHighlights: [],
+    };
+    const pending = [
+      { projectId: project.id, issueId: "iss_1", snoozedUntil, updatedAt: now },
+      { projectId: project.id, issueId: "iss_3", snoozedUntil, updatedAt: now },
+    ];
+
+    const reconciledDetail = reconcileDetailWithPendingSnoozes(
+      detail,
+      pending,
+      now,
+    );
+    expect(reconciledDetail.issues[0].snoozedUntil).toBe(snoozedUntil);
+    expect(reconciledDetail.issues[0].isUnread).toBe(false);
+    expect(reconciledDetail.issues[0].lastReadAt).toBe(now);
+    // Closed issues are never re-snoozed
+    expect(reconciledDetail.issues[2].snoozedUntil).toBeNull();
+    // Hidden immediately from "Assigned to you" queue
+    expect(
+      filterAndSortIssues(
+        reconciledDetail.issues,
+        "mine",
+        "owner@example.com",
+      ).map((i) => i.id),
+    ).toEqual(["iss_2"]);
+
+    const rawAssigned: AssignedIssueSummary[] = [
+      {
+        id: "iss_1",
+        projectId: project.id,
+        projectSlug: project.slug,
+        projectName: project.name,
+        number: 1,
+        title: staleOpenIssue.title,
+        kind: "goal_blocker",
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        isUnread: true,
+      },
+      {
+        id: "iss_2",
+        projectId: project.id,
+        projectSlug: project.slug,
+        projectName: project.name,
+        number: 2,
+        title: otherIssue.title,
+        kind: "goal_blocker",
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        isUnread: true,
+      },
+    ];
+    expect(
+      reconcileAssignedIssuesWithPendingSnoozes(rawAssigned, pending, now).map(
+        (i) => i.id,
+      ),
+    ).toEqual(["iss_2"]);
+
+    const projects: ProjectSummary[] = [
+      {
+        ...project,
+        latestVersion: 1,
+        openIssuesCount: 2,
+        humanIssuesCount: 2,
+        unreadIssuesCount: 2,
+        viewerRole: "admin",
+      },
+    ];
+    expect(
+      reconcileProjectsWithPendingSnoozes(
+        projects,
+        rawAssigned,
+        pending,
+        now,
+      )[0].unreadIssuesCount,
+    ).toBe(1);
+  });
+
+  it("clears stale snoozedUntil on pending unsnooze and ignores expired pending snoozes", () => {
+    const now = 50_000;
+    const staleSnoozed = makeIssue({
+      id: "iss_1",
+      number: 1,
+      snoozedUntil: now + 3_600_000,
+    });
+    const active = makeIssue({
+      id: "iss_2",
+      number: 2,
+      snoozedUntil: null,
+    });
+    const detail: ProjectDetail = {
+      project,
+      viewerRole: "admin",
+      members: [],
+      versions: [],
+      issues: [staleSnoozed, active],
+      secrets: [],
+      runs: [],
+      events: [],
+      movieHighlights: [],
+    };
+
+    const reconciled = reconcileDetailWithPendingSnoozes(
+      detail,
+      [
+        {
+          projectId: project.id,
+          issueId: "iss_1",
+          snoozedUntil: null,
+          updatedAt: now,
+        },
+        {
+          projectId: project.id,
+          issueId: "iss_2",
+          snoozedUntil: now - 1_000,
+          updatedAt: now - 2_000,
+        },
+      ],
+      now,
+    );
+    expect(reconciled.issues[0].snoozedUntil).toBeNull();
+    expect(reconciled.issues[1].snoozedUntil).toBeNull();
   });
 });

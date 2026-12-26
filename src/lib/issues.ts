@@ -329,3 +329,125 @@ export const reconcileProjectsWithPendingAcknowledges = (
     };
   });
 };
+
+export interface PendingIssueSnooze {
+  projectId: string;
+  issueId: string;
+  snoozedUntil: number | null;
+  updatedAt: number;
+}
+
+const indexPendingSnoozes = (
+  pendingSnoozes: Iterable<PendingIssueSnooze>,
+  projectId?: string,
+): Map<string, PendingIssueSnooze> => {
+  const byIssue = new Map<string, PendingIssueSnooze>();
+  for (const pending of pendingSnoozes) {
+    if (projectId && pending.projectId !== projectId) continue;
+    const prev = byIssue.get(pending.issueId);
+    if (!prev || pending.updatedAt >= prev.updatedAt) {
+      byIssue.set(pending.issueId, pending);
+    }
+  }
+  return byIssue;
+};
+
+export const reconcileDetailWithPendingSnoozes = (
+  detail: ProjectDetail,
+  pendingSnoozes: Iterable<PendingIssueSnooze>,
+  now = Date.now(),
+): ProjectDetail => {
+  const byIssue = indexPendingSnoozes(pendingSnoozes, detail.project.id);
+  if (byIssue.size === 0) return detail;
+
+  let changed = false;
+  const nextIssues = detail.issues.map((issue) => {
+    const pending = byIssue.get(issue.id);
+    if (!pending || issue.status !== "open") return issue;
+
+    if (pending.snoozedUntil === null) {
+      if (issue.snoozedUntil == null) return issue;
+      changed = true;
+      return {
+        ...issue,
+        snoozedUntil: null,
+      };
+    }
+
+    if (pending.snoozedUntil <= now) return issue;
+    const nextLastReadAt = Math.max(
+      issue.lastReadAt ?? 0,
+      pending.updatedAt,
+      issue.updatedAt,
+    );
+    if (
+      issue.snoozedUntil === pending.snoozedUntil &&
+      issue.isUnread === false &&
+      issue.lastReadAt === nextLastReadAt
+    ) {
+      return issue;
+    }
+    changed = true;
+    return {
+      ...issue,
+      snoozedUntil: pending.snoozedUntil,
+      isUnread: false,
+      lastReadAt: nextLastReadAt,
+    };
+  });
+
+  return changed ? { ...detail, issues: nextIssues } : detail;
+};
+
+export const reconcileAssignedIssuesWithPendingSnoozes = (
+  assignedIssues: AssignedIssueSummary[],
+  pendingSnoozes: Iterable<PendingIssueSnooze>,
+  now = Date.now(),
+): AssignedIssueSummary[] => {
+  const byIssue = indexPendingSnoozes(pendingSnoozes);
+  if (byIssue.size === 0) return assignedIssues;
+
+  let changed = false;
+  const next = assignedIssues.filter((item) => {
+    const pending = byIssue.get(item.id);
+    if (!pending || pending.snoozedUntil == null || pending.snoozedUntil <= now) {
+      return true;
+    }
+    changed = true;
+    return false;
+  });
+  return changed ? next : assignedIssues;
+};
+
+export const reconcileProjectsWithPendingSnoozes = (
+  projects: ProjectSummary[],
+  assignedIssues: AssignedIssueSummary[],
+  pendingSnoozes: Iterable<PendingIssueSnooze>,
+  now = Date.now(),
+): ProjectSummary[] => {
+  const byIssue = indexPendingSnoozes(pendingSnoozes);
+  if (byIssue.size === 0) return projects;
+
+  const suppressedUnreadByProject = new Map<string, number>();
+  for (const item of assignedIssues) {
+    if (!item.isUnread) continue;
+    const pending = byIssue.get(item.id);
+    if (!pending || pending.snoozedUntil == null || pending.snoozedUntil <= now) {
+      continue;
+    }
+    suppressedUnreadByProject.set(
+      item.projectId,
+      (suppressedUnreadByProject.get(item.projectId) ?? 0) + 1,
+    );
+  }
+  if (suppressedUnreadByProject.size === 0) return projects;
+
+  return projects.map((p) => {
+    const delta = suppressedUnreadByProject.get(p.id) ?? 0;
+    if (delta <= 0) return p;
+    return {
+      ...p,
+      unreadIssuesCount: Math.max(0, p.unreadIssuesCount - delta),
+    };
+  });
+};
