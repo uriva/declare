@@ -598,7 +598,7 @@ export const ConnectAgentModal = ({
                     {showDetails && (
                       <div className="mt-2.5 space-y-2 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
                         <p>
-                          Requires{" "}
+                          Installs{" "}
                           <a
                             href="https://bun.sh"
                             target="_blank"
@@ -606,14 +606,9 @@ export const ConnectAgentModal = ({
                             className="underline"
                           >
                             bun
-                          </a>
-                          {installOs === "windows" && (
-                            <>
-                              {" "}
-                              (<code className="font-mono">irm bun.sh/install.ps1 | iex</code>)
-                            </>
-                          )}
-                          . <code className="font-mono">dcl watch</code> connects to all
+                          </a>{" "}
+                          automatically if needed.{" "}
+                          <code className="font-mono">dcl watch</code> connects to all
                           active projects and auto-detects{" "}
                           <code className="font-mono">agy</code>,{" "}
                           <code className="font-mono">claude</code>,{" "}

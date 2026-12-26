@@ -1507,6 +1507,7 @@ BASE_URL="\${DECLARE_INSTALL_BASE_URL:-${cleanOrigin}}"
 BIN_DIR="\${DECLARE_BIN_DIR:-\$HOME/.local/bin}"
 SHARE_DIR="\${DECLARE_SHARE_DIR:-\$HOME/.local/share/declare}"
 SKILL_DIR="\${DECLARE_SKILL_DIR:-\$HOME/.agents/skills/declare}"
+BUN_INSTALL_DIR="\${BUN_INSTALL:-\$HOME/.bun}"
 
 mkdir -p "\$BIN_DIR" "\$SHARE_DIR" "\$SKILL_DIR"
 
@@ -1521,6 +1522,8 @@ BUN_BIN="\${BUN_BIN:-}"
 if [ -z "\$BUN_BIN" ]; then
   if command -v bun >/dev/null 2>&1; then
     BUN_BIN="\$(command -v bun)"
+  elif [ -x "\${BUN_INSTALL:-\$HOME/.bun}/bin/bun" ]; then
+    BUN_BIN="\${BUN_INSTALL:-\$HOME/.bun}/bin/bun"
   elif [ -x "\$HOME/.bun/bin/bun" ]; then
     BUN_BIN="\$HOME/.bun/bin/bun"
   else
@@ -1534,23 +1537,96 @@ EOF
 
 chmod +x "\$BIN_DIR/dcl"
 
+has_bun() {
+  if [ -n "\${BUN_BIN:-}" ] && [ -x "\${BUN_BIN:-}" ]; then return 0; fi
+  if command -v bun >/dev/null 2>&1; then return 0; fi
+  if [ -x "\$BUN_INSTALL_DIR/bin/bun" ]; then return 0; fi
+  if [ -x "\$HOME/.bun/bin/bun" ]; then return 0; fi
+  return 1
+}
+
+if ! has_bun; then
+  echo ""
+  echo "bun not found — installing bun (https://bun.sh) ..."
+  if ! command -v bash >/dev/null 2>&1; then
+    echo "Error: bash is required to install bun automatically." >&2
+    echo "Install bun manually from https://bun.sh and then run dcl." >&2
+    exit 1
+  fi
+  BUN_INSTALL_SCRIPT="\$SHARE_DIR/.bun-install.\$\$.sh"
+  if ! curl -fsSL "\${DECLARE_BUN_INSTALL_URL:-https://bun.sh/install}" -o "\$BUN_INSTALL_SCRIPT" || ! bash "\$BUN_INSTALL_SCRIPT"; then
+    rm -f "\$BUN_INSTALL_SCRIPT"
+    echo "Error: failed to install bun automatically." >&2
+    echo "Install bun manually with: curl -fsSL https://bun.sh/install | bash" >&2
+    exit 1
+  fi
+  rm -f "\$BUN_INSTALL_SCRIPT"
+  if ! has_bun; then
+    echo "Error: bun installer finished, but bun binary was not found." >&2
+    echo "Install bun manually from https://bun.sh and then run dcl." >&2
+    exit 1
+  fi
+fi
+
 echo ""
 echo "Installed:"
 ${installedVersionLine}echo "  CLI:   \$BIN_DIR/dcl"
 echo "  Skill: \$SKILL_DIR/SKILL.md"
 
-if ! command -v bun >/dev/null 2>&1 && [ ! -x "\$HOME/.bun/bin/bun" ]; then
-  echo ""
-  echo "Note: bun is not installed yet. Install it first:"
-  echo "  curl -fsSL https://bun.sh/install | bash"
-fi
-
 case ":\${PATH:-}:" in
   *":\$BIN_DIR:"*) ;;
   *)
-    echo ""
-    echo "Add \$BIN_DIR to your PATH (e.g. in ~/.bashrc or ~/.zshrc):"
-    echo "  export PATH=\\"\$BIN_DIR:\\\$PATH\\""
+    PATH_EXPORT="export PATH=\\"\$BIN_DIR:\\\$PATH\\""
+    SHELL_RC=""
+    if [ "\${DECLARE_NO_MODIFY_PATH:-0}" != "1" ]; then
+      case "\${SHELL:-}" in
+        */zsh) SHELL_RC="\$HOME/.zshrc" ;;
+        */bash)
+          if [ -f "\$HOME/.bashrc" ]; then
+            SHELL_RC="\$HOME/.bashrc"
+          elif [ -f "\$HOME/.bash_profile" ]; then
+            SHELL_RC="\$HOME/.bash_profile"
+          else
+            SHELL_RC="\$HOME/.bashrc"
+          fi
+          ;;
+        *)
+          if [ "\$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+            SHELL_RC="\$HOME/.zshrc"
+          elif [ -f "\$HOME/.bashrc" ]; then
+            SHELL_RC="\$HOME/.bashrc"
+          elif [ -f "\$HOME/.profile" ]; then
+            SHELL_RC="\$HOME/.profile"
+          fi
+          ;;
+      esac
+    fi
+    if [ -n "\$SHELL_RC" ] && { [ -w "\$SHELL_RC" ] || { [ ! -e "\$SHELL_RC" ] && [ -w "\$HOME" ]; }; }; then
+      ALREADY_IN_RC=0
+      if [ -f "\$SHELL_RC" ]; then
+        if grep -F "\$BIN_DIR" "\$SHELL_RC" >/dev/null 2>&1; then
+          ALREADY_IN_RC=1
+        elif [ "\$BIN_DIR" = "\$HOME/.local/bin" ] && grep -F '.local/bin' "\$SHELL_RC" >/dev/null 2>&1; then
+          ALREADY_IN_RC=1
+        fi
+      fi
+      if [ "\$ALREADY_IN_RC" = "0" ]; then
+        {
+          echo ""
+          echo "# declare"
+          echo "\$PATH_EXPORT"
+        } >> "\$SHELL_RC"
+        echo ""
+        echo "Added \$BIN_DIR to \$SHELL_RC."
+      fi
+      echo ""
+      echo "To use dcl in this terminal now, run (or open a new terminal):"
+      echo "  \$PATH_EXPORT"
+    else
+      echo ""
+      echo "Add \$BIN_DIR to your PATH (e.g. in ~/.bashrc or ~/.zshrc):"
+      echo "  \$PATH_EXPORT"
+    fi
     ;;
 esac
 
@@ -1578,6 +1654,9 @@ $BaseUrl = if ($env:DECLARE_INSTALL_BASE_URL) { $env:DECLARE_INSTALL_BASE_URL.Tr
 $ShareDir = if ($env:DECLARE_SHARE_DIR) { $env:DECLARE_SHARE_DIR } else { Join-Path $env:LOCALAPPDATA "declare" }
 $BinDir = if ($env:DECLARE_BIN_DIR) { $env:DECLARE_BIN_DIR } else { Join-Path $ShareDir "bin" }
 $SkillDir = if ($env:DECLARE_SKILL_DIR) { $env:DECLARE_SKILL_DIR } else { Join-Path $env:USERPROFILE ".agents\\skills\\declare" }
+$BunInstallDir = if ($env:BUN_INSTALL) { $env:BUN_INSTALL } else { Join-Path $env:USERPROFILE ".bun" }
+$BunBinDir = Join-Path $BunInstallDir "bin"
+$BunExePath = Join-Path $BunBinDir "bun.exe"
 
 New-Item -ItemType Directory -Force -Path $ShareDir, $BinDir, $SkillDir | Out-Null
 
@@ -1596,6 +1675,10 @@ if %errorlevel%==0 (
   bun "%DCL_SCRIPT%" %*
   exit /b %errorlevel%
 )
+if not "%BUN_INSTALL%"=="" if exist "%BUN_INSTALL%\\bin\\bun.exe" (
+  "%BUN_INSTALL%\\bin\\bun.exe" "%DCL_SCRIPT%" %*
+  exit /b %errorlevel%
+)
 if exist "%USERPROFILE%\\.bun\\bin\\bun.exe" (
   "%USERPROFILE%\\.bun\\bin\\bun.exe" "%DCL_SCRIPT%" %*
   exit /b %errorlevel%
@@ -1606,6 +1689,29 @@ exit /b 1
 '@
 Set-Content -Path $ShimPath -Value $Shim -Encoding Ascii
 
+function Test-HasBun {
+  if (Get-Command bun -ErrorAction SilentlyContinue) { return $true }
+  if (Test-Path $BunExePath) { return $true }
+  if (Test-Path (Join-Path $env:USERPROFILE ".bun\\bin\\bun.exe")) { return $true }
+  return $false
+}
+
+if (-not (Test-HasBun)) {
+  Write-Host ""
+  Write-Host "bun not found - installing bun (https://bun.sh) ..."
+  $PrevPath = $env:Path
+  $BunInstallUrl = if ($env:DECLARE_BUN_INSTALL_URL) { $env:DECLARE_BUN_INSTALL_URL } else { "https://bun.sh/install.ps1" }
+  $BunScript = Invoke-RestMethod -UseBasicParsing -Uri $BunInstallUrl
+  & ([scriptblock]::Create($BunScript))
+  $env:Path = $PrevPath
+  if ((Test-Path $BunBinDir) -and (-not (($env:Path -split ";") -contains $BunBinDir))) {
+    $env:Path = "$BunBinDir;$env:Path"
+  }
+  if (-not (Test-HasBun)) {
+    throw "Failed to install bun automatically. Install it manually with: irm bun.sh/install.ps1 | iex"
+  }
+}
+
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $PathEntries = if ($UserPath) { $UserPath.Split(";") | Where-Object { $_ -ne "" } } else { @() }
 if (-not ($PathEntries -contains $BinDir)) {
@@ -1613,7 +1719,7 @@ if (-not ($PathEntries -contains $BinDir)) {
   [Environment]::SetEnvironmentVariable("Path", $NextPath, "User")
   Write-Host "Added $BinDir to your user PATH."
 }
-if (-not (($env:Path.Split(";")) -contains $BinDir)) {
+if (-not (($env:Path -split ";") -contains $BinDir)) {
   $env:Path = "$BinDir;$env:Path"
 }
 
@@ -1621,12 +1727,6 @@ Write-Host ""
 Write-Host "Installed:"
 ${installedVersionLine}Write-Host "  CLI:   $ShimPath"
 Write-Host "  Skill: $(Join-Path $SkillDir 'SKILL.md')"
-
-if (-not (Get-Command bun -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $env:USERPROFILE ".bun\\bin\\bun.exe"))) {
-  Write-Host ""
-  Write-Host "Note: bun is not installed yet. Install it first:"
-  Write-Host "  irm bun.sh/install.ps1 | iex"
-}
 
 Write-Host ""
 Write-Host "Next steps:"

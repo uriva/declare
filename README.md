@@ -22,7 +22,7 @@ Each project is a single version-controlled Markdown document of **Goals**, **Co
 
 ## Quick Start (Connect Your Agent)
 
-Install the `dcl` CLI & skill (requires [Bun](https://bun.sh)) and connect to **[declare.uriv.me](https://declare.uriv.me)** (or replace `https://declare.uriv.me` with your own Worker URL if self-hosting):
+Install the `dcl` CLI & skill (installs [Bun](https://bun.sh) automatically if needed) and connect to **[declare.uriv.me](https://declare.uriv.me)** (or replace `https://declare.uriv.me` with your own Worker URL if self-hosting):
 
 ```bash
 # 1. Install the dcl CLI and declare agent skill

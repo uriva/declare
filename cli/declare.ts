@@ -1,16 +1,19 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CLI_VERSION = "0.3.1";
@@ -769,22 +772,317 @@ export const HARNESS_ORDER: SupportedHarness[] = [
 const isSupportedHarness = (value: string): value is SupportedHarness =>
   (HARNESS_ORDER as string[]).includes(value);
 
-const findExecutable = (bin: string): string | null => {
-  const bunGlobal = (globalThis as { Bun?: { which?: (cmd: string) => string | null } }).Bun;
-  if (bunGlobal?.which) {
-    return bunGlobal.which(bin) ?? null;
+export interface FindExecutableOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  whichFn?: (bin: string) => string | null;
+  isExecutableFile?: (filePath: string) => boolean;
+  readDir?: (dir: string) => string[];
+}
+
+const defaultIsExecutableFile = (
+  filePath: string,
+  platform: NodeJS.Platform,
+): boolean => {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return false;
+    if (platform === "win32") return true;
+    accessSync(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
   }
-  const pathEnv = process.env.PATH || "";
-  const sep = process.platform === "win32" ? ";" : ":";
-  const exts = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
-  for (const dir of pathEnv.split(sep)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      const candidate = join(dir, `${bin}${ext}`);
-      if (existsSync(candidate)) return candidate;
+};
+
+const defaultReadDir = (dir: string): string[] => {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
+
+const compareSemverDesc = (a: string, b: string): number => {
+  const pa = a
+    .replace(/^v/i, "")
+    .split(".")
+    .map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b
+    .replace(/^v/i, "")
+    .split(".")
+    .map((n) => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return b.localeCompare(a);
+};
+
+const getKnownSearchDirs = (
+  bin: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  home: string,
+  readDir: (dir: string) => string[],
+): string[] => {
+  const pathJoin = platform === "win32" ? win32.join : posix.join;
+  const bunInstall = env.BUN_INSTALL || pathJoin(home, ".bun");
+  const dirs: string[] = [];
+
+  if (bin === "opencode") {
+    if (env.OPENCODE_INSTALL_DIR) dirs.push(env.OPENCODE_INSTALL_DIR);
+    dirs.push(pathJoin(home, ".opencode", "bin"));
+  } else if (bin === "claude") {
+    dirs.push(
+      pathJoin(home, ".local", "bin"),
+      pathJoin(home, ".claude", "local"),
+      pathJoin(home, ".claude", "bin"),
+    );
+  } else if (bin === "agy") {
+    dirs.push(
+      pathJoin(home, ".local", "bin"),
+      pathJoin(home, ".antigravity", "antigravity", "bin"),
+      pathJoin(home, ".gemini", "antigravity-cli", "bin"),
+    );
+  }
+
+  if (platform === "win32") {
+    dirs.push(
+      pathJoin(bunInstall, "bin"),
+      pathJoin(home, ".bun", "bin"),
+      pathJoin(home, ".local", "bin"),
+      pathJoin(home, ".opencode", "bin"),
+      pathJoin(home, ".volta", "bin"),
+      pathJoin(home, "scoop", "shims"),
+      pathJoin(home, ".cargo", "bin"),
+      pathJoin(home, "go", "bin"),
+    );
+    if (env.APPDATA) dirs.push(pathJoin(env.APPDATA, "npm"));
+    if (env.LOCALAPPDATA) {
+      dirs.push(
+        pathJoin(env.LOCALAPPDATA, "pnpm"),
+        pathJoin(env.LOCALAPPDATA, "Programs", "claude"),
+      );
+    }
+    return dirs;
+  }
+
+  dirs.push(
+    pathJoin(home, ".local", "bin"),
+    pathJoin(home, ".opencode", "bin"),
+    pathJoin(bunInstall, "bin"),
+    pathJoin(home, ".bun", "bin"),
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    pathJoin(home, "bin"),
+    pathJoin(home, ".npm-global", "bin"),
+    pathJoin(home, ".npm-packages", "bin"),
+    ...(env.VOLTA_HOME ? [pathJoin(env.VOLTA_HOME, "bin")] : []),
+    pathJoin(home, ".volta", "bin"),
+    pathJoin(home, ".asdf", "shims"),
+    pathJoin(home, ".local", "share", "mise", "shims"),
+    pathJoin(home, ".mise", "shims"),
+    ...(env.PNPM_HOME ? [env.PNPM_HOME] : []),
+    pathJoin(home, ".local", "share", "pnpm"),
+    pathJoin(home, ".yarn", "bin"),
+    pathJoin(home, ".cargo", "bin"),
+    ...(env.GOPATH ? [pathJoin(env.GOPATH, "bin")] : []),
+    pathJoin(home, "go", "bin"),
+    pathJoin(home, ".deno", "bin"),
+    pathJoin(home, ".nodenv", "shims"),
+    pathJoin(home, ".n", "bin"),
+    pathJoin(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+    pathJoin(home, ".fnm", "aliases", "default", "bin"),
+    pathJoin(home, ".nix-profile", "bin"),
+    "/nix/var/nix/profiles/default/bin",
+  );
+
+  if (platform === "darwin") {
+    dirs.push(
+      pathJoin(home, "Library", "pnpm"),
+      pathJoin(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+      "/opt/local/bin",
+    );
+  }
+
+  const nvmDir = env.NVM_DIR || pathJoin(home, ".nvm");
+  const nvmVersionsDir = pathJoin(nvmDir, "versions", "node");
+  const nvmVersions = readDir(nvmVersionsDir).sort(compareSemverDesc);
+  for (const ver of nvmVersions) {
+    dirs.push(pathJoin(nvmVersionsDir, ver, "bin"));
+  }
+
+  return dirs;
+};
+
+const getKnownBundleCandidates = (
+  bin: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  home: string,
+): string[] => {
+  const pathJoin = platform === "win32" ? win32.join : posix.join;
+  if (platform === "darwin") {
+    if (bin === "opencode") {
+      return [
+        "/Applications/OpenCode.app/Contents/MacOS/opencode-cli",
+        "/Applications/OpenCode.app/Contents/MacOS/opencode",
+        "/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+        pathJoin(home, "Applications", "OpenCode.app", "Contents", "MacOS", "opencode-cli"),
+        pathJoin(home, "Applications", "OpenCode.app", "Contents", "MacOS", "opencode"),
+        pathJoin(home, "Applications", "OpenCode.app", "Contents", "Resources", "opencode-cli"),
+      ];
+    }
+    if (bin === "codex") {
+      return [
+        "/Applications/Codex.app/Contents/Resources/codex",
+        pathJoin(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+      ];
+    }
+    return [];
+  }
+  if (platform === "win32" && bin === "opencode" && env.LOCALAPPDATA) {
+    return [
+      pathJoin(env.LOCALAPPDATA, "OpenCode", "opencode-cli.exe"),
+      pathJoin(env.LOCALAPPDATA, "OpenCode", "opencode.exe"),
+      pathJoin(env.LOCALAPPDATA, "Programs", "OpenCode", "opencode-cli.exe"),
+      pathJoin(env.LOCALAPPDATA, "Programs", "OpenCode", "opencode.exe"),
+    ];
+  }
+  return [];
+};
+
+export const findExecutable = (
+  bin: string,
+  opts?: FindExecutableOptions,
+): string | null => {
+  const trimmed = bin.trim();
+  if (!trimmed) return null;
+
+  const platform = opts?.platform ?? process.platform;
+  const env = opts?.env ?? process.env;
+  const home = opts?.homeDir ?? homedir();
+  const isExecutableFile =
+    opts?.isExecutableFile ?? ((p: string) => defaultIsExecutableFile(p, platform));
+  const readDir = opts?.readDir ?? defaultReadDir;
+  const pathJoin = platform === "win32" ? win32.join : posix.join;
+
+  if (trimmed.includes("/") || trimmed.includes("\\")) {
+    return isExecutableFile(trimmed) ? trimmed : null;
+  }
+
+  if (opts?.whichFn) {
+    const found = opts.whichFn(trimmed);
+    if (found) return found;
+  } else if (!opts?.env && !opts?.platform && !opts?.homeDir && !opts?.isExecutableFile) {
+    const bunGlobal = (globalThis as { Bun?: { which?: (cmd: string) => string | null } }).Bun;
+    if (bunGlobal?.which) {
+      const found = bunGlobal.which(trimmed);
+      if (found && isExecutableFile(found)) return found;
     }
   }
+
+  const sep = platform === "win32" ? ";" : ":";
+  const exts = platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
+  const pathKey =
+    platform === "win32"
+      ? Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH"
+      : "PATH";
+  const pathEnv = env[pathKey] || "";
+
+  const searchDirs: string[] = [];
+  const seenDirs = new Set<string>();
+  const addDir = (dir: string) => {
+    if (!dir) return;
+    const key = platform === "win32" ? dir.toLowerCase() : dir;
+    if (seenDirs.has(key)) return;
+    seenDirs.add(key);
+    searchDirs.push(dir);
+  };
+
+  for (const dir of pathEnv.split(sep)) {
+    addDir(dir);
+  }
+  for (const dir of getKnownSearchDirs(trimmed, platform, env, home, readDir)) {
+    addDir(dir);
+  }
+
+  for (const dir of searchDirs) {
+    for (const ext of exts) {
+      const candidate = pathJoin(dir, `${trimmed}${ext}`);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+
+  for (const candidate of getKnownBundleCandidates(trimmed, platform, env, home)) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
   return null;
+};
+
+export const buildHarnessEnv = (
+  resolvedBin: string,
+  opts?: {
+    env?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+    dirExists?: (dir: string) => boolean;
+  },
+): NodeJS.ProcessEnv => {
+  const platform = opts?.platform ?? process.platform;
+  const env: NodeJS.ProcessEnv = { ...(opts?.env ?? process.env) };
+  const sep = platform === "win32" ? ";" : ":";
+  const pathJoin = platform === "win32" ? win32.join : posix.join;
+  const pathDirname = platform === "win32" ? win32.dirname : posix.dirname;
+  const home = opts?.homeDir ?? homedir();
+  const dirExists = opts?.dirExists ?? existsSync;
+
+  const pathKey =
+    platform === "win32"
+      ? Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "Path"
+      : "PATH";
+  const currentEntries = (env[pathKey] ?? "").split(sep).filter(Boolean);
+  const normalize = (p: string) =>
+    platform === "win32" ? p.replace(/[\\/]+$/, "").toLowerCase() : p.replace(/\/+$/, "");
+  const seen = new Set(currentEntries.map(normalize));
+
+  const prepend: string[] = [];
+  if (resolvedBin.includes("/") || resolvedBin.includes("\\")) {
+    const binDir = pathDirname(resolvedBin);
+    if (binDir && binDir !== "." && !seen.has(normalize(binDir))) {
+      prepend.push(binDir);
+      seen.add(normalize(binDir));
+    }
+  }
+
+  const extraDirs: string[] = [];
+  const bunInstall = env.BUN_INSTALL || pathJoin(home, ".bun");
+  const candidateExtras =
+    platform === "win32"
+      ? [
+          pathJoin(bunInstall, "bin"),
+          pathJoin(home, ".local", "bin"),
+          ...(env.LOCALAPPDATA ? [pathJoin(env.LOCALAPPDATA, "declare", "bin")] : []),
+        ]
+      : [
+          pathJoin(home, ".local", "bin"),
+          pathJoin(bunInstall, "bin"),
+          ...(platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
+        ];
+  for (const dir of candidateExtras) {
+    if (!seen.has(normalize(dir)) && dirExists(dir)) {
+      extraDirs.push(dir);
+      seen.add(normalize(dir));
+    }
+  }
+
+  env[pathKey] = [...prepend, ...currentEntries, ...extraDirs].join(sep);
+  return env;
 };
 
 export const detectHarness = (
@@ -1089,6 +1387,7 @@ const listAvailableModels = async (
     try {
       child = spawn(resolvedBin, ["models"], {
         stdio: ["ignore", "pipe", "ignore"],
+        env: buildHarnessEnv(resolvedBin),
       });
     } catch {
       finish(null);
@@ -1149,6 +1448,7 @@ export const runHarnessProcess = async (opts: {
   return await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(spawnBin, spawnArgs, {
       cwd: opts.cwd,
+      env: buildHarnessEnv(resolvedBin),
       stdio: [opts.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -2753,12 +3053,13 @@ const runWatchLoop = async (
   const harness = customCmd ? null : detectHarness(requestedHarness);
   if (!customCmd && !harness) {
     throw new Error(
-      `No supported agent CLI found on PATH (checked: ${HARNESS_ORDER.join(", ")}). Install one of them (e.g. agy, claude, codex, gemini, opencode, or t3) or pass --cmd "<command>".`,
+      `No supported agent CLI found (checked PATH and common install locations for: ${HARNESS_ORDER.join(", ")}). Install one of them (e.g. agy, claude, codex, gemini, opencode, or t3) or pass --cmd "<command>".`,
     );
   }
-  if (harness && !findExecutable(harness)) {
+  const resolvedHarnessBin = harness ? findExecutable(harness) : null;
+  if (harness && !resolvedHarnessBin) {
     throw new Error(
-      `Selected harness "${harness}" was not found on PATH. Install "${harness}" or pass --harness auto / --cmd "<command>".`,
+      `Selected harness "${harness}" was not found (checked PATH and common install locations). Install "${harness}" or pass --harness auto / --cmd "<command>".`,
     );
   }
   const explicitThreadId = strFlag(flags, "thread");
@@ -2862,13 +3163,19 @@ const runWatchLoop = async (
     ""
   ).trim();
 
+  const harnessDisplay = customCmd
+    ? "custom cmd"
+    : resolvedHarnessBin
+      ? `${harness} (${resolvedHarnessBin})`
+      : harness;
+
   if (explicitProjectId && !boolFlag(flags, "all")) {
     attachedWatcherIds.set(
       explicitProjectId,
       `${hostname()}-${explicitProjectId}`.slice(0, 120),
     );
     process.stderr.write(
-      `[dcl watch] connecting to ${conn.url} (harness: ${customCmd ? "custom cmd" : harness})\n`,
+      `[dcl watch] connecting to ${conn.url} (harness: ${harnessDisplay})\n`,
     );
     await watchSingleProject({
       conn,
@@ -2899,7 +3206,7 @@ const runWatchLoop = async (
   }
 
   process.stderr.write(
-    `[dcl watch] watching all active projects at ${conn.url} (harness: ${customCmd ? "custom cmd" : harness})\n`,
+    `[dcl watch] watching all active projects at ${conn.url} (harness: ${harnessDisplay})\n`,
   );
 
   const activeWatchers = new Map<

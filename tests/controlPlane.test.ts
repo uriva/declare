@@ -1,13 +1,16 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildHarnessEnv,
   buildHarnessInvocation,
   buildScheduleCreateBody,
   buildWakePrompt,
   detectHarness,
   extractThreadId,
+  findExecutable,
   formatCliVersion,
   isValidDeclareSkillMarkdown,
   parseArgs,
@@ -348,20 +351,26 @@ describe("declare CLI helpers", () => {
     expect(inlined).toContain("# declare skill body");
   });
 
-  it("renders curl (Unix) and PowerShell (Windows) install scripts targeting the instance origin", () => {
+  it("renders curl (Unix) and PowerShell (Windows) install scripts targeting the instance origin and auto-installing bun", () => {
     const sh = buildCliInstallScript("https://declare.example.com/");
     expect(sh).toContain("#!/usr/bin/env sh");
     expect(sh).toContain("https://declare.example.com");
     expect(sh).toContain("$BASE_URL/cli/dcl.ts");
     expect(sh).toContain("$BASE_URL/cli/SKILL.md");
     expect(sh).toContain("dcl login --url");
+    expect(sh).toContain("https://bun.sh/install");
+    expect(sh).toContain("bun not found — installing bun");
+    expect(sh).not.toContain("Note: bun is not installed yet");
 
     const ps1 = buildCliInstallPowerShellScript("https://declare.example.com/");
     expect(ps1).toContain("https://declare.example.com");
     expect(ps1).toContain("$BaseUrl/cli/dcl.ts");
     expect(ps1).toContain("$BaseUrl/cli/SKILL.md");
     expect(ps1).toContain("dcl.cmd");
+    expect(ps1).toContain("https://bun.sh/install.ps1");
     expect(ps1).toContain("irm bun.sh/install.ps1 | iex");
+    expect(ps1).toContain("bun not found - installing bun");
+    expect(ps1).not.toContain("Note: bun is not installed yet");
 
     const shVersioned = buildCliInstallScript("https://declare.example.com/", "0.3.1 (abc1234)");
     expect(shVersioned).toContain("Installing declare CLI (dcl) v0.3.1 (abc1234) and skill from $BASE_URL ...");
@@ -375,11 +384,239 @@ describe("declare CLI helpers", () => {
     expect(formatCliVersion("0.3.1", "abc1234")).toBe("0.3.1 (abc1234)");
   });
 
+  it("install.sh automatically installs bun when missing, skips when present, and fails loudly if bun install fails", () => {
+    if (process.platform === "win32") return;
+    const root = mkdtempSync(join(tmpdir(), "declare-install-test-"));
+    try {
+      const shScript = buildCliInstallScript("https://declare.example.com/");
+      const installerPath = join(root, "install.sh");
+      writeFileSync(installerPath, shScript, "utf8");
+
+      const syntax = spawnSync("sh", ["-n", installerPath], { encoding: "utf8" });
+      expect(syntax.status).toBe(0);
+
+      // Stub curl to serve mock dcl.ts, SKILL.md, and mock bun installer without network access
+      const stubBin = join(root, "stub-bin");
+      mkdirSync(stubBin, { recursive: true });
+      const bunInstallLog = join(root, "bun-install.log");
+      const mockCurl = join(stubBin, "curl");
+      writeFileSync(
+        mockCurl,
+        `#!/usr/bin/env sh
+set -eu
+OUT=""
+URL=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) OUT="$2"; shift 2 ;;
+    -*) shift ;;
+    *) URL="$1"; shift ;;
+  esac
+done
+case "$URL" in
+  */cli/dcl.ts)
+    printf 'console.log("dcl ok", process.argv.slice(2).join(" "))\\n' > "$OUT"
+    ;;
+  */cli/SKILL.md)
+    printf '# declare skill\\n' > "$OUT"
+    ;;
+  *bun-ok*)
+    cat > "$OUT" <<'BUNEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "ran" >> "${bunInstallLog}"
+mkdir -p "$HOME/.bun/bin"
+cat > "$HOME/.bun/bin/bun" <<'FAKEBUN'
+#!/usr/bin/env sh
+echo "fake-bun:$*"
+FAKEBUN
+chmod +x "$HOME/.bun/bin/bun"
+BUNEOF
+    ;;
+  *bun-fail*)
+    cat > "$OUT" <<'BUNEOF'
+#!/usr/bin/env bash
+echo "simulated bun install failure" >&2
+exit 1
+BUNEOF
+    ;;
+  *)
+    echo "unexpected url: $URL" >&2
+    exit 1
+    ;;
+esac
+`,
+        "utf8",
+      );
+      chmodSync(mockCurl, 0o755);
+
+      const safePath = `${stubBin}:/usr/bin:/bin`;
+
+      // 1. Missing bun -> auto-installs bun, adds BIN_DIR to shell rc, and installed dcl shim immediately works
+      const homeMissing = join(root, "home-missing");
+      mkdirSync(homeMissing, { recursive: true });
+      const resMissing = spawnSync("sh", [installerPath], {
+        encoding: "utf8",
+        env: {
+          HOME: homeMissing,
+          PATH: safePath,
+          SHELL: "/bin/zsh",
+          DECLARE_BUN_INSTALL_URL: "https://mock.local/bun-ok",
+        },
+      });
+      expect(resMissing.status, resMissing.stderr).toBe(0);
+      expect(resMissing.stdout).toContain("bun not found — installing bun");
+      expect(readFileSync(bunInstallLog, "utf8").trim()).toBe("ran");
+      const zshrcAfterFirst = readFileSync(join(homeMissing, ".zshrc"), "utf8");
+      expect(zshrcAfterFirst).toContain(join(homeMissing, ".local/bin"));
+
+      const dclRun = spawnSync(join(homeMissing, ".local/bin/dcl"), ["--version"], {
+        encoding: "utf8",
+        env: { HOME: homeMissing, PATH: safePath },
+      });
+      expect(dclRun.status, dclRun.stderr).toBe(0);
+      expect(dclRun.stdout.trim()).toBe(
+        `fake-bun:${join(homeMissing, ".local/share/declare/dcl.ts")} --version`,
+      );
+
+      // 2. Bun already installed -> skips bun installer and does not duplicate PATH entry in .zshrc
+      const resPresent = spawnSync("sh", [installerPath], {
+        encoding: "utf8",
+        env: {
+          HOME: homeMissing,
+          PATH: safePath,
+          SHELL: "/bin/zsh",
+          DECLARE_BUN_INSTALL_URL: "https://mock.local/bun-fail",
+        },
+      });
+      expect(resPresent.status, resPresent.stderr).toBe(0);
+      expect(resPresent.stdout).not.toContain("bun not found");
+      expect(readFileSync(join(homeMissing, ".zshrc"), "utf8")).toBe(zshrcAfterFirst);
+
+      // 3. Bun install failure -> exits non-zero with clear error
+      const homeFail = join(root, "home-fail");
+      mkdirSync(homeFail, { recursive: true });
+      const resFail = spawnSync("sh", [installerPath], {
+        encoding: "utf8",
+        env: {
+          HOME: homeFail,
+          PATH: safePath,
+          DECLARE_BUN_INSTALL_URL: "https://mock.local/bun-fail",
+        },
+      });
+      expect(resFail.status).not.toBe(0);
+      expect(resFail.stderr).toContain("failed to install bun automatically");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("auto-detects installed agent harnesses and builds create/resume invocations cleanly", () => {
     expect(detectHarness("auto", (b) => (b === "agy" ? "/usr/local/bin/agy" : null))).toBe("agy");
     expect(detectHarness("auto", (b) => (b === "claude" ? "/usr/local/bin/claude" : null))).toBe("claude");
     expect(detectHarness("auto", () => null)).toBeNull();
     expect(detectHarness("codex", () => null)).toBe("codex");
+  });
+
+  it("finds opencode and other harnesses outside PATH on macOS, Linux, and Windows", () => {
+    // 1. macOS: ~/.opencode/bin/opencode when not on PATH
+    const macHome = "/Users/alice";
+    expect(
+      findExecutable("opencode", {
+        platform: "darwin",
+        homeDir: macHome,
+        env: { PATH: "/usr/bin:/bin" },
+        isExecutableFile: (p) => p === "/Users/alice/.opencode/bin/opencode",
+        readDir: () => [],
+      }),
+    ).toBe("/Users/alice/.opencode/bin/opencode");
+
+    // 2. macOS: OpenCode.app desktop bundle fallback when CLI isn't on PATH or in ~/.opencode/bin
+    expect(
+      findExecutable("opencode", {
+        platform: "darwin",
+        homeDir: macHome,
+        env: { PATH: "/usr/bin:/bin" },
+        isExecutableFile: (p) => p === "/Applications/OpenCode.app/Contents/MacOS/opencode-cli",
+        readDir: () => [],
+      }),
+    ).toBe("/Applications/OpenCode.app/Contents/MacOS/opencode-cli");
+
+    // 3. macOS: Apple Silicon Homebrew fallback (/opt/homebrew/bin)
+    expect(
+      findExecutable("opencode", {
+        platform: "darwin",
+        homeDir: macHome,
+        env: { PATH: "/usr/bin:/bin" },
+        isExecutableFile: (p) => p === "/opt/homebrew/bin/opencode",
+        readDir: () => [],
+      }),
+    ).toBe("/opt/homebrew/bin/opencode");
+
+    // 4. NVM node versions pick highest semver (v22.14.0 over v22.9.0 and v20.18.0)
+    expect(
+      findExecutable("codex", {
+        platform: "darwin",
+        homeDir: macHome,
+        env: { PATH: "/usr/bin:/bin" },
+        readDir: (dir) =>
+          dir === "/Users/alice/.nvm/versions/node"
+            ? ["v20.18.0", "v22.9.0", "v22.14.0"]
+            : [],
+        isExecutableFile: (p) =>
+          p === "/Users/alice/.nvm/versions/node/v22.9.0/bin/codex" ||
+          p === "/Users/alice/.nvm/versions/node/v22.14.0/bin/codex",
+      }),
+    ).toBe("/Users/alice/.nvm/versions/node/v22.14.0/bin/codex");
+
+    // 5. PATH still wins over fallback locations
+    expect(
+      findExecutable("opencode", {
+        platform: "darwin",
+        homeDir: macHome,
+        env: { PATH: "/custom/bin:/usr/bin" },
+        isExecutableFile: (p) =>
+          p === "/custom/bin/opencode" || p === "/Users/alice/.opencode/bin/opencode",
+        readDir: () => [],
+      }),
+    ).toBe("/custom/bin/opencode");
+
+    // 6. Windows: finds opencode in %LOCALAPPDATA%\OpenCode\opencode-cli.exe
+    expect(
+      findExecutable("opencode", {
+        platform: "win32",
+        homeDir: "C:\\Users\\alice",
+        env: {
+          Path: "C:\\Windows\\System32",
+          LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local",
+        },
+        isExecutableFile: (p) =>
+          p === "C:\\Users\\alice\\AppData\\Local\\OpenCode\\opencode-cli.exe",
+        readDir: () => [],
+      }),
+    ).toBe("C:\\Users\\alice\\AppData\\Local\\OpenCode\\opencode-cli.exe");
+
+    // 7. buildHarnessEnv prepends resolved binary dir and includes ~/.local/bin + ~/.bun/bin
+    const childEnv = buildHarnessEnv("/Users/alice/.opencode/bin/opencode", {
+      platform: "darwin",
+      homeDir: macHome,
+      env: { PATH: "/usr/bin:/bin" },
+      dirExists: (d) =>
+        d === "/Users/alice/.local/bin" ||
+        d === "/Users/alice/.bun/bin" ||
+        d === "/opt/homebrew/bin",
+    });
+    expect(childEnv.PATH?.split(":")).toEqual([
+      "/Users/alice/.opencode/bin",
+      "/usr/bin",
+      "/bin",
+      "/Users/alice/.local/bin",
+      "/Users/alice/.bun/bin",
+      "/opt/homebrew/bin",
+    ]);
+  });
+
+  it("builds create/resume invocations cleanly for supported harnesses", () => {
 
     const agyNew = buildHarnessInvocation({
       harness: "agy",
