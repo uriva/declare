@@ -1,6 +1,8 @@
 # declare
 
-An open-source **declarative project control plane** for your own AI coding agents.
+An open-source **declarative project control plane** for running your own AI agents across long-horizon projects.
+
+Try it free at **[declare.uriv.me](https://declare.uriv.me)** (1 active project free, $5/mo Pro) or self-host unlimited projects on Cloudflare Workers. Read the background essay: [Declarative companies](https://uriv.me/blog/declarative-company).
 
 Each project is a single version-controlled Markdown document of **Goals**, **Constraints**, and **Strategy** — with contextual live metric widgets (`@uri/safescript` + encrypted Vault), Mermaid diagrams, plain-English issues with colorful `proposedDocEdit` diffs & quick-reply actions, cooperative TTL locks, hosted webhooks, and a live SSE wake stream.
 
@@ -20,17 +22,17 @@ Each project is a single version-controlled Markdown document of **Goals**, **Co
 
 ## Quick Start (Connect Your Agent)
 
-Install the `dcl` CLI & skill (requires [Bun](https://bun.sh)) and connect to a hosted or self-hosted `declare` instance:
+Install the `dcl` CLI & skill (requires [Bun](https://bun.sh)) and connect to **[declare.uriv.me](https://declare.uriv.me)** (or replace `https://declare.uriv.me` with your own Worker URL if self-hosting):
 
 ```bash
 # 1. Install the dcl CLI and declare agent skill
 # macOS / Linux:
-curl -fsSL https://your-declare-url/install.sh | sh
+curl -fsSL https://declare.uriv.me/install.sh | sh
 # Windows (PowerShell):
-irm https://your-declare-url/install.ps1 | iex
+irm https://declare.uriv.me/install.ps1 | iex
 
 # 2. Create a token in the UI ("Connect agent") and save credentials
-dcl login --url https://your-declare-url --token dcl_...
+dcl login --url https://declare.uriv.me --token dcl_...
 
 # 3. Watch all your active projects (auto-detects agy, claude, codex, gemini, opencode, or t3)
 dcl watch
@@ -72,7 +74,7 @@ AUTH_SECRET=... EMAIL=you@example.com BASE_URL=http://localhost:8787 bun run mag
 
 ## Managed Hosting
 
-Want managed Cloudflare storage, SSE event streaming, hosted webhooks, and live Safescript widgets without deploying your own Worker?
+Want managed Cloudflare storage, SSE event streaming, hosted webhooks, and live Safescript widgets without deploying your own Worker? Use **[declare.uriv.me](https://declare.uriv.me)**:
 
 - **Free ($0/mo):** 1 active project, bring your own agent & subscription, live widgets & hosted webhooks.
 - **Pro ($5/mo):** Unlimited active projects & team collaborators.
