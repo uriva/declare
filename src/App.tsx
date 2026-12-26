@@ -824,7 +824,9 @@ export const App = () => {
   }, []);
 
   const hasRunningAgents =
-    detail?.runs.some((r) => isRunActive(r, clockNow)) ?? false;
+    (detail?.runs.some((r) => isRunActive(r, clockNow)) ||
+      detail?.locks?.some((l) => l.expiresAt > clockNow)) ??
+    false;
 
   const isWaitingForWatcher = Boolean(
     selectedId &&
@@ -3758,6 +3760,7 @@ export const App = () => {
                 issues={activeDetail.issues}
                 secrets={activeDetail.secrets}
                 runs={activeDetail.runs}
+                locks={activeDetail.locks}
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
                 scrollToBottomTarget={scrollIssueToBottomTarget}

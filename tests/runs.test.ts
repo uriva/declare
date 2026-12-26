@@ -5,11 +5,15 @@ const SKILL_MD = readFileSync(
   resolve(process.cwd(), "skills/declare/SKILL.md"),
   "utf8",
 );
-import type { AgentRun, Issue } from "../src/types";
+import type { AgentRun, Issue, ProjectLock } from "../src/types";
 import {
   CLAIRE_RUN_STALE_MS,
+  doesLockMatchIssue,
+  formatActiveIssueWorkNote,
   formatRunAgentLabel,
+  getActiveIssueLock,
   getActiveIssueRun,
+  getActiveIssueWork,
   isRunActive,
   WORKER_RUN_STALE_MS,
 } from "../src/lib/runs";
@@ -33,13 +37,25 @@ const makeRun = (overrides: Partial<AgentRun> = {}): AgentRun => ({
 
 const makeIssue = (
   overrides: Partial<
-    Pick<Issue, "id" | "status" | "assigneeType" | "nextWakeAt">
+    Pick<Issue, "id" | "number" | "status" | "assigneeType" | "nextWakeAt">
   > = {},
-): Pick<Issue, "id" | "status" | "assigneeType" | "nextWakeAt"> => ({
+): Pick<Issue, "id" | "number" | "status" | "assigneeType" | "nextWakeAt"> => ({
   id: "iss_18",
+  number: 18,
   status: "open",
   assigneeType: "bot",
   nextWakeAt: null,
+  ...overrides,
+});
+
+const makeLock = (overrides: Partial<ProjectLock> = {}): ProjectLock => ({
+  projectId: "prj_1",
+  scope: "issue:18",
+  owner: "claire",
+  note: "Implementing checkout fix",
+  acquiredAt: 1_900_000,
+  updatedAt: 1_950_000,
+  expiresAt: 2_600_000,
   ...overrides,
 });
 
@@ -99,6 +115,72 @@ describe("per-issue run liveness", () => {
   it("formats agent labels cleanly with issue number when present", () => {
     expect(formatRunAgentLabel(makeRun({ issueNumber: 18 }))).toBe("Claire #18");
     expect(formatRunAgentLabel(makeRun({ issueNumber: null }))).toBe("Claire");
+  });
+
+  it("matches active issue locks accurately and combines locks with worker runs", () => {
+    const now = 2_000_000;
+    const issue10 = makeIssue({ id: "iss_10", number: 10 });
+    const issue1 = makeIssue({ id: "iss_1", number: 1 });
+
+    expect(doesLockMatchIssue(makeLock({ scope: "issue:10" }), issue10, now)).toBe(true);
+    expect(doesLockMatchIssue(makeLock({ scope: "issue:10:deploy" }), issue10, now)).toBe(true);
+    expect(doesLockMatchIssue(makeLock({ scope: "issue:10/frontend" }), issue10, now)).toBe(true);
+    expect(doesLockMatchIssue(makeLock({ scope: "issue:iss_10" }), issue10, now)).toBe(true);
+    // issue:10 must never match issue #1
+    expect(doesLockMatchIssue(makeLock({ scope: "issue:10" }), issue1, now)).toBe(false);
+    // Expired locks never match
+    expect(
+      doesLockMatchIssue(makeLock({ scope: "issue:10", expiresAt: now - 1 }), issue10, now),
+    ).toBe(false);
+    // Closed issues never surface active lock work
+    expect(
+      getActiveIssueLock(
+        [makeLock({ scope: "issue:10" })],
+        makeIssue({ id: "iss_10", number: 10, status: "closed" }),
+        now,
+      ),
+    ).toBeNull();
+
+    // Active lock takes priority and surfaces its explicit note even without a running worker row
+    const lockWork = getActiveIssueWork(
+      [],
+      [makeLock({ scope: "issue:10", note: "Rules and landing page polish" })],
+      issue10,
+      now,
+    );
+    expect(lockWork).toMatchObject({
+      source: "lock",
+      agentName: "claire",
+      note: "Rules and landing page polish",
+    });
+
+    // When a lock has no note, falls back to the active run step
+    const lockWithRunStep = getActiveIssueWork(
+      [makeRun({ issueId: "iss_10", issueNumber: 10, currentStep: "Responding to reply", updatedAt: now - 5_000 })],
+      [makeLock({ scope: "issue:10", note: null })],
+      issue10,
+      now,
+    );
+    expect(lockWithRunStep).toMatchObject({
+      source: "lock",
+      note: "Responding to reply",
+    });
+
+    // Falls back to worker run when no lock exists, suppressing generic placeholder note
+    expect(
+      getActiveIssueWork(
+        [makeRun({ issueId: "iss_10", issueNumber: 10, currentStep: "Working on issue", updatedAt: now - 5_000 })],
+        [],
+        issue10,
+        now,
+      ),
+    ).toMatchObject({
+      source: "run",
+      agentName: "Claire",
+      note: null,
+    });
+    expect(formatActiveIssueWorkNote("Working on issue")).toBeNull();
+    expect(formatActiveIssueWorkNote("Responding to reply")).toBe("Responding to reply");
   });
 
   it("reconciles worker runs on finish_cycle and flags untracked leaf issues without flagging parent Goals", async () => {

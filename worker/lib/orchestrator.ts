@@ -112,6 +112,44 @@ export const wakeProjectAgents = async (
         null,
         "claire",
       );
+      const meta = input.eventMetadata;
+      const issueId =
+        meta && typeof meta.issueId === "string" && meta.issueId.trim()
+          ? meta.issueId.trim()
+          : null;
+      const issueNumber =
+        meta &&
+        typeof meta.issueNumber === "number" &&
+        Number.isInteger(meta.issueNumber) &&
+        meta.issueNumber > 0
+          ? meta.issueNumber
+          : null;
+      const assigneeType =
+        meta && typeof meta.assigneeType === "string" ? meta.assigneeType : null;
+      const issueStatus =
+        meta && typeof meta.issueStatus === "string"
+          ? meta.issueStatus
+          : "open";
+      if (
+        issueId &&
+        issueNumber &&
+        issueStatus === "open" &&
+        assigneeType === "bot"
+      ) {
+        const step =
+          input.kind === "issue.human_opened"
+            ? "Picked up new issue"
+            : input.kind === "issue.human_replied"
+              ? "Responding to reply"
+              : input.reason.slice(0, 120);
+        await touchIssueWorkerRun(env.DB, {
+          projectId: project.id,
+          issueId,
+          issueNumber,
+          currentStep: step,
+          agentName: "claire",
+        });
+      }
     }
   } catch {
     // Non-fatal: run status is best-effort visibility

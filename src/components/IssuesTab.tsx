@@ -1,6 +1,13 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowLeft, ArrowUp, Check, Clock, FileAudio, Film, Link2, MessageSquare, MoreHorizontal, RotateCcw, X } from "lucide-react";
-import type { AgentRun, DocVersion, Issue, IssueAction, VaultSecret } from "../types";
+import type {
+  AgentRun,
+  DocVersion,
+  Issue,
+  IssueAction,
+  ProjectLock,
+  VaultSecret,
+} from "../types";
 import { computeProposedDocDiff } from "../../worker/lib/diff";
 import { DiffView } from "./DiffView";
 import { detectTextDirection } from "../lib/bidi";
@@ -47,7 +54,7 @@ import {
   resolveIssueTag,
   type ResolvedIssueTag,
 } from "../lib/issueTag";
-import { getActiveIssueRun } from "../lib/runs";
+import { getActiveIssueWork, type ActiveIssueWork } from "../lib/runs";
 import {
   countNewCommentsFromDivider,
   findFirstUnreadCommentId,
@@ -80,6 +87,7 @@ interface IssuesTabProps {
   issues: Issue[];
   secrets?: VaultSecret[];
   runs?: AgentRun[];
+  locks?: ProjectLock[];
   viewerEmail: string | null;
   selectedIssueNumber: number | null;
   scrollToBottomTarget?: IssueScrollToBottomTarget | null;
@@ -275,11 +283,11 @@ const copyText = async (text: string): Promise<void> => {
 const AssigneeBadge = ({
   issue,
   viewerEmail,
-  activeRun = null,
+  activeWork = null,
 }: {
   issue: Issue;
   viewerEmail: string | null;
-  activeRun?: AgentRun | null;
+  activeWork?: ActiveIssueWork | null;
 }) => {
   if (issue.status !== "open") {
     return (
@@ -301,47 +309,62 @@ const AssigneeBadge = ({
     issue.assigneeLabel,
     issue.nextWakeAt,
   );
-  const title = activeRun
-    ? `${issue.assigneeLabel} is working on this now · ${activeRun.currentStep}`
-    : formatAssigneeTitle(
-        issue.assigneeType,
-        issue.assigneeLabel,
-        issue.nextWakeAt,
-      );
+  const assigneeTitle = formatAssigneeTitle(
+    issue.assigneeType,
+    issue.assigneeLabel,
+    issue.nextWakeAt,
+  );
+  const workTitle = activeWork
+    ? `${activeWork.agentName} is working on this now${activeWork.note ? ` · ${activeWork.note}` : ""}`
+    : assigneeTitle;
 
   if (isAssignedToOwner(issue, viewerEmail)) {
     return (
-      <span
-        title={title}
-        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]"
-      >
+      <span className="inline-flex items-center gap-1.5">
         <span
-          aria-hidden="true"
-          className="w-1.5 h-1.5 rounded-full bg-white dark:bg-neutral-900 shrink-0"
-        />
-        assignee: {label} (you)
+          title={assigneeTitle}
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]"
+        >
+          <span
+            aria-hidden="true"
+            className="w-1.5 h-1.5 rounded-full bg-white dark:bg-neutral-900 shrink-0"
+          />
+          assignee: {label} (you)
+        </span>
+        {activeWork && (
+          <span
+            title={workTitle}
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          >
+            <span
+              aria-hidden="true"
+              className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+            />
+            working
+          </span>
+        )}
       </span>
     );
   }
 
-  if (activeRun) {
+  if (activeWork) {
     return (
       <span
-        title={title}
-        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-emerald-500/35 bg-emerald-500/[0.06] text-neutral-700 dark:text-neutral-200"
+        title={workTitle}
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
       >
         <span
           aria-hidden="true"
           className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
         />
-        assignee: {label}
+        assignee: {label} · working
       </span>
     );
   }
 
   return (
     <span
-      title={title}
+      title={assigneeTitle}
       className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400"
     >
       assignee: {label}
@@ -357,6 +380,7 @@ export const IssuesTab = ({
   issues,
   secrets = [],
   runs = [],
+  locks = [],
   viewerEmail,
   selectedIssueNumber,
   scrollToBottomTarget = null,
@@ -1212,7 +1236,7 @@ export const IssuesTab = ({
       : null;
     const issueTag = resolveIssueTag(selectedIssue);
     const activeActions = findActiveIssueActions(selectedIssue);
-    const selectedActiveRun = getActiveIssueRun(runs, selectedIssue, now);
+    const selectedActiveWork = getActiveIssueWork(runs, locks, selectedIssue, now);
     const canAcknowledge =
       Boolean(onAcknowledge) &&
       isAcknowledgeableByViewer(selectedIssue, viewerEmail);
@@ -1784,7 +1808,7 @@ export const IssuesTab = ({
                   <AssigneeBadge
                     issue={selectedIssue}
                     viewerEmail={viewerEmail}
-                    activeRun={selectedActiveRun}
+                    activeWork={selectedActiveWork}
                   />
                 </div>
 
@@ -1795,6 +1819,29 @@ export const IssuesTab = ({
               >
                 {selectedIssue.title}
               </h1>
+
+              {selectedActiveWork && (
+                <div className="flex items-start gap-2 text-xs leading-relaxed">
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0 mt-[6px]"
+                  />
+                  <p className="min-w-0 text-emerald-700 dark:text-emerald-400">
+                    <span className="font-mono">
+                      {selectedActiveWork.agentName} is working on this
+                    </span>
+                    {selectedActiveWork.note && (
+                      <span
+                        dir="auto"
+                        className="text-neutral-500 dark:text-neutral-400"
+                      >
+                        {" "}
+                        — {selectedActiveWork.note}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              )}
 
               {selectedIssue.docExcerpt && (
                 <div
@@ -1860,7 +1907,7 @@ export const IssuesTab = ({
                             <AssigneeBadge
                               issue={child}
                               viewerEmail={viewerEmail}
-                              activeRun={getActiveIssueRun(runs, child, now)}
+                              activeWork={getActiveIssueWork(runs, locks, child, now)}
                             />
                           </div>
                         </button>
@@ -2596,7 +2643,7 @@ export const IssuesTab = ({
                           <AssigneeBadge
                             issue={issue}
                             viewerEmail={viewerEmail}
-                            activeRun={getActiveIssueRun(runs, issue, now)}
+                            activeWork={getActiveIssueWork(runs, locks, issue, now)}
                           />
                         </div>
                       </div>

@@ -1,7 +1,16 @@
-import type { AgentRun, Issue } from "../types";
+import type { AgentRun, Issue, ProjectLock } from "../types";
 
 export const CLAIRE_RUN_STALE_MS = 15 * 60 * 1000;
 export const WORKER_RUN_STALE_MS = 20 * 60 * 1000;
+
+export interface ActiveIssueWork {
+  source: "lock" | "run";
+  agentName: string;
+  note: string | null;
+  startedAt: number;
+  updatedAt: number;
+  expiresAt: number | null;
+}
 
 export const isRunActive = (
   run: Pick<AgentRun, "status" | "role" | "startedAt" | "updatedAt">,
@@ -33,6 +42,96 @@ export const getActiveIssueRun = (
     }
   }
   return best;
+};
+
+const matchesScopeTarget = (scope: string, target: string): boolean =>
+  scope === target ||
+  scope.startsWith(`${target}:`) ||
+  scope.startsWith(`${target}/`);
+
+export const doesLockMatchIssue = (
+  lock: Pick<ProjectLock, "scope" | "expiresAt">,
+  issue: Pick<Issue, "id" | "number">,
+  now: number = Date.now(),
+): boolean => {
+  if (lock.expiresAt <= now) return false;
+  const scope = lock.scope.trim().toLowerCase();
+  if (!scope) return false;
+  const num = String(issue.number);
+  if (
+    matchesScopeTarget(scope, `issue:${num}`) ||
+    matchesScopeTarget(scope, `issue:#${num}`) ||
+    matchesScopeTarget(scope, `#${num}`)
+  ) {
+    return true;
+  }
+  const idLower = issue.id.trim().toLowerCase();
+  if (idLower && matchesScopeTarget(scope, `issue:${idLower}`)) {
+    return true;
+  }
+  return false;
+};
+
+export const getActiveIssueLock = (
+  locks: readonly ProjectLock[],
+  issue: Pick<Issue, "id" | "number" | "status">,
+  now: number = Date.now(),
+): ProjectLock | null => {
+  if (issue.status !== "open" || locks.length === 0) return null;
+  let best: ProjectLock | null = null;
+  for (const lock of locks) {
+    if (!doesLockMatchIssue(lock, issue, now)) continue;
+    if (!best || lock.updatedAt > best.updatedAt) {
+      best = lock;
+    }
+  }
+  return best;
+};
+
+export const formatActiveIssueWorkNote = (
+  note?: string | null,
+): string | null => {
+  const trimmed = (note ?? "").trim();
+  if (!trimmed) return null;
+  if (/^working on issue$/i.test(trimmed)) return null;
+  return trimmed;
+};
+
+export const getActiveIssueWork = (
+  runs: AgentRun[],
+  locks: readonly ProjectLock[],
+  issue: Pick<Issue, "id" | "number" | "status" | "assigneeType" | "nextWakeAt">,
+  now: number = Date.now(),
+): ActiveIssueWork | null => {
+  if (issue.status !== "open") return null;
+  const activeLock = getActiveIssueLock(locks, issue, now);
+  const activeRun = getActiveIssueRun(runs, issue, now);
+
+  if (activeLock) {
+    const lockNote = formatActiveIssueWorkNote(activeLock.note);
+    const runNote = formatActiveIssueWorkNote(activeRun?.currentStep);
+    return {
+      source: "lock",
+      agentName: activeLock.owner || activeRun?.agentName || "claire",
+      note: lockNote ?? runNote,
+      startedAt: activeLock.acquiredAt,
+      updatedAt: activeLock.updatedAt,
+      expiresAt: activeLock.expiresAt,
+    };
+  }
+
+  if (activeRun) {
+    return {
+      source: "run",
+      agentName: activeRun.agentName || "claire",
+      note: formatActiveIssueWorkNote(activeRun.currentStep),
+      startedAt: activeRun.startedAt,
+      updatedAt: activeRun.updatedAt,
+      expiresAt: null,
+    };
+  }
+
+  return null;
 };
 
 export const formatRunAgentLabel = (
