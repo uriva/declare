@@ -98,6 +98,25 @@ export type IssueVaultRequest =
   | IssueVaultHostUpdateRequest
   | IssueVaultOAuthRequest;
 
+export interface TurnUsageBrief {
+  model: string | null;
+  harness: string;
+  uncachedTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+}
+
+export interface IssueUsageSummary {
+  turns: number;
+  uncachedTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+  estimated: boolean;
+  models: string[];
+}
+
 export interface IssueComment {
   id: string;
   issueId: string;
@@ -108,6 +127,9 @@ export interface IssueComment {
   proposedDocEdit: string | null;
   actions?: IssueAction[] | null;
   vaultRequests?: IssueVaultRequest[] | null;
+  model?: string | null;
+  turnId?: string | null;
+  turnUsage?: TurnUsageBrief | null;
   createdAt: number;
 }
 
@@ -143,6 +165,10 @@ export interface Issue {
   notifiedAt?: number | null;
   notifiedCommentId?: string | null;
   snoozedUntil?: number | null;
+  authorModel?: string | null;
+  authorTurnId?: string | null;
+  openingTurnUsage?: TurnUsageBrief | null;
+  usage?: IssueUsageSummary | null;
 }
 
 export interface LedgerEvent {
@@ -210,6 +236,7 @@ export interface UsageTurnEntry {
   harness: string;
   model: string | null;
   threadId: string | null;
+  turnId?: string | null;
   inputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
@@ -285,6 +312,10 @@ export interface AssignedIssueSummary {
   notifiedAt?: number | null;
   notifiedCommentId?: string | null;
   snoozedUntil?: number | null;
+  authorModel?: string | null;
+  authorTurnId?: string | null;
+  openingTurnUsage?: TurnUsageBrief | null;
+  usage?: IssueUsageSummary | null;
 }
 
 export interface VaultSecretOAuthInfo {

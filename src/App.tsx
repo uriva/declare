@@ -63,7 +63,7 @@ import {
   type PendingIssueAcknowledge,
   type PendingIssueSnooze,
 } from "./lib/issues";
-import { isRunActive } from "./lib/runs";
+import { formatRelativeAge, isRunActive } from "./lib/runs";
 import {
   DEFAULT_PREFETCH_TTL_MS,
   getUsableCachedDetail,
@@ -112,6 +112,7 @@ import {
 } from "./components/AssignedIssuesPage";
 import { DocumentPane } from "./components/DocumentPane";
 import { DocumentSideHighlights } from "./components/DocumentSideHighlights";
+import { LiveActivityBadge } from "./components/LiveActivityBadge";
 import { NextWakeupBadge } from "./components/NextWakeupBadge";
 import { IssuesTab } from "./components/IssuesTab";
 import { VaultTab } from "./components/VaultTab";
@@ -837,6 +838,9 @@ export const App = () => {
   }, [authState, isCrossProjectView, loadUnifiedFeed]);
 
   const [clockNow, setClockNow] = useState(Date.now);
+  const [seenLogEventIdByProject, setSeenLogEventIdByProject] = useState<
+    Record<string, string>
+  >({});
 
   useEffect(() => {
     const t = setInterval(() => setClockNow(Date.now()), 30_000);
@@ -847,6 +851,20 @@ export const App = () => {
     (detail?.runs.some((r) => isRunActive(r, clockNow)) ||
       detail?.locks?.some((l) => l.expiresAt > clockNow)) ??
     false;
+
+  const latestDetailEventId = detail?.events[0]?.id ?? null;
+  const detailProjectId = detail?.project.id ?? null;
+  useEffect(() => {
+    if (!detailProjectId || !latestDetailEventId) return;
+    setSeenLogEventIdByProject((prev) => {
+      const existing = prev[detailProjectId];
+      if (!existing || activeTab === "events") {
+        if (existing === latestDetailEventId) return prev;
+        return { ...prev, [detailProjectId]: latestDetailEventId };
+      }
+      return prev;
+    });
+  }, [detailProjectId, latestDetailEventId, activeTab]);
 
   const isWaitingForWatcher = Boolean(
     selectedId &&
@@ -1983,6 +2001,14 @@ export const App = () => {
   ).length;
   const activeClaireRun =
     activeDetail?.runs.find((r) => isRunActive(r, clockNow)) ?? null;
+  const latestLogEvent = activeDetail?.events[0] ?? null;
+  const seenLogEventId = project ? seenLogEventIdByProject[project.id] : undefined;
+  const hasNewLogEvents = Boolean(
+    activeTab !== "events" &&
+      latestLogEvent &&
+      seenLogEventId &&
+      latestLogEvent.id !== seenLogEventId,
+  );
   const projectUsage = activeDetail?.usage ?? null;
   const uncachedOf = (t: { inputTokens: number; outputTokens: number }) =>
     t.inputTokens + t.outputTokens;
@@ -3636,11 +3662,13 @@ export const App = () => {
                       label: "Log",
                       badge: String(activeDetail.events.length),
                       emphasizeBadge: false,
-                      hasNotificationDot: false,
+                      hasNotificationDot: !hasRunningAgents && hasNewLogEvents,
                       hasActiveDot: hasRunningAgents,
                       title: hasRunningAgents
                         ? (activeClaireRun?.currentStep ?? "Agent is active")
-                        : undefined,
+                        : hasNewLogEvents && latestLogEvent
+                          ? `New: ${latestLogEvent.summary} (${formatRelativeAge(latestLogEvent.timestamp, clockNow)})`
+                          : undefined,
                     },
                   ]
                 ).map((t) => {
@@ -3664,9 +3692,9 @@ export const App = () => {
                         />
                       )}
                       {t.hasActiveDot && (
-                        <span
+                        <Loader2
                           aria-hidden="true"
-                          className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                          className="w-3 h-3 animate-spin text-emerald-500 shrink-0"
                         />
                       )}
                       {t.label}
@@ -3692,6 +3720,26 @@ export const App = () => {
 
               {project.status === "active" ? (
                 <div className="hidden sm:flex items-center gap-2 shrink-0">
+                  <LiveActivityBadge
+                    runs={activeDetail.runs}
+                    locks={activeDetail.locks ?? []}
+                    events={activeDetail.events}
+                    onOpenIssueNumber={(num) => {
+                      setActiveTab("issues");
+                      setSelectedIssueNumber(num);
+                      syncUrl(project.slug, "issues", num, "push");
+                      refreshActiveProject(project.id);
+                    }}
+                    onOpenEvent={(eventId) => {
+                      setActiveTab("events");
+                      setSelectedIssueNumber(null);
+                      setSelectedEventId(eventId);
+                      syncUrl(project.slug, "events", null, "push", {
+                        eventId,
+                      });
+                    }}
+                    onOpenLog={() => navigateTab("events")}
+                  />
                   <div className="hidden md:flex items-center">
                     <NextWakeupBadge
                       upcomingWakeups={upcomingWakeups}
@@ -4151,7 +4199,7 @@ export const App = () => {
                       Icon: Activity,
                       badge: null as string | null,
                       emphasizeBadge: false,
-                      hasNotificationDot: false,
+                      hasNotificationDot: !hasRunningAgents && hasNewLogEvents,
                       hasActiveDot: hasRunningAgents,
                     },
                   ]

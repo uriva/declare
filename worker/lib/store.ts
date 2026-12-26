@@ -124,6 +124,8 @@ const mapIssue = (r: Row): Issue => ({
   createdAt: Number(r.created_at),
   updatedAt: Number(r.updated_at),
   closedAt: r.closed_at ? Number(r.closed_at) : null,
+  authorModel: r.author_model ? String(r.author_model) : null,
+  authorTurnId: r.author_turn_id ? String(r.author_turn_id) : null,
 });
 
 const mapComment = (r: Row): IssueComment => ({
@@ -136,6 +138,8 @@ const mapComment = (r: Row): IssueComment => ({
   proposedDocEdit: r.proposed_doc_edit ? String(r.proposed_doc_edit) : null,
   actions: parseStoredIssueActions(r.actions_json),
   vaultRequests: parseStoredIssueVaultRequests(r.vault_requests_json),
+  model: r.model ? String(r.model) : null,
+  turnId: r.turn_id ? String(r.turn_id) : null,
   createdAt: Number(r.created_at),
 });
 
@@ -1790,6 +1794,8 @@ export const openIssue = async (
     vaultRequests?: unknown;
     causeEventId?: string | null;
     bypassWip?: boolean;
+    model?: string | null;
+    turnId?: string | null;
   },
 ): Promise<{ issue: Issue; event: LedgerEvent }> => {
   if (!input.bypassWip) {
@@ -1845,17 +1851,20 @@ export const openIssue = async (
   const vaultRequests = sanitizeIssueVaultRequests(input.vaultRequests);
   const vaultRequestsJson = vaultRequests ? JSON.stringify(vaultRequests) : null;
 
+  const authorModel = input.model?.trim() ? input.model.trim().slice(0, 120) : null;
+  const authorTurnId = input.turnId?.trim() ? input.turnId.trim().slice(0, 80) : null;
+
   let number = 1;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       const inserted = (await db
         .prepare(
           `INSERT INTO issues
-           (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json)
+           (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author_model, author_turn_id)
            VALUES (
              ?, ?,
              (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
-             ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
            )
            RETURNING number`,
         )
@@ -1878,6 +1887,8 @@ export const openIssue = async (
           now,
           now,
           vaultRequestsJson,
+          authorModel,
+          authorTurnId,
         )
         .first()) as Row | null;
       number = Number(inserted?.number ?? 1);
@@ -1936,6 +1947,8 @@ export const addIssueComment = async (
     tagLabel?: string | null;
     tagColor?: string | null;
     causeEventId?: string | null;
+    model?: string | null;
+    turnId?: string | null;
   },
 ): Promise<{ comment: IssueComment; issue: Issue; event: LedgerEvent }> => {
   const existing = await getIssueById(db, input.projectId, input.issueId);
@@ -1953,10 +1966,13 @@ export const addIssueComment = async (
     ? JSON.stringify(commentVaultRequests)
     : null;
 
+  const commentModel = input.model?.trim() ? input.model.trim().slice(0, 120) : null;
+  const commentTurnId = input.turnId?.trim() ? input.turnId.trim().slice(0, 80) : null;
+
   await db
     .prepare(
-      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, proposed_doc_edit, actions_json, created_at, vault_requests_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, proposed_doc_edit, actions_json, created_at, vault_requests_json, model, turn_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -1969,6 +1985,8 @@ export const addIssueComment = async (
       commentActionsJson,
       now,
       commentVaultRequestsJson,
+      commentModel,
+      commentTurnId,
     )
     .run();
 
@@ -2192,6 +2210,8 @@ const recordIssueClosure = async (
     commentBody: string;
     closureReceipt: string;
     eventSummary: string;
+    model?: string | null;
+    turnId?: string | null;
   },
 ): Promise<{ issue: Issue; event: LedgerEvent }> => {
   const now = Date.now();
@@ -2207,10 +2227,13 @@ const recordIssueClosure = async (
   await clearAllIssueNotifications(db, input.issue.id);
   await clearAllIssueSnoozes(db, input.issue.id);
 
+  const commentModel = input.model?.trim() ? input.model.trim().slice(0, 120) : null;
+  const commentTurnId = input.turnId?.trim() ? input.turnId.trim().slice(0, 80) : null;
+
   await db
     .prepare(
-      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, created_at, model, turn_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       newId("cmt"),
@@ -2220,6 +2243,8 @@ const recordIssueClosure = async (
       input.commentBody,
       input.closureReceipt,
       now,
+      commentModel,
+      commentTurnId,
     )
     .run();
 
@@ -2248,6 +2273,8 @@ export const closeIssueByClaire = async (
     summary: string;
     closureReceipt: string;
     actor?: string;
+    model?: string | null;
+    turnId?: string | null;
   },
 ): Promise<{ issue: Issue; event: LedgerEvent }> => {
   const receipt = input.closureReceipt.trim();
@@ -2269,6 +2296,8 @@ export const closeIssueByClaire = async (
     commentBody: `Closed: ${input.summary.trim()}`,
     closureReceipt: receipt,
     eventSummary: `Closed #${existing.number} "${existing.title}" (receipt: ${receipt.slice(0, 80)})`,
+    model: input.model,
+    turnId: input.turnId,
   });
 };
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   accessSync,
   chmodSync,
@@ -219,6 +220,37 @@ const requireProjectId = (projectId: string): string => {
   return projectId;
 };
 
+export const buildTurnHeaders = (
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  const turnId = env.DECLARE_TURN_ID?.trim();
+  if (turnId) {
+    headers["X-Declare-Turn-Id"] = turnId;
+  }
+  const model = env.DECLARE_MODEL?.trim();
+  if (model) {
+    headers["X-Declare-Model"] = model;
+  }
+  return headers;
+};
+
+export const extractWakeIssueNumbers = (events: WakeEventMsg[]): number[] => {
+  const nums = new Set<number>();
+  for (const ev of events) {
+    const payload = ev.payload;
+    if (!payload || typeof payload !== "object") continue;
+    const raw =
+      (payload as Record<string, unknown>).issueNumber ??
+      (payload as Record<string, unknown>).number;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) {
+      nums.add(Math.floor(n));
+    }
+  }
+  return Array.from(nums);
+};
+
 const apiCall = async <T = unknown>(
   conn: { url: string; token: string; agentName?: string },
   path: string,
@@ -227,6 +259,7 @@ const apiCall = async <T = unknown>(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${conn.token}`,
     "Content-Type": "application/json",
+    ...buildTurnHeaders(),
   };
   if (conn.agentName) {
     headers["X-Declare-Agent"] = conn.agentName;
@@ -1029,6 +1062,7 @@ export const buildHarnessEnv = (
   resolvedBin: string,
   opts?: {
     env?: NodeJS.ProcessEnv;
+    extraEnv?: Record<string, string | undefined>;
     platform?: NodeJS.Platform;
     homeDir?: string;
     dirExists?: (dir: string) => boolean;
@@ -1036,6 +1070,15 @@ export const buildHarnessEnv = (
 ): NodeJS.ProcessEnv => {
   const platform = opts?.platform ?? process.platform;
   const env: NodeJS.ProcessEnv = { ...(opts?.env ?? process.env) };
+  if (opts?.extraEnv) {
+    for (const [k, v] of Object.entries(opts.extraEnv)) {
+      if (v === undefined || v === "") {
+        delete env[k];
+      } else {
+        env[k] = v;
+      }
+    }
+  }
   const sep = platform === "win32" ? ";" : ":";
   const pathJoin = platform === "win32" ? win32.join : posix.join;
   const pathDirname = platform === "win32" ? win32.dirname : posix.dirname;
@@ -1435,6 +1478,7 @@ export const runHarnessProcess = async (opts: {
   args: string[];
   cwd: string;
   stdin?: string;
+  extraEnv?: Record<string, string | undefined>;
   onStdoutLine?: (line: string) => void;
   onSpawn?: (controller: HarnessProcessController) => void;
   interruptGraceMs?: number;
@@ -1448,7 +1492,7 @@ export const runHarnessProcess = async (opts: {
   return await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(spawnBin, spawnArgs, {
       cwd: opts.cwd,
-      env: buildHarnessEnv(resolvedBin),
+      env: buildHarnessEnv(resolvedBin, { extraEnv: opts.extraEnv }),
       stdio: [opts.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -2304,6 +2348,7 @@ const dispatchToHarness = async (opts: {
   model?: string;
   effort?: string;
   prompt: string;
+  extraEnv?: Record<string, string | undefined>;
   onThreadId?: (id: string) => void;
   onSpawn?: (controller: HarnessProcessController) => void;
 }): Promise<{ threadId?: string; stdout: string; interrupted: boolean }> => {
@@ -2314,6 +2359,7 @@ const dispatchToHarness = async (opts: {
     args: inv.args,
     cwd: opts.cwd,
     stdin: inv.stdin,
+    extraEnv: opts.extraEnv,
     onSpawn: opts.onSpawn,
     onStdoutLine: (line) => {
       const discovered = extractThreadIdFromLine(line);
@@ -2355,6 +2401,8 @@ const dispatchToCustomCmd = async (opts: {
   projectId: string;
   events: WakeEventMsg[];
   prompt: string;
+  turnId?: string;
+  model?: string;
 }): Promise<void> => {
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn("sh", ["-lc", opts.cmd], {
@@ -2365,6 +2413,8 @@ const dispatchToCustomCmd = async (opts: {
         DECLARE_PROJECT: opts.projectId,
         DECLARE_WAKE_PROMPT: opts.prompt,
         DECLARE_EVENTS_JSON: JSON.stringify(opts.events),
+        ...(opts.turnId ? { DECLARE_TURN_ID: opts.turnId } : {}),
+        ...(opts.model ? { DECLARE_MODEL: opts.model } : {}),
       },
     });
     child.on("error", rejectPromise);
@@ -2667,6 +2717,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     try {
       const maxId = batch[batch.length - 1].id;
       const startedAt = currentTurn.startedAt;
+      const turnId = `turn_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const wakeIssueNumbers = extractWakeIssueNumbers(batch);
       process.stderr.write(
         `${prefix} waking ${customCmd ? "custom cmd" : harness} with ${batch.length} event(s) (up to #${maxId})...\n`,
       );
@@ -2680,6 +2732,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           projectId,
           events: batch,
           prompt,
+          turnId,
+          model,
         });
       } else if (harness) {
         const res = await dispatchToHarness({
@@ -2690,6 +2744,11 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           model,
           effort,
           prompt,
+          extraEnv: {
+            DECLARE_TURN_ID: turnId,
+            DECLARE_HARNESS: harness,
+            DECLARE_MODEL: model,
+          },
           onSpawn: (controller) => {
             if (activeTurn !== currentTurn) return;
             currentTurn.controller = controller;
@@ -2771,6 +2830,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
                   harness: turnUsage.harness,
                   model: turnUsage.model,
                   threadId: usageThreadId,
+                  turnId,
+                  ...(wakeIssueNumbers.length > 0 ? { wakeIssueNumbers } : {}),
                   inputTokens: turnUsage.inputTokens,
                   cacheReadTokens: turnUsage.cacheReadTokens,
                   cacheWriteTokens: turnUsage.cacheWriteTokens,
@@ -2844,6 +2905,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
                 harness: turnUsage.harness,
                 model: turnUsage.model,
                 threadId: usageThreadId,
+                turnId,
+                ...(wakeIssueNumbers.length > 0 ? { wakeIssueNumbers } : {}),
                 inputTokens: turnUsage.inputTokens,
                 cacheReadTokens: turnUsage.cacheReadTokens,
                 cacheWriteTokens: turnUsage.cacheWriteTokens,

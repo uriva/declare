@@ -4,6 +4,7 @@ import type {
   IssueComment,
   IssueVaultRequest,
   ProjectDetail,
+  TurnUsageBrief,
 } from "../types";
 import { isAgentAuthor } from "./format";
 
@@ -15,6 +16,8 @@ export interface IssueThreadEntry {
   proposedDocEdit: string | null;
   actions?: IssueAction[] | null;
   vaultRequests?: IssueVaultRequest[] | null;
+  model?: string | null;
+  turnUsage?: TurnUsageBrief | null;
   createdAt: number;
 }
 
@@ -26,6 +29,8 @@ export const buildIssueThreadEntries = (
     | "proposedDocEdit"
     | "actions"
     | "vaultRequests"
+    | "authorModel"
+    | "openingTurnUsage"
     | "createdAt"
     | "comments"
   >,
@@ -48,6 +53,8 @@ export const buildIssueThreadEntries = (
       ...(issue.vaultRequests && issue.vaultRequests.length > 0
         ? { vaultRequests: issue.vaultRequests }
         : {}),
+      ...(issue.authorModel ? { model: issue.authorModel } : {}),
+      ...(issue.openingTurnUsage ? { turnUsage: issue.openingTurnUsage } : {}),
       createdAt: issue.createdAt,
     });
   }
@@ -63,6 +70,8 @@ export const buildIssueThreadEntries = (
       ...(cm.vaultRequests && cm.vaultRequests.length > 0
         ? { vaultRequests: cm.vaultRequests }
         : {}),
+      ...(cm.model ? { model: cm.model } : {}),
+      ...(cm.turnUsage ? { turnUsage: cm.turnUsage } : {}),
       createdAt: cm.createdAt,
     });
   }
@@ -479,18 +488,42 @@ export const applyServerReplyToDetail = (
     detail,
     input.projectId,
     input.issueId,
-    (prevIssue) => ({
-      ...input.serverIssue,
-      isUnread: false,
-      isNotified: false,
-      notifiedAt: null,
-      notifiedCommentId: null,
-      lastReadAt: Math.max(
-        prevIssue.lastReadAt ?? 0,
-        input.commentCreatedAt,
-        input.serverIssue.updatedAt,
-      ),
-    }),
+    (prevIssue) => {
+      const prevCommentsById = new Map(
+        (prevIssue.comments ?? []).map((cm) => [cm.id, cm]),
+      );
+      const mergedComments = (input.serverIssue.comments ?? []).map((cm) => {
+        const prev = prevCommentsById.get(cm.id);
+        if (!prev) return cm;
+        return {
+          ...cm,
+          ...(!cm.model && prev.model ? { model: prev.model } : {}),
+          ...(!cm.turnUsage && prev.turnUsage ? { turnUsage: prev.turnUsage } : {}),
+        };
+      });
+      return {
+        ...input.serverIssue,
+        ...(!input.serverIssue.authorModel && prevIssue.authorModel
+          ? { authorModel: prevIssue.authorModel }
+          : {}),
+        ...(!input.serverIssue.openingTurnUsage && prevIssue.openingTurnUsage
+          ? { openingTurnUsage: prevIssue.openingTurnUsage }
+          : {}),
+        ...(!input.serverIssue.usage && prevIssue.usage
+          ? { usage: prevIssue.usage }
+          : {}),
+        comments: mergedComments,
+        isUnread: false,
+        isNotified: false,
+        notifiedAt: null,
+        notifiedCommentId: null,
+        lastReadAt: Math.max(
+          prevIssue.lastReadAt ?? 0,
+          input.commentCreatedAt,
+          input.serverIssue.updatedAt,
+        ),
+      };
+    },
   );
   if (updated === detail || !input.remainingPending) {
     return updated;

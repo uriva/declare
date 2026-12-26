@@ -7,14 +7,19 @@ const SKILL_MD = readFileSync(
 );
 import type { AgentRun, Issue, ProjectLock } from "../src/types";
 import {
+  buildLiveActivityItems,
   CLAIRE_RUN_STALE_MS,
   doesLockMatchIssue,
+  extractEventIssueNumber,
   formatActiveIssueWorkNote,
+  formatElapsedCompact,
+  formatRelativeAge,
   formatRunAgentLabel,
   getActiveIssueLock,
   getActiveIssueRun,
   getActiveIssueWork,
   isRunActive,
+  parseIssueNumberFromLockScope,
   WORKER_RUN_STALE_MS,
 } from "../src/lib/runs";
 import { reconcileWorkerRunsOnFinishCycle } from "../worker/lib/store";
@@ -295,5 +300,97 @@ describe("per-issue run liveness", () => {
     expect(SKILL_MD).toContain("subagents must NEVER call `dcl finish`");
     expect(SKILL_MD).toContain("dcl lock acquire");
     expect(SKILL_MD).toContain("dcl finish");
+  });
+
+  it("builds deduplicated live activity items and formats ages/issue links cleanly", () => {
+    expect(parseIssueNumberFromLockScope("issue:42")).toBe(42);
+    expect(parseIssueNumberFromLockScope("issue:#7/sub")).toBe(7);
+    expect(parseIssueNumberFromLockScope("deploy")).toBeNull();
+
+    expect(
+      extractEventIssueNumber({
+        targetType: "issue",
+        metadata: { issueNumber: 12 },
+        summary: "Closed #12",
+      }),
+    ).toBe(12);
+    expect(
+      extractEventIssueNumber({
+        targetType: "issue",
+        metadata: { number: 9 },
+        summary: "Opened #9",
+      }),
+    ).toBe(9);
+    expect(
+      extractEventIssueNumber({
+        targetType: "issue",
+        metadata: null,
+        summary: "Commented on #27",
+      }),
+    ).toBe(27);
+    expect(
+      extractEventIssueNumber({
+        targetType: "doc",
+        metadata: { version: 3 },
+        summary: "Updated doc v3",
+      }),
+    ).toBeNull();
+
+    expect(formatElapsedCompact(20_000)).toBe("20s");
+    expect(formatElapsedCompact(135_000)).toBe("2m 15s");
+    expect(formatElapsedCompact(3_840_000)).toBe("1h 4m");
+
+    const now = 5_000_000;
+    expect(formatRelativeAge(now - 2_000, now)).toBe("just now");
+    expect(formatRelativeAge(now - 20_000, now)).toBe("20s ago");
+    expect(formatRelativeAge(now - 180_000, now)).toBe("3m ago");
+    expect(formatRelativeAge(now - 7_200_000, now)).toBe("2h ago");
+    expect(formatRelativeAge(now - 172_800_000, now)).toBe("2d ago");
+
+    const items = buildLiveActivityItems(
+      [
+        makeRun({
+          id: "run_claire",
+          role: "claire",
+          issueId: null,
+          issueNumber: null,
+          currentStep: "Reading project state",
+          startedAt: now - 40_000,
+          updatedAt: now - 5_000,
+        }),
+        makeRun({
+          id: "run_w18",
+          role: "worker",
+          issueId: "iss_18",
+          issueNumber: 18,
+          currentStep: "Working on issue",
+          startedAt: now - 30_000,
+          updatedAt: now - 5_000,
+        }),
+      ],
+      [
+        makeLock({
+          scope: "issue:18",
+          owner: "claire",
+          note: "Fixing webhook retry",
+          acquiredAt: now - 25_000,
+          updatedAt: now - 5_000,
+          expiresAt: now + 600_000,
+        }),
+      ],
+      now,
+    );
+    // Worker run #18 is deduplicated into lock #18; coordinator run stays separate
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      label: "Claire",
+      detail: "Reading project state",
+      issueNumber: null,
+    });
+    expect(items[1]).toMatchObject({
+      label: "claire #18",
+      detail: "Fixing webhook retry",
+      issueNumber: 18,
+    });
   });
 });

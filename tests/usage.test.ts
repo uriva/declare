@@ -3,11 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildHarnessEnv,
   buildHarnessInvocation,
+  buildTurnHeaders,
   buildUsageQueryPath,
   collectAgyTranscriptUsageDelta,
   computeWakeDebounceMs,
   extractHarnessUsageFromStdout,
+  extractWakeIssueNumbers,
   getAgyThreadContextTokens,
   mergeWatchProjectState,
   resolveWatchTurnUsage,
@@ -16,11 +19,21 @@ import {
   WatchWakeQueue,
   type WakeEventMsg,
 } from "../cli/declare";
-import { formatTokenCount, formatUsdCost } from "../src/lib/format";
+import { buildIssueThreadEntries } from "../src/lib/comments";
+import {
+  formatCommentModelTitle,
+  formatIssueUsageLabel,
+  formatIssueUsageTitle,
+  formatModelShort,
+  formatTokenCount,
+  formatUsdCost,
+} from "../src/lib/format";
 import {
   buildProjectUsageQueryResult,
   parseUsageTimestamp,
+  recordProjectUsage,
   summarizeCompactUsage,
+  summarizeIssueUsage,
   summarizeUsageRows,
   type UsageDetailRow,
 } from "../worker/lib/usage";
@@ -1038,5 +1051,289 @@ describe("buildUsageQueryPath", () => {
     ).toBe(
       "/api/projects/prj_1/usage?days=7&since=2026-12-10T00%3A00%3A00Z&until=2026-12-16T00%3A00%3A00Z&turns=5",
     );
+  });
+});
+
+describe("turn correlation, model formatting & per-issue usage", () => {
+  it("builds turn/model headers from env and propagates extraEnv into harness", () => {
+    expect(buildTurnHeaders({})).toEqual({});
+    expect(
+      buildTurnHeaders({
+        DECLARE_TURN_ID: "turn_abc123",
+        DECLARE_MODEL: "claude-sonnet-4-5",
+      }),
+    ).toEqual({
+      "X-Declare-Turn-Id": "turn_abc123",
+      "X-Declare-Model": "claude-sonnet-4-5",
+    });
+
+    const env = buildHarnessEnv("/usr/local/bin/claude", {
+      env: { PATH: "/usr/bin", DECLARE_MODEL: "stale-model" },
+      extraEnv: {
+        DECLARE_TURN_ID: "turn_fresh",
+        DECLARE_MODEL: undefined,
+        DECLARE_HARNESS: "claude",
+      },
+      platform: "linux",
+      dirExists: () => false,
+    });
+    expect(env.DECLARE_TURN_ID).toBe("turn_fresh");
+    expect(env.DECLARE_HARNESS).toBe("claude");
+    expect(env.DECLARE_MODEL).toBeUndefined();
+  });
+
+  it("extracts unique positive issue numbers from wake event batches", () => {
+    const events: WakeEventMsg[] = [
+      {
+        id: 1,
+        projectId: "prj_1",
+        kind: "issue.commented",
+        actor: "uri@example.com",
+        summary: "Commented on #12",
+        payload: { issueNumber: 12 },
+        createdAt: 1000,
+      },
+      {
+        id: 2,
+        projectId: "prj_1",
+        kind: "issue.opened",
+        actor: "uri@example.com",
+        summary: "Opened #15",
+        payload: { number: 15 },
+        createdAt: 2000,
+      },
+      {
+        id: 3,
+        projectId: "prj_1",
+        kind: "issue.commented",
+        actor: "uri@example.com",
+        summary: "Duplicate #12",
+        payload: { issueNumber: 12 },
+        createdAt: 3000,
+      },
+      {
+        id: 4,
+        projectId: "prj_1",
+        kind: "doc.updated",
+        actor: "uri@example.com",
+        summary: "Edited doc",
+        payload: null,
+        createdAt: 4000,
+      },
+    ];
+    expect(extractWakeIssueNumbers(events)).toEqual([12, 15]);
+  });
+
+  it("aggregates exact single-issue turns and splits shared multi-issue turns", () => {
+    const { byIssueId, byTurnId } = summarizeIssueUsage(
+      [
+        {
+          turnId: "turn_1",
+          harness: "claude",
+          model: "claude-sonnet-4-5-20250929",
+          inputTokens: 8_000,
+          cacheReadTokens: 40_000,
+          cacheWriteTokens: 2_000,
+          outputTokens: 2_000,
+          costUsd: 0.2,
+        },
+        {
+          turnId: "turn_2",
+          harness: "agy",
+          model: "Gemini Neon (High)",
+          inputTokens: 6_000,
+          cacheReadTokens: 30_000,
+          cacheWriteTokens: 0,
+          outputTokens: 2_000,
+          costUsd: 0.1,
+        },
+        // Unlinked turn (doc-only): tracked in byTurnId, not attributed to any issue
+        {
+          turnId: "turn_doc",
+          harness: "agy",
+          model: "Gemini Neon (High)",
+          inputTokens: 1_000,
+          cacheReadTokens: 5_000,
+          cacheWriteTokens: 0,
+          outputTokens: 500,
+          costUsd: null,
+        },
+      ],
+      [
+        { turnId: "turn_1", issueId: "iss_a" },
+        { turnId: "turn_2", issueId: "iss_a" },
+        { turnId: "turn_2", issueId: "iss_b" },
+      ],
+    );
+
+    expect(byTurnId.get("turn_1")).toEqual({
+      model: "claude-sonnet-4-5-20250929",
+      harness: "claude",
+      uncachedTokens: 10_000,
+      cachedTokens: 42_000,
+      totalTokens: 52_000,
+      costUsd: 0.2,
+    });
+    expect(byTurnId.get("turn_doc")?.uncachedTokens).toBe(1_500);
+
+    // iss_a: 100% of turn_1 (10K) + 50% of turn_2 (4K) = 14K uncached, estimated=true
+    expect(byIssueId.get("iss_a")).toEqual({
+      turns: 2,
+      uncachedTokens: 14_000,
+      cachedTokens: 57_000,
+      totalTokens: 71_000,
+      costUsd: 0.25,
+      estimated: true,
+      models: ["claude-sonnet-4-5-20250929", "Gemini Neon (High)"],
+    });
+
+    // iss_b: 50% of turn_2 = 4K uncached, estimated=true
+    expect(byIssueId.get("iss_b")).toEqual({
+      turns: 1,
+      uncachedTokens: 4_000,
+      cachedTokens: 15_000,
+      totalTokens: 19_000,
+      costUsd: 0.05,
+      estimated: true,
+      models: ["Gemini Neon (High)"],
+    });
+
+    // Pure single-issue turn is not marked estimated
+    const exactOnly = summarizeIssueUsage(
+      [
+        {
+          turnId: "turn_exact",
+          harness: "codex",
+          model: "gpt-5.4",
+          inputTokens: 3_000,
+          cacheReadTokens: 12_000,
+          cacheWriteTokens: 0,
+          outputTokens: 1_000,
+          costUsd: null,
+        },
+      ],
+      [{ turnId: "turn_exact", issueId: "iss_exact" }],
+    );
+    expect(exactOnly.byIssueId.get("iss_exact")?.estimated).toBe(false);
+  });
+
+  it("backfills comment/issue models and applies wakeIssueNumbers fallback in recordProjectUsage", async () => {
+    const calls: Array<{ sql: string; args: unknown[] }> = [];
+    const mockDb = {
+      prepare(sql: string) {
+        return {
+          bind(...args: unknown[]) {
+            return {
+              async run() {
+                calls.push({ sql, args });
+                return { success: true, meta: { changes: 1 } };
+              },
+              async first() {
+                calls.push({ sql, args });
+                if (sql.includes("SELECT COUNT(*) AS cnt FROM project_turn_issues")) {
+                  return { cnt: 0 };
+                }
+                if (sql.includes("SELECT id FROM issues WHERE project_id = ? AND number = ?")) {
+                  return { id: `iss_${args[1]}` };
+                }
+                return null;
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    await recordProjectUsage(mockDb, {
+      projectId: "prj_1",
+      harness: "claude",
+      model: "claude-sonnet-4-5",
+      turnId: "turn_99",
+      wakeIssueNumbers: [42],
+      inputTokens: 2_000,
+      outputTokens: 500,
+    });
+
+    expect(calls.some((c) => c.sql.includes("UPDATE issue_comments"))).toBe(true);
+    expect(calls.some((c) => c.sql.includes("UPDATE issues"))).toBe(true);
+    expect(
+      calls.some(
+        (c) =>
+          c.sql.includes("INSERT OR IGNORE INTO project_turn_issues") &&
+          c.args[1] === "turn_99" &&
+          c.args[2] === "iss_42",
+      ),
+    ).toBe(true);
+  });
+
+  it("formats short model names, issue usage labels/tooltips, and thread entries", () => {
+    expect(formatModelShort("anthropic/claude-sonnet-4-5-20250929")).toBe(
+      "claude-sonnet-4-5",
+    );
+    expect(formatModelShort("Gemini Neon (High)")).toBe("Gemini Neon (High)");
+    expect(formatModelShort("openai/gpt-5.4")).toBe("gpt-5.4");
+
+    const usage = {
+      turns: 2,
+      uncachedTokens: 14_200,
+      cachedTokens: 80_000,
+      totalTokens: 94_200,
+      costUsd: 0.32,
+      estimated: true,
+      models: ["claude-sonnet-4-5"],
+    };
+    expect(formatIssueUsageLabel(usage)).toBe("~14.2K tokens");
+    expect(formatIssueUsageLabel({ ...usage, estimated: false })).toBe(
+      "14.2K tokens",
+    );
+    expect(formatIssueUsageTitle(usage)).toContain("14.2K uncached");
+    expect(formatIssueUsageTitle(usage)).toContain("80K cached");
+    expect(formatIssueUsageTitle(usage)).toContain("$0.32");
+    expect(formatIssueUsageTitle(usage)).toContain("estimated across shared turns");
+
+    expect(
+      formatCommentModelTitle("claude-sonnet-4-5", {
+        model: "claude-sonnet-4-5",
+        harness: "claude",
+        uncachedTokens: 4_200,
+        cachedTokens: 30_000,
+        totalTokens: 34_200,
+        costUsd: 0.08,
+      }),
+    ).toBe("claude-sonnet-4-5 · claude · 4.2K uncached (30K cached) · $0.08");
+
+    const entries = buildIssueThreadEntries({
+      id: "iss_1",
+      body: "Opened issue body",
+      proposedDocEdit: null,
+      actions: null,
+      vaultRequests: null,
+      authorModel: "claude-sonnet-4-5",
+      openingTurnUsage: {
+        model: "claude-sonnet-4-5",
+        harness: "claude",
+        uncachedTokens: 5_000,
+        cachedTokens: 20_000,
+        totalTokens: 25_000,
+        costUsd: null,
+      },
+      createdAt: 1000,
+      comments: [
+        {
+          id: "cmt_1",
+          issueId: "iss_1",
+          projectId: "prj_1",
+          author: "claire",
+          body: "Done!",
+          receipt: null,
+          proposedDocEdit: null,
+          model: "Gemini Neon (High)",
+          createdAt: 2000,
+        },
+      ],
+    });
+    expect(entries[0].model).toBe("claude-sonnet-4-5");
+    expect(entries[0].turnUsage?.uncachedTokens).toBe(5_000);
+    expect(entries[1].model).toBe("Gemini Neon (High)");
   });
 });

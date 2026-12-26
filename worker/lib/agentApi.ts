@@ -105,6 +105,10 @@ import {
   parseUsageTimestamp,
   queryProjectUsage,
   recordProjectUsage,
+  recordTurnIssueTouch,
+  recordTurnIssueTouchByNumber,
+  sanitizeModelName,
+  sanitizeTurnId,
 } from "./usage";
 import { listActiveGraphFailures } from "./graphHealth";
 import { listCachedProjectModelSummaries } from "./models";
@@ -150,6 +154,26 @@ const resolveAgentIdentity = (
   _params?: Record<string, unknown>,
 ): string => "claire";
 
+const resolveTurnContext = (
+  c: AppContext,
+  params?: Record<string, unknown>,
+): { turnId: string | null; model: string | null } => ({
+  turnId: sanitizeTurnId(
+    c.req.header("x-declare-turn-id") ?? params?.turnId,
+  ),
+  model: sanitizeModelName(
+    c.req.header("x-declare-model") ?? params?.model,
+  ),
+});
+
+const parseLockIssueNumber = (scope: string | undefined): number | null => {
+  if (!scope) return null;
+  const match = scope.trim().match(/^issue:#?(\d+)$/i);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : null;
+};
+
 const isHumanAuthor = (author: string): boolean => author.includes("@");
 
 const sleep = (ms: number) =>
@@ -165,6 +189,7 @@ export const handleAgentAction = async (
   params: Record<string, unknown>,
 ) => {
   const agentName = resolveAgentIdentity(c, params);
+  const turnCtx = resolveTurnContext(c, params);
 
   const rejectIfShellMangled = (
     fields: Record<string, string | null | undefined>,
@@ -454,7 +479,10 @@ export const handleAgentAction = async (
           : null,
         actions: params.actions,
         vaultRequests: sanitizedVaultRequests,
+        model: turnCtx.model,
+        turnId: turnCtx.turnId,
       });
+      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
       await updateClaireRunStep(
         c.env.DB,
@@ -611,7 +639,10 @@ export const handleAgentAction = async (
               ? null
               : String(params.tagColor)
             : undefined,
+        model: turnCtx.model,
+        turnId: turnCtx.turnId,
       });
+      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
       await updateClaireRunStep(
         c.env.DB,
@@ -766,6 +797,7 @@ export const handleAgentAction = async (
             : reassignEmail,
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
       });
+      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
       if (
         res.issue.status === "open" &&
@@ -932,6 +964,14 @@ export const handleAgentAction = async (
           issueNumber,
         },
       );
+      if (issueNumber != null) {
+        await recordTurnIssueTouchByNumber(
+          c.env.DB,
+          project.id,
+          turnCtx.turnId,
+          issueNumber,
+        );
+      }
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -988,7 +1028,10 @@ export const handleAgentAction = async (
         summary: normalizedSummary,
         closureReceipt: String(params.closureReceipt ?? ""),
         actor: agentName,
+        model: turnCtx.model,
+        turnId: turnCtx.turnId,
       });
+      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -1030,7 +1073,10 @@ export const handleAgentAction = async (
         assigneeType: "human",
         assigneeLabel: project.ownerEmail,
         bypassWip: true,
+        model: turnCtx.model,
+        turnId: turnCtx.turnId,
       });
+      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -1615,6 +1661,18 @@ export const registerControlPlaneRoutes = (
         ttlSeconds: body.ttlSeconds,
         force: Boolean(body.force),
       });
+      if (res.acquired) {
+        const lockIssueNum = parseLockIssueNumber(body.scope);
+        const turnId = sanitizeTurnId(c.req.header("x-declare-turn-id"));
+        if (lockIssueNum != null && turnId) {
+          await recordTurnIssueTouchByNumber(
+            c.env.DB,
+            access.project.id,
+            turnId,
+            lockIssueNum,
+          );
+        }
+      }
       return c.json(res, res.acquired ? 200 : 409);
     } catch (err) {
       return c.json(
@@ -1644,6 +1702,18 @@ export const registerControlPlaneRoutes = (
         note: body.note,
         ttlSeconds: body.ttlSeconds,
       });
+      if (res.renewed) {
+        const lockIssueNum = parseLockIssueNumber(body.scope);
+        const turnId = sanitizeTurnId(c.req.header("x-declare-turn-id"));
+        if (lockIssueNum != null && turnId) {
+          await recordTurnIssueTouchByNumber(
+            c.env.DB,
+            access.project.id,
+            turnId,
+            lockIssueNum,
+          );
+        }
+      }
       return c.json(res, res.renewed ? 200 : 409);
     } catch (err) {
       return c.json(
@@ -2403,6 +2473,8 @@ export const registerControlPlaneRoutes = (
       harness?: string;
       model?: string | null;
       threadId?: string | null;
+      turnId?: string | null;
+      wakeIssueNumbers?: number[] | null;
       inputTokens?: number;
       cacheReadTokens?: number;
       cacheWriteTokens?: number;
@@ -2428,6 +2500,10 @@ export const registerControlPlaneRoutes = (
       harness: String(body.harness ?? "unknown"),
       model: body.model ?? null,
       threadId: body.threadId ?? null,
+      turnId: body.turnId ?? c.req.header("x-declare-turn-id") ?? null,
+      wakeIssueNumbers: Array.isArray(body.wakeIssueNumbers)
+        ? body.wakeIssueNumbers
+        : null,
       inputTokens: Number(body.inputTokens ?? 0),
       cacheReadTokens: Number(body.cacheReadTokens ?? 0),
       cacheWriteTokens: Number(body.cacheWriteTokens ?? 0),

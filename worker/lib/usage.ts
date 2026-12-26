@@ -1,4 +1,5 @@
 import type {
+  IssueUsageSummary,
   ModelUsageBreakdown,
   ProjectUsageCompact,
   ProjectUsageQueryResult,
@@ -6,6 +7,7 @@ import type {
   ProjectUsageWindowSummary,
   TokenUsageBucket,
   TokenUsageTotals,
+  TurnUsageBrief,
   UsageBurnWindow,
   UsageTurnEntry,
 } from "../../src/types";
@@ -18,6 +20,19 @@ const WEEK_MS = 7 * DAY_MS;
 
 const newUsageId = () =>
   `usg_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+export const sanitizeTurnId = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 80);
+  if (!trimmed || !/^[A-Za-z0-9._:-]+$/.test(trimmed)) return null;
+  return trimmed;
+};
+
+export const sanitizeModelName = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 120);
+  return trimmed || null;
+};
 
 const clampInt = (raw: unknown): number => {
   const n = Number(raw ?? 0);
@@ -56,6 +71,7 @@ export interface UsageRecordRow {
 export interface UsageDetailRow extends UsageRecordRow {
   id: string;
   threadId: string | null;
+  turnId?: string | null;
   durationMs: number | null;
   subagentCount: number;
 }
@@ -284,6 +300,7 @@ const toUsageTurnEntry = (row: UsageDetailRow): UsageTurnEntry => {
     harness: row.harness,
     model: row.model,
     threadId: row.threadId,
+    ...(row.turnId ? { turnId: row.turnId } : {}),
     inputTokens: row.inputTokens,
     cacheReadTokens: row.cacheReadTokens,
     cacheWriteTokens: row.cacheWriteTokens,
@@ -416,6 +433,53 @@ export const buildProjectUsageQueryResult = (
   };
 };
 
+export const recordTurnIssueTouch = async (
+  db: D1Database,
+  projectId: string,
+  turnId: string | null | undefined,
+  issueId: string | null | undefined,
+  now = Date.now(),
+): Promise<void> => {
+  const cleanTurnId = sanitizeTurnId(turnId);
+  const cleanIssueId = typeof issueId === "string" ? issueId.trim() : "";
+  if (!cleanTurnId || !cleanIssueId) return;
+  try {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO project_turn_issues (project_id, turn_id, issue_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .bind(projectId, cleanTurnId, cleanIssueId, now)
+      .run();
+  } catch {
+    // Gracefully handle pre-migration test DBs
+  }
+};
+
+export const recordTurnIssueTouchByNumber = async (
+  db: D1Database,
+  projectId: string,
+  turnId: string | null | undefined,
+  issueNumber: number | null | undefined,
+  now = Date.now(),
+): Promise<void> => {
+  const cleanTurnId = sanitizeTurnId(turnId);
+  if (!cleanTurnId || issueNumber == null || !Number.isFinite(issueNumber) || issueNumber <= 0) {
+    return;
+  }
+  try {
+    const row = (await db
+      .prepare("SELECT id FROM issues WHERE project_id = ? AND number = ? LIMIT 1")
+      .bind(projectId, Math.floor(issueNumber))
+      .first()) as Row | null;
+    if (row?.id) {
+      await recordTurnIssueTouch(db, projectId, cleanTurnId, String(row.id), now);
+    }
+  } catch {
+    // Ignore on pre-migration test DBs
+  }
+};
+
 export const recordProjectUsage = async (
   db: D1Database,
   input: {
@@ -423,6 +487,8 @@ export const recordProjectUsage = async (
     harness: string;
     model?: string | null;
     threadId?: string | null;
+    turnId?: string | null;
+    wakeIssueNumbers?: number[] | null;
     inputTokens: number;
     cacheReadTokens?: number;
     cacheWriteTokens?: number;
@@ -438,10 +504,11 @@ export const recordProjectUsage = async (
 }> => {
   const id = newUsageId();
   const harness = (input.harness || "unknown").trim().slice(0, 40) || "unknown";
-  const model = input.model?.trim() ? input.model.trim().slice(0, 120) : null;
+  const model = sanitizeModelName(input.model);
   const threadId = input.threadId?.trim()
     ? input.threadId.trim().slice(0, 160)
     : null;
+  const turnId = sanitizeTurnId(input.turnId);
   const inputTokens = clampInt(input.inputTokens);
   const cacheReadTokens = clampInt(input.cacheReadTokens);
   const cacheWriteTokens = clampInt(input.cacheWriteTokens);
@@ -455,34 +522,326 @@ export const recordProjectUsage = async (
       ? Math.floor(input.createdAt)
       : Date.now();
 
-  await db
-    .prepare(
-      `INSERT INTO project_usage
-       (id, project_id, harness, model, thread_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, duration_ms, subagent_count, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      id,
-      input.projectId,
-      harness,
-      model,
-      threadId,
-      inputTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      outputTokens,
-      costUsd,
-      durationMs,
-      subagentCount,
-      createdAt,
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO project_usage
+         (id, project_id, harness, model, thread_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, duration_ms, subagent_count, created_at, turn_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        input.projectId,
+        harness,
+        model,
+        threadId,
+        inputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        outputTokens,
+        costUsd,
+        durationMs,
+        subagentCount,
+        createdAt,
+        turnId,
+      )
+      .run();
+  } catch {
+    // Fallback for pre-migration DBs without turn_id column
+    await db
+      .prepare(
+        `INSERT INTO project_usage
+         (id, project_id, harness, model, thread_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, duration_ms, subagent_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        input.projectId,
+        harness,
+        model,
+        threadId,
+        inputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        outputTokens,
+        costUsd,
+        durationMs,
+        subagentCount,
+        createdAt,
+      )
+      .run();
+  }
+
+  if (turnId) {
+    if (model) {
+      await Promise.all([
+        db
+          .prepare(
+            `UPDATE issue_comments
+             SET model = ?
+             WHERE project_id = ? AND turn_id = ?`,
+          )
+          .bind(model, input.projectId, turnId)
+          .run()
+          .catch(() => {}),
+        db
+          .prepare(
+            `UPDATE issues
+             SET author_model = ?
+             WHERE project_id = ? AND author_turn_id = ?`,
+          )
+          .bind(model, input.projectId, turnId)
+          .run()
+          .catch(() => {}),
+      ]);
+    }
+
+    const wakeNums = Array.isArray(input.wakeIssueNumbers)
+      ? Array.from(
+          new Set(
+            input.wakeIssueNumbers
+              .map((n) => Math.floor(Number(n)))
+              .filter((n) => Number.isFinite(n) && n > 0),
+          ),
+        ).slice(0, 20)
+      : [];
+
+    if (wakeNums.length > 0) {
+      try {
+        const existing = (await db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM project_turn_issues
+             WHERE project_id = ? AND turn_id = ?`,
+          )
+          .bind(input.projectId, turnId)
+          .first()) as Row | null;
+        if (Number(existing?.cnt ?? 0) === 0) {
+          for (const num of wakeNums) {
+            await recordTurnIssueTouchByNumber(
+              db,
+              input.projectId,
+              turnId,
+              num,
+              createdAt,
+            );
+          }
+        }
+      } catch {
+        // Ignore on pre-migration DBs
+      }
+    }
+  }
 
   return {
     id,
     totalTokens:
       inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
   };
+};
+
+export interface TurnUsageLinkRow {
+  turnId: string;
+  issueId: string;
+}
+
+export interface TurnUsageRow {
+  turnId: string;
+  harness: string;
+  model: string | null;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+}
+
+export const summarizeIssueUsage = (
+  usageRows: TurnUsageRow[],
+  turnIssueLinks: TurnUsageLinkRow[],
+): {
+  byIssueId: Map<string, IssueUsageSummary>;
+  byTurnId: Map<string, TurnUsageBrief>;
+} => {
+  const byTurnId = new Map<string, TurnUsageBrief>();
+  const turnModelTokens = new Map<string, Map<string, number>>();
+
+  for (const row of usageRows) {
+    const turnId = sanitizeTurnId(row.turnId);
+    if (!turnId) continue;
+    const uncached = clampInt(row.inputTokens) + clampInt(row.outputTokens);
+    const cached = clampInt(row.cacheReadTokens) + clampInt(row.cacheWriteTokens);
+    const total = uncached + cached;
+    if (total <= 0) continue;
+
+    let brief = byTurnId.get(turnId);
+    if (!brief) {
+      brief = {
+        model: sanitizeModelName(row.model),
+        harness: row.harness.trim() || "unknown",
+        uncachedTokens: 0,
+        cachedTokens: 0,
+        totalTokens: 0,
+        costUsd: null,
+      };
+      byTurnId.set(turnId, brief);
+    }
+    brief.uncachedTokens += uncached;
+    brief.cachedTokens += cached;
+    brief.totalTokens += total;
+    if (row.costUsd !== null) {
+      brief.costUsd = (brief.costUsd ?? 0) + row.costUsd;
+    }
+    const cleanModel = sanitizeModelName(row.model);
+    if (cleanModel) {
+      let modelMap = turnModelTokens.get(turnId);
+      if (!modelMap) {
+        modelMap = new Map();
+        turnModelTokens.set(turnId, modelMap);
+      }
+      modelMap.set(cleanModel, (modelMap.get(cleanModel) ?? 0) + Math.max(uncached, 1));
+    }
+  }
+
+  for (const [turnId, modelMap] of turnModelTokens) {
+    const brief = byTurnId.get(turnId);
+    if (!brief) continue;
+    let bestModel = brief.model;
+    let bestScore = -1;
+    for (const [m, score] of modelMap) {
+      if (score > bestScore) {
+        bestScore = score;
+        bestModel = m;
+      }
+    }
+    brief.model = bestModel;
+  }
+
+  const issuesByTurn = new Map<string, Set<string>>();
+  for (const link of turnIssueLinks) {
+    const turnId = sanitizeTurnId(link.turnId);
+    const issueId = link.issueId.trim();
+    if (!turnId || !issueId) continue;
+    let set = issuesByTurn.get(turnId);
+    if (!set) {
+      set = new Set();
+      issuesByTurn.set(turnId, set);
+    }
+    set.add(issueId);
+  }
+
+  interface IssueAccum {
+    turns: number;
+    uncachedTokens: number;
+    cachedTokens: number;
+    totalTokens: number;
+    costUsd: number | null;
+    estimated: boolean;
+    modelScores: Map<string, number>;
+  }
+
+  const accumByIssue = new Map<string, IssueAccum>();
+  for (const [turnId, brief] of byTurnId) {
+    const linked = issuesByTurn.get(turnId);
+    if (!linked || linked.size === 0) continue;
+    const share = 1 / linked.size;
+    const isShared = linked.size > 1;
+    for (const issueId of linked) {
+      let acc = accumByIssue.get(issueId);
+      if (!acc) {
+        acc = {
+          turns: 0,
+          uncachedTokens: 0,
+          cachedTokens: 0,
+          totalTokens: 0,
+          costUsd: null,
+          estimated: false,
+          modelScores: new Map(),
+        };
+        accumByIssue.set(issueId, acc);
+      }
+      acc.turns += 1;
+      acc.uncachedTokens += brief.uncachedTokens * share;
+      acc.cachedTokens += brief.cachedTokens * share;
+      acc.totalTokens += brief.totalTokens * share;
+      if (brief.costUsd !== null) {
+        acc.costUsd = (acc.costUsd ?? 0) + brief.costUsd * share;
+      }
+      if (isShared) acc.estimated = true;
+      if (brief.model) {
+        acc.modelScores.set(
+          brief.model,
+          (acc.modelScores.get(brief.model) ?? 0) + Math.max(brief.uncachedTokens * share, 1),
+        );
+      }
+    }
+  }
+
+  const byIssueId = new Map<string, IssueUsageSummary>();
+  for (const [issueId, acc] of accumByIssue) {
+    const models = Array.from(acc.modelScores.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([m]) => m);
+    byIssueId.set(issueId, {
+      turns: acc.turns,
+      uncachedTokens: Math.round(acc.uncachedTokens),
+      cachedTokens: Math.round(acc.cachedTokens),
+      totalTokens: Math.round(acc.totalTokens),
+      costUsd: acc.costUsd,
+      estimated: acc.estimated,
+      models,
+    });
+  }
+
+  return { byIssueId, byTurnId };
+};
+
+export const getProjectIssueUsage = async (
+  db: D1Database,
+  projectId: string,
+): Promise<{
+  byIssueId: Map<string, IssueUsageSummary>;
+  byTurnId: Map<string, TurnUsageBrief>;
+}> => {
+  try {
+    const [usageRes, linksRes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT turn_id, harness, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd
+           FROM project_usage
+           WHERE project_id = ? AND turn_id IS NOT NULL`,
+        )
+        .bind(projectId)
+        .all(),
+      db
+        .prepare(
+          `SELECT turn_id, issue_id
+           FROM project_turn_issues
+           WHERE project_id = ?`,
+        )
+        .bind(projectId)
+        .all(),
+    ]);
+
+    const usageRows: TurnUsageRow[] = (usageRes.results as Row[]).map((r) => ({
+      turnId: String(r.turn_id ?? ""),
+      harness: String(r.harness ?? "unknown"),
+      model: r.model ? String(r.model) : null,
+      inputTokens: clampInt(r.input_tokens),
+      cacheReadTokens: clampInt(r.cache_read_tokens),
+      cacheWriteTokens: clampInt(r.cache_write_tokens),
+      outputTokens: clampInt(r.output_tokens),
+      costUsd: clampNullableFloat(r.cost_usd),
+    }));
+
+    const links: TurnUsageLinkRow[] = (linksRes.results as Row[]).map((r) => ({
+      turnId: String(r.turn_id ?? ""),
+      issueId: String(r.issue_id ?? ""),
+    }));
+
+    return summarizeIssueUsage(usageRows, links);
+  } catch {
+    return { byIssueId: new Map(), byTurnId: new Map() };
+  }
 };
 
 export const getProjectUsageSummary = async (
@@ -526,21 +885,37 @@ export const queryProjectUsage = async (
   now = Date.now(),
 ): Promise<ProjectUsageQueryResult> => {
   try {
-    const { results } = await db
-      .prepare(
-        `SELECT id, harness, model, thread_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, duration_ms, subagent_count, created_at
-         FROM project_usage
-         WHERE project_id = ?
-         ORDER BY created_at DESC`,
-      )
-      .bind(projectId)
-      .all();
+    let results: Row[] = [];
+    try {
+      const q = await db
+        .prepare(
+          `SELECT id, harness, model, thread_id, turn_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, duration_ms, subagent_count, created_at
+           FROM project_usage
+           WHERE project_id = ?
+           ORDER BY created_at DESC`,
+        )
+        .bind(projectId)
+        .all();
+      results = q.results as Row[];
+    } catch {
+      const q = await db
+        .prepare(
+          `SELECT id, harness, model, thread_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd, duration_ms, subagent_count, created_at
+           FROM project_usage
+           WHERE project_id = ?
+           ORDER BY created_at DESC`,
+        )
+        .bind(projectId)
+        .all();
+      results = q.results as Row[];
+    }
 
-    const rows: UsageDetailRow[] = (results as Row[]).map((r) => ({
+    const rows: UsageDetailRow[] = results.map((r) => ({
       id: String(r.id ?? ""),
       harness: String(r.harness ?? "unknown"),
       model: r.model ? String(r.model) : null,
       threadId: r.thread_id ? String(r.thread_id) : null,
+      turnId: r.turn_id ? String(r.turn_id) : null,
       inputTokens: clampInt(r.input_tokens),
       cacheReadTokens: clampInt(r.cache_read_tokens),
       cacheWriteTokens: clampInt(r.cache_write_tokens),

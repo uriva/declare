@@ -193,6 +193,11 @@ export const deleteProject = async (
     env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
   ]);
   await env.DB
+    .prepare("DELETE FROM project_turn_issues WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
+  await env.DB
     .prepare("DELETE FROM project_usage WHERE project_id = ?")
     .bind(project.id)
     .run()

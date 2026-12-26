@@ -31,9 +31,14 @@ import { IssueVaultRequestCard } from "./IssueVaultRequestCard";
 import {
   formatAssigneeLabel,
   formatAssigneeTitle,
+  formatCommentModelTitle,
   formatFullTimestamp,
+  formatIssueUsageLabel,
+  formatIssueUsageTitle,
+  formatModelShort,
   formatTimestamp,
   formatUserHandle,
+  isAgentAuthor,
 } from "../lib/format";
 import {
   buildIssueTree,
@@ -1551,6 +1556,11 @@ export const IssuesTab = ({
                         · closed {formatTimestamp(selectedIssue.closedAt)}
                       </span>
                     )}
+                    {selectedIssue.usage && formatIssueUsageLabel(selectedIssue.usage) && (
+                      <span title={formatIssueUsageTitle(selectedIssue.usage)}>
+                        · {formatIssueUsageLabel(selectedIssue.usage)}
+                      </span>
+                    )}
                     {isSnoozedForViewer(selectedIssue, now) && (
                       <span
                         title={`Snoozed until ${formatFullTimestamp(selectedIssue.snoozedUntil!)}`}
@@ -1736,13 +1746,23 @@ export const IssuesTab = ({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 font-mono text-xs">
-                        <span
-                          title={entry.author}
-                          className="text-neutral-900 dark:text-neutral-100"
-                        >
-                          {formatUserHandle(entry.author)}
-                        </span>
-                        <div className="flex items-center gap-2 text-neutral-400 dark:text-neutral-500">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            title={entry.author}
+                            className="text-neutral-900 dark:text-neutral-100 shrink-0"
+                          >
+                            {formatUserHandle(entry.author)}
+                          </span>
+                          {entry.model && isAgentAuthor(entry.author) && (
+                            <span
+                              title={formatCommentModelTitle(entry.model, entry.turnUsage)}
+                              className="text-neutral-400 dark:text-neutral-500 truncate"
+                            >
+                              · {formatModelShort(entry.model)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-neutral-400 dark:text-neutral-500 shrink-0">
                           <span title={formatFullTimestamp(entry.createdAt)}>
                             {formatTimestamp(entry.createdAt)}
                           </span>

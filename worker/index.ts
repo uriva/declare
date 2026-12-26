@@ -85,6 +85,7 @@ import {
   sendNewSignupAlertEmail,
 } from "./lib/email";
 import {
+  getProjectIssueUsage,
   getProjectUsageSummary,
   getUsageByProjectIds,
 } from "./lib/usage";
@@ -1615,6 +1616,7 @@ app.get("/api/projects/:id", async (c) => {
     connectedWatchers,
     latestWakeEventId,
     usage,
+    issueUsage,
     sharedFiles,
   ] = await Promise.all([
     getDocVersions(c.env.DB, project.id),
@@ -1631,8 +1633,36 @@ app.get("/api/projects/:id", async (c) => {
     listConnectedAgentWatchers(c.env.DB, project.id),
     getLatestWakeEventId(c.env.DB, project.id),
     getProjectUsageSummary(c.env.DB, project.id),
+    getProjectIssueUsage(c.env.DB, project.id),
     listProjectSharedFiles(c.env.DB, project.id),
   ]);
+
+  const hydratedIssues = issues.map((issue) => {
+    const openingTurnUsage = issue.authorTurnId
+      ? (issueUsage.byTurnId.get(issue.authorTurnId) ?? null)
+      : null;
+    const resolvedAuthorModel =
+      issue.authorModel ?? openingTurnUsage?.model ?? null;
+    const summary = issueUsage.byIssueId.get(issue.id) ?? null;
+    const hydratedComments = (issue.comments ?? []).map((cm) => {
+      const cmTurnUsage = cm.turnId
+        ? (issueUsage.byTurnId.get(cm.turnId) ?? null)
+        : null;
+      const resolvedModel = cm.model ?? cmTurnUsage?.model ?? null;
+      return {
+        ...cm,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(cmTurnUsage ? { turnUsage: cmTurnUsage } : {}),
+      };
+    });
+    return {
+      ...issue,
+      ...(resolvedAuthorModel ? { authorModel: resolvedAuthorModel } : {}),
+      ...(openingTurnUsage ? { openingTurnUsage } : {}),
+      ...(summary ? { usage: summary } : {}),
+      comments: hydratedComments,
+    };
+  });
 
   const scheduledWakeups: ScheduledWakeup[] =
     project.status === "active"
@@ -1657,7 +1687,7 @@ app.get("/api/projects/:id", async (c) => {
     viewerRole,
     members,
     versions,
-    issues,
+    issues: hydratedIssues,
     secrets,
     runs,
     locks,
