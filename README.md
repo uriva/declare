@@ -1,44 +1,62 @@
 # declare
 
-An open-source **declarative project control plane** for running your own AI agents across long-horizon projects.
+An open-source **declarative project control plane** for running your own AI coding agents across long-horizon projects.
 
-Try it free at **[declare.uriv.me](https://declare.uriv.me)** (1 active project free, $5/mo Pro) or self-host unlimited projects on Cloudflare Workers. Read the background essay: [Declarative companies](https://uriv.me/blog/declarative-company).
+[![declare overview](public/og.png)](https://declare.uriv.me)
 
-Each project is a single version-controlled Markdown document of **Goals**, **Constraints**, and **Strategy** — with contextual live metric widgets (`@uri/safescript` + encrypted Vault), Mermaid diagrams, plain-English issues with colorful `proposedDocEdit` diffs & quick-reply actions, cooperative TTL locks, hosted webhooks, and a live SSE wake stream.
+Try it free at **[declare.uriv.me](https://declare.uriv.me)** (1 active project free, $5/mo Pro), watch the [1:52 walkthrough](https://declare.uriv.me/#demo), or self-host unlimited projects on Cloudflare Workers. Background essay: [Why I stopped managing agent chat threads](https://declare.uriv.me/blog) ([original post](https://uriv.me/blog/declarative-company)).
 
-**Bring your own agent & subscription** (Google Antigravity `agy`, Claude Code `claude`, Codex `codex`, Gemini CLI `gemini`, OpenCode `opencode`, or [T3 Code](https://github.com/pingdotgg/t3code) `t3`) — no built-in LLM lock-in or token markups.
+Each project is a single version-controlled Markdown wiki of **Goals**, **Constraints**, and **Strategy** — with live metric widgets (`@uri/safescript` + encrypted Vault), Mermaid diagrams, plain-English issues with `proposedDocEdit` diffs & quick-reply actions, cooperative TTL locks, hosted webhooks, and a live SSE wake stream.
+
+**Bring your own agent & subscription** — Claude Code (`claude`), Codex (`codex`), Gemini CLI (`gemini`), OpenCode (`opencode`), Google Antigravity (`agy`), or [T3 Code](https://github.com/pingdotgg/t3code) (`t3`) — with no LLM lock-in or token markups.
 
 ---
 
 ## How it works
 
-1. **You declare Goals & Constraints** in a clean, multi-page Markdown document.
-2. **Your own agent watches the project** using the `dcl` CLI (`dcl watch` auto-detects `agy`, `claude`, `codex`, `gemini`, `opencode`, or `t3` and keeps 1 persistent thread per project) and the bundled [declare skill](skills/declare/SKILL.md).
+1. **You declare Goals & Constraints** in a clean, multi-page Markdown wiki.
+2. **Your agent watches your projects** via `dcl watch` and the bundled [declare skill](skills/declare/SKILL.md). Each run opens an interactive terminal picker for harness (`claude`, `codex`, `gemini`, `opencode`, `agy`, or `t3`), model, and which active projects to watch, keeping 1 persistent thread per project.
 3. **Every event flows into the same project thread** — doc edits, issue replies, quick-reply clicks, hosted external webhooks (`/hooks/:token`), and recurring schedules.
-4. **One active agent per project, server-owned subscriptions:** Event cursors, hosted webhooks, and schedules are stored in `declare`. Only one watcher may attach to a project at a time (`--takeover` hands off cleanly to a new machine), and the agent coordinates parallel subagents via cooperative TTL locks (`dcl lock ...`).
-5. **Vault + `@uri/safescript`** runs live read-only metric graphs (PostHog, Stripe, GitHub, etc.) and webhook filters at the edge — even when your computer is asleep.
+4. **One active orchestrator per project, server-owned subscriptions:** Event cursors, hosted webhooks, and schedules live in `declare`. Only project admins can attach an orchestrator (`--takeover` transfers the active watcher lease cleanly to a new machine), and agents coordinate parallel subagents with cooperative TTL locks (`dcl lock ...`).
+5. **Vault + `@uri/safescript`** runs live read-only metric graphs (PostHog, Stripe, GitHub, etc.) and webhook filters at the edge — even when your laptop is asleep.
 
 ---
 
 ## Quick Start (Connect Your Agent)
 
-Install the `dcl` CLI & skill (installs [Bun](https://bun.sh) automatically if needed) and connect to **[declare.uriv.me](https://declare.uriv.me)** (or replace `https://declare.uriv.me` with your own Worker URL if self-hosting):
+Install the `dcl` CLI & skill (auto-installs [Bun](https://bun.sh) if needed and detects installed agent CLIs even outside `PATH`) and connect to **[declare.uriv.me](https://declare.uriv.me)** (or replace the URL with your own Worker when self-hosting):
 
 ```bash
 # 1. Install the dcl CLI and declare agent skill
 # macOS / Linux:
-curl -fsSL https://declare.uriv.me/install.sh | sh
+curl -fsSL https://declare.uriv.me/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
 # Windows (PowerShell):
 irm https://declare.uriv.me/install.ps1 | iex
 
-# 2. Create a token in the UI ("Connect agent") and save credentials
+# 2. Open "Connect agent & API" -> "Connect an orchestrator" in the UI to create a token
 dcl login --url https://declare.uriv.me --token dcl_...
 
-# 3. Watch all your active projects (auto-detects agy, claude, codex, gemini, opencode, or t3)
+# 3. Launch the interactive picker (choose harness, model, and projects to watch)
 dcl watch
 ```
 
-Pass `--project <id>` to watch a single project, `--harness <name>` to pick a specific CLI when several are installed, `--cmd "<your command>"` for a custom runner, or `--takeover` to transfer the active watcher lease from another machine.
+For scripts or non-interactive runs, pass explicit flags:
+
+```bash
+# Watch all active projects with Claude Code and a specific model
+dcl watch --harness claude --model opus --all
+
+# Watch selected projects (by id, slug, or name) with effort tuning
+dcl watch --harness agy --model gemini-4-neon-high --effort high --projects my-app,api
+```
+
+Common `dcl watch` flags:
+
+- `--harness auto|claude|codex|gemini|opencode|agy|t3` — pick a specific agent CLI (or `--cmd "<command>"` for a custom runner)
+- `--model <model>` — override the harness's default model
+- `--effort <level>` — pass reasoning effort when supported by the harness
+- `--all` / `--projects <p1,p2>` / `--project <id>` — watch all active admin projects, a comma-separated list, or a single project
+- `--takeover` — transfer the active watcher lease from another machine
 
 ---
 

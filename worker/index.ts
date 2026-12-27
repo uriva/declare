@@ -3822,72 +3822,155 @@ for (const videoPath of EXPLAINER_VIDEO_PATHS) {
   app.on(["GET", "HEAD"], videoPath, async (c) => {
     const assetUrl = new URL(videoPath, c.req.url);
     const assetRes = await c.env.ASSETS.fetch(new Request(assetUrl.toString()));
-  if (!assetRes.ok) return assetRes;
+    if (!assetRes.ok) return assetRes;
 
-  const contentType = assetRes.headers.get("content-type") || "video/mp4";
-  const etag = assetRes.headers.get("etag");
-  const baseHeaders: Record<string, string> = {
-    "Content-Type": contentType,
-    "Accept-Ranges": "bytes",
-    "Cache-Control": "public, max-age=86400",
-    ...(etag ? { ETag: etag } : {}),
-  };
+    const contentType = assetRes.headers.get("content-type") || "video/mp4";
+    const etag = assetRes.headers.get("etag");
+    const baseHeaders: Record<string, string> = {
+      "Content-Type": contentType,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "public, max-age=86400",
+      ...(etag ? { ETag: etag } : {}),
+    };
 
-  const rangeHeader = c.req.header("range");
-  if (!rangeHeader) {
-    const contentLength = assetRes.headers.get("content-length");
-    if (contentLength) baseHeaders["Content-Length"] = contentLength;
-    return new Response(c.req.method === "HEAD" ? null : assetRes.body, {
-      status: 200,
-      headers: baseHeaders,
-    });
-  }
+    const rangeHeader = c.req.header("range");
+    if (!rangeHeader) {
+      const contentLength = assetRes.headers.get("content-length");
+      if (contentLength) baseHeaders["Content-Length"] = contentLength;
+      return new Response(c.req.method === "HEAD" ? null : assetRes.body, {
+        status: 200,
+        headers: baseHeaders,
+      });
+    }
 
-  const bytes = await assetRes.arrayBuffer();
-  const total = bytes.byteLength;
-  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-  if (!match || (!match[1] && !match[2])) {
-    return new Response(null, {
-      status: 416,
-      headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
-    });
-  }
-
-  let start: number;
-  let end: number;
-  if (!match[1]) {
-    const suffix = Number.parseInt(match[2], 10);
-    if (!Number.isFinite(suffix) || suffix <= 0) {
+    const bytes = await assetRes.arrayBuffer();
+    const total = bytes.byteLength;
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match || (!match[1] && !match[2])) {
       return new Response(null, {
         status: 416,
         headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
       });
     }
-    start = Math.max(0, total - suffix);
-    end = total - 1;
-  } else {
-    start = Number.parseInt(match[1], 10);
-    end = match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
-  }
 
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
-    return new Response(null, {
-      status: 416,
-      headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+    let start: number;
+    let end: number;
+    if (!match[1]) {
+      const suffix = Number.parseInt(match[2], 10);
+      if (!Number.isFinite(suffix) || suffix <= 0) {
+        return new Response(null, {
+          status: 416,
+          headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+        });
+      }
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = Number.parseInt(match[1], 10);
+      end = match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
+    }
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+      });
+    }
+
+    const chunk = bytes.slice(start, end + 1);
+    return new Response(c.req.method === "HEAD" ? null : chunk, {
+      status: 206,
+      headers: {
+        ...baseHeaders,
+        "Content-Range": `bytes ${start}-${end}/${total}`,
+        "Content-Length": String(chunk.byteLength),
+      },
     });
-  }
-
-  const chunk = bytes.slice(start, end + 1);
-  return new Response(c.req.method === "HEAD" ? null : chunk, {
-    status: 206,
-    headers: {
-      ...baseHeaders,
-      "Content-Range": `bytes ${start}-${end}/${total}`,
-      "Content-Length": String(chunk.byteLength),
-    },
-  });
   });
 }
+
+// Serve crawler files directly with explicit content types (never SPA HTML fallback)
+const buildDefaultRobotsTxt = (origin: string): string =>
+  [
+    "User-agent: *",
+    "Allow: /",
+    "Allow: /how-it-works",
+    "Allow: /blog",
+    "Disallow: /api/",
+    "Disallow: /auth/",
+    "Disallow: /projects/",
+    "Disallow: /hooks/",
+    "",
+    `Sitemap: ${origin}/sitemap.xml`,
+    "",
+  ].join("\n");
+
+const buildDefaultSitemapXml = (origin: string): string =>
+  [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    "  <url>",
+    `    <loc>${origin}/</loc>`,
+    "    <changefreq>weekly</changefreq>",
+    "    <priority>1.0</priority>",
+    "  </url>",
+    "  <url>",
+    `    <loc>${origin}/how-it-works</loc>`,
+    "    <changefreq>monthly</changefreq>",
+    "    <priority>0.8</priority>",
+    "  </url>",
+    "  <url>",
+    `    <loc>${origin}/blog</loc>`,
+    "    <changefreq>weekly</changefreq>",
+    "    <priority>0.8</priority>",
+    "  </url>",
+    "</urlset>",
+    "",
+  ].join("\n");
+
+app.on(["GET", "HEAD"], "/robots.txt", async (c) => {
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  let body = buildDefaultRobotsTxt(origin);
+  try {
+    const assetUrl = new URL("/robots.txt", c.req.url);
+    const assetRes = await c.env.ASSETS.fetch(new Request(assetUrl.toString()));
+    const ct = (assetRes.headers.get("content-type") ?? "").toLowerCase();
+    if (assetRes.ok && !ct.includes("text/html")) {
+      body = await assetRes.text();
+    }
+  } catch {
+    // Fall back to default robots.txt
+  }
+  return new Response(c.req.method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+});
+
+app.on(["GET", "HEAD"], "/sitemap.xml", async (c) => {
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  let body = buildDefaultSitemapXml(origin);
+  try {
+    const assetUrl = new URL("/sitemap.xml", c.req.url);
+    const assetRes = await c.env.ASSETS.fetch(new Request(assetUrl.toString()));
+    const ct = (assetRes.headers.get("content-type") ?? "").toLowerCase();
+    if (assetRes.ok && !ct.includes("text/html")) {
+      body = await assetRes.text();
+    }
+  } catch {
+    // Fall back to default sitemap.xml
+  }
+  return new Response(c.req.method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/xml; charset=utf-8",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+});
 
 // Project-specific movie-frame social preview image (1200x630)
 app.get("/m/:token/og.png", async (c) => {
@@ -3942,51 +4025,55 @@ app.get("/m/:token", async (c) => {
   const updatedHtml = html
     .replace(/<title>[^<]*<\/title>/i, `<title>${escTitle}</title>`)
     .replace(
-      /<meta\s+name="description"[\s\S]*?\/>/i,
+      /<meta\s+name="description"[^>]*>/i,
       `<meta name="description" content="${escDesc}" />`,
     )
     .replace(
-      /<meta\s+property="og:url"[\s\S]*?\/>/i,
+      /<link\s+rel="canonical"[^>]*>/i,
+      `<link rel="canonical" href="${escUrl}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:url"[^>]*>/i,
       `<meta property="og:url" content="${escUrl}" />`,
     )
     .replace(
-      /<meta\s+property="og:title"[\s\S]*?\/>/i,
+      /<meta\s+property="og:title"[^>]*>/i,
       `<meta property="og:title" content="${escTitle}" />`,
     )
     .replace(
-      /<meta\s+property="og:description"[\s\S]*?\/>/i,
+      /<meta\s+property="og:description"[^>]*>/i,
       `<meta property="og:description" content="${escDesc}" />`,
     )
     .replace(
-      /<meta\s+property="og:image"[\s\S]*?\/>/i,
+      /<meta\s+property="og:image"[^>]*>/i,
       `<meta property="og:image" content="${escImg}" />`,
     )
     .replace(
-      /<meta\s+property="og:image:secure_url"[\s\S]*?\/>/i,
+      /<meta\s+property="og:image:secure_url"[^>]*>/i,
       `<meta property="og:image:secure_url" content="${escImg}" />`,
     )
     .replace(
-      /<meta\s+property="og:image:type"[\s\S]*?\/>/i,
+      /<meta\s+property="og:image:type"[^>]*>/i,
       `<meta property="og:image:type" content="${ogImageType}" />`,
     )
     .replace(
-      /<meta\s+property="og:image:alt"[\s\S]*?\/>/i,
+      /<meta\s+property="og:image:alt"[^>]*>/i,
       `<meta property="og:image:alt" content="${escImgAlt}" />`,
     )
     .replace(
-      /<meta\s+name="twitter:title"[\s\S]*?\/>/i,
+      /<meta\s+name="twitter:title"[^>]*>/i,
       `<meta name="twitter:title" content="${escTitle}" />`,
     )
     .replace(
-      /<meta\s+name="twitter:description"[\s\S]*?\/>/i,
+      /<meta\s+name="twitter:description"[^>]*>/i,
       `<meta name="twitter:description" content="${escDesc}" />`,
     )
     .replace(
-      /<meta\s+name="twitter:image"[\s\S]*?\/>/i,
+      /<meta\s+name="twitter:image"[^>]*>/i,
       `<meta name="twitter:image" content="${escImg}" />`,
     )
     .replace(
-      /<meta\s+name="twitter:image:alt"[\s\S]*?\/>/i,
+      /<meta\s+name="twitter:image:alt"[^>]*>/i,
       `<meta name="twitter:image:alt" content="${escImgAlt}" />`,
     );
 

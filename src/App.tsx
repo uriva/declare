@@ -1244,8 +1244,17 @@ export const App = () => {
     syncFaviconDot(unreadCount > 0);
 
     if (typeof document === "undefined") return;
-    if (authState !== "authed") {
-      document.title = "declare";
+    if (publicMovieToken) return;
+    if (isBlog) {
+      document.title = "Why I stopped managing agent chat threads — declare";
+      return;
+    }
+    if (isHowItWorks) {
+      document.title = "How it works — declare";
+      return;
+    }
+    if (authState !== "authed" || isLandingPage) {
+      document.title = "declare — Stop managing agent chat threads";
       return;
     }
     if (isCrossProjectView) {
@@ -1270,6 +1279,10 @@ export const App = () => {
       unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
   }, [
     authState,
+    publicMovieToken,
+    isBlog,
+    isHowItWorks,
+    isLandingPage,
     isCrossProjectView,
     crossProjectTab,
     detail?.project?.name,

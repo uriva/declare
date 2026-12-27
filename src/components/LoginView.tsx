@@ -58,7 +58,7 @@ const HERO_SCENES: readonly HeroSceneCopy[] = [
     label: "Proactive Agent",
     headlineTop: "THE HUMAN IS",
     headlineBottom: "THE RESOURCE",
-    lead: "Throw in new ideas as plain text to update the wiki and open work. Bring Antigravity, Claude Code, Codex, Gemini, or OpenCode on your own subscription while maintenance stays handled.",
+    lead: "Throw in new ideas as plain text to update the wiki and open work. Bring Claude Code, Codex, Gemini, OpenCode, or Antigravity on your own subscription while maintenance stays handled.",
   },
 ] as const;
 
@@ -699,8 +699,8 @@ export const LoginView = ({
 
         {/* Hero bottom rail: compatible agents + click-only mode switcher */}
         <div className="relative z-10 w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-6 sm:pb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <p className="text-xs font-mono text-white/70">
-            BYO agent: Antigravity · Claude Code · Codex · Gemini · OpenCode
+          <p className="text-xs font-mono text-white/85">
+            Works with Claude Code · Codex · Gemini · OpenCode · Antigravity · T3
           </p>
 
           <div
@@ -766,7 +766,7 @@ export const LoginView = ({
                 poster={explainerPosterSrc}
                 controls={videoStarted}
                 playsInline
-                preload="none"
+                preload="metadata"
                 onPlay={handleExplainerPlay}
                 className="w-full h-full object-cover block"
               />

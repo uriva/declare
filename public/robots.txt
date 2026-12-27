@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Allow: /how-it-works
+Allow: /blog
+Disallow: /api/
+Disallow: /auth/
+Disallow: /projects/
+Disallow: /hooks/
+
+Sitemap: https://declare.uriv.me/sitemap.xml
