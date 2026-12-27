@@ -1563,13 +1563,17 @@ BASE_URL="\${DECLARE_INSTALL_BASE_URL:-${cleanOrigin}}"
 BIN_DIR="\${DECLARE_BIN_DIR:-\$HOME/.local/bin}"
 SHARE_DIR="\${DECLARE_SHARE_DIR:-\$HOME/.local/share/declare}"
 SKILL_DIR="\${DECLARE_SKILL_DIR:-\$HOME/.agents/skills/declare}"
+CLAUDE_SKILL_DIR="\${DECLARE_CLAUDE_SKILL_DIR:-\$HOME/.claude/skills/declare}"
 BUN_INSTALL_DIR="\${BUN_INSTALL:-\$HOME/.bun}"
 
-mkdir -p "\$BIN_DIR" "\$SHARE_DIR" "\$SKILL_DIR"
+mkdir -p "\$BIN_DIR" "\$SHARE_DIR" "\$SKILL_DIR" "\$CLAUDE_SKILL_DIR"
 
 echo "Installing declare CLI (dcl)${versionSuffix} and skill from \$BASE_URL ..."
 curl -fsSL "\$BASE_URL/cli/dcl.ts" -o "\$SHARE_DIR/dcl.ts"
 curl -fsSL "\$BASE_URL/cli/SKILL.md" -o "\$SKILL_DIR/SKILL.md"
+if [ "\$CLAUDE_SKILL_DIR" != "\$SKILL_DIR" ]; then
+  cp "\$SKILL_DIR/SKILL.md" "\$CLAUDE_SKILL_DIR/SKILL.md"
+fi
 
 cat > "\$BIN_DIR/dcl" <<'EOF'
 #!/usr/bin/env sh
@@ -1628,6 +1632,9 @@ echo ""
 echo "Installed:"
 ${installedVersionLine}echo "  CLI:   \$BIN_DIR/dcl"
 echo "  Skill: \$SKILL_DIR/SKILL.md"
+if [ "\$CLAUDE_SKILL_DIR" != "\$SKILL_DIR" ]; then
+  echo "         \$CLAUDE_SKILL_DIR/SKILL.md"
+fi
 
 case ":\${PATH:-}:" in
   *":\$BIN_DIR:"*) ;;
@@ -1710,15 +1717,19 @@ $BaseUrl = if ($env:DECLARE_INSTALL_BASE_URL) { $env:DECLARE_INSTALL_BASE_URL.Tr
 $ShareDir = if ($env:DECLARE_SHARE_DIR) { $env:DECLARE_SHARE_DIR } else { Join-Path $env:LOCALAPPDATA "declare" }
 $BinDir = if ($env:DECLARE_BIN_DIR) { $env:DECLARE_BIN_DIR } else { Join-Path $ShareDir "bin" }
 $SkillDir = if ($env:DECLARE_SKILL_DIR) { $env:DECLARE_SKILL_DIR } else { Join-Path $env:USERPROFILE ".agents\\skills\\declare" }
+$ClaudeSkillDir = if ($env:DECLARE_CLAUDE_SKILL_DIR) { $env:DECLARE_CLAUDE_SKILL_DIR } else { Join-Path $env:USERPROFILE ".claude\\skills\\declare" }
 $BunInstallDir = if ($env:BUN_INSTALL) { $env:BUN_INSTALL } else { Join-Path $env:USERPROFILE ".bun" }
 $BunBinDir = Join-Path $BunInstallDir "bin"
 $BunExePath = Join-Path $BunBinDir "bun.exe"
 
-New-Item -ItemType Directory -Force -Path $ShareDir, $BinDir, $SkillDir | Out-Null
+New-Item -ItemType Directory -Force -Path $ShareDir, $BinDir, $SkillDir, $ClaudeSkillDir | Out-Null
 
 Write-Host "Installing declare CLI (dcl)${versionSuffix} and skill from $BaseUrl ..."
 Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/cli/dcl.ts" -OutFile (Join-Path $ShareDir "dcl.ts")
 Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/cli/SKILL.md" -OutFile (Join-Path $SkillDir "SKILL.md")
+if ($ClaudeSkillDir -ne $SkillDir) {
+  Copy-Item -Force -Path (Join-Path $SkillDir "SKILL.md") -Destination (Join-Path $ClaudeSkillDir "SKILL.md")
+}
 
 $ShimPath = Join-Path $BinDir "dcl.cmd"
 $Shim = @'
@@ -1783,6 +1794,9 @@ Write-Host ""
 Write-Host "Installed:"
 ${installedVersionLine}Write-Host "  CLI:   $ShimPath"
 Write-Host "  Skill: $(Join-Path $SkillDir 'SKILL.md')"
+if ($ClaudeSkillDir -ne $SkillDir) {
+  Write-Host "         $(Join-Path $ClaudeSkillDir 'SKILL.md')"
+}
 
 Write-Host ""
 Write-Host "Next steps:"
@@ -1976,7 +1990,7 @@ export const buildLlmsTxt = (skillMarkdown: string, origin: string): string => {
     `- Integrations & Vault Guide: ${cleanOrigin}/llms-integrations.txt`,
     `- Agent Skill (raw): ${cleanOrigin}/cli/SKILL.md`,
     `- CLI source: ${cleanOrigin}/cli/dcl.ts`,
-    `- Install (macOS / Linux): \`curl -fsSL ${cleanOrigin}/install.sh | sh\``,
+    `- Install (macOS / Linux): \`curl -fsSL ${cleanOrigin}/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"\``,
     `- Install (Windows PowerShell): \`irm ${cleanOrigin}/install.ps1 | iex\``,
     "",
     "## Human Collaborator Quickstart (`human`-scoped token)",

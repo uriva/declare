@@ -3728,10 +3728,8 @@ export const App = () => {
               One document per project. Your agent handles the rest.
             </h1>
             <p className="text-base text-neutral-500 dark:text-neutral-400 leading-relaxed">
-              Write Constraints and Goals, then connect your own AI coding
-              agent. It enforces your constraints continuously, debugs why Goals
-              aren&apos;t true yet, and pushes back when a goal is too far or
-              should be killed.
+              Write your project&apos;s Goals and Constraints, then connect your
+              own coding agent (Claude Code, Codex, and more) to keep them true.
             </p>
             <button
               onClick={() => setShowNewModal(true)}

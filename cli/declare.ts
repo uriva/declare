@@ -53,26 +53,229 @@ export const DEFAULT_MAX_CONTEXT_TOKENS = 150_000;
 export const DEFAULT_MAX_IDLE_MINUTES = 30;
 export const DEFAULT_MAX_TURNS = 12;
 
-const loadConfig = (): Partial<CliConfig> => {
+const loadConfig = (configPath = CONFIG_PATH): Partial<CliConfig> => {
   try {
-    if (!existsSync(CONFIG_PATH)) return {};
-    return JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Partial<CliConfig>;
+    if (!existsSync(configPath)) return {};
+    return JSON.parse(readFileSync(configPath, "utf8")) as Partial<CliConfig>;
   } catch {
     return {};
   }
 };
 
-const saveConfig = (cfg: CliConfig): void => {
-  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, {
+const saveConfig = (cfg: CliConfig, configPath = CONFIG_PATH): void => {
+  mkdirSync(dirname(configPath), { recursive: true, mode: 0o700 });
+  writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
   try {
-    chmodSync(CONFIG_PATH, 0o600);
+    chmodSync(configPath, 0o600);
   } catch {
     // ignore on platforms without POSIX chmod
   }
+};
+
+export interface VerifiedLoginInfo {
+  email: string | null;
+  tokenScope: "agent" | "human" | null;
+  tokenProjectId: string | null;
+  authType: string | null;
+}
+
+export interface LoginResult {
+  saved: boolean;
+  verified: boolean;
+  configPath: string;
+  email: string | null;
+  tokenScope: "agent" | "human" | null;
+  messages: string[];
+  warnings: string[];
+}
+
+export const verifyLoginCredentials = async (
+  url: string,
+  token: string,
+  options?: {
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  },
+): Promise<VerifiedLoginInfo> => {
+  const cleanUrl = url.trim().replace(/\/+$/, "");
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(cleanUrl);
+  } catch {
+    throw new Error(
+      `Invalid declare server URL "${url}". Include http:// or https:// (for example, https://declare.example.com).`,
+    );
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error(
+      `Invalid declare server URL "${url}". Only http:// and https:// URLs are supported.`,
+    );
+  }
+
+  const endpoint = `${cleanUrl}/api/auth/me`;
+  const fetchFn = options?.fetchImpl ?? fetch;
+  const timeoutMs = options?.timeoutMs ?? 10_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+
+  let res: Response;
+  try {
+    res = await fetchFn(endpoint, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const isAbort =
+      (err instanceof Error && err.name === "AbortError") ||
+      controller.signal.aborted;
+    const reason = isAbort
+      ? "request timed out"
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    throw new Error(
+      `Could not reach ${endpoint} (${reason}). Check --url and your network connection, or pass --skip-verify to save without checking.`,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await res.text().catch(() => "");
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const value = JSON.parse(rawText);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      parsed = value as Record<string, unknown>;
+    }
+  } catch {
+    parsed = null;
+  }
+
+  if (!res.ok) {
+    const serverError =
+      parsed && typeof parsed.error === "string" ? parsed.error.trim() : "";
+    if (res.status === 401) {
+      throw new Error(
+        `Login failed: ${serverError || "invalid or revoked API token"} (HTTP 401). Double-check the token you pasted or create a new one in Declare.`,
+      );
+    }
+    if (res.status === 403) {
+      throw new Error(
+        `Login failed: ${serverError || "access denied"} (HTTP 403). Double-check your API token and permissions.`,
+      );
+    }
+    if (res.status === 404) {
+      throw new Error(
+        `Could not verify login at ${endpoint} (HTTP 404). Make sure --url points to your Declare server origin.`,
+      );
+    }
+    throw new Error(
+      `Login verification failed at ${endpoint} (HTTP ${res.status}${serverError ? `: ${serverError}` : ""}).`,
+    );
+  }
+
+  if (!parsed) {
+    throw new Error(
+      `Received an invalid response from ${endpoint} (expected JSON). Make sure --url points to a Declare server.`,
+    );
+  }
+
+  if (parsed.authenticated !== true) {
+    throw new Error(
+      `Login failed: ${cleanUrl} did not authenticate this token. Double-check the token you pasted or create a new one in Declare.`,
+    );
+  }
+
+  const email =
+    typeof parsed.email === "string" && parsed.email.trim()
+      ? parsed.email.trim()
+      : null;
+  const tokenScope =
+    parsed.tokenScope === "agent" || parsed.tokenScope === "human"
+      ? parsed.tokenScope
+      : null;
+  const tokenProjectId =
+    typeof parsed.tokenProjectId === "string" ? parsed.tokenProjectId : null;
+  const authType =
+    typeof parsed.authType === "string" ? parsed.authType : null;
+
+  return { email, tokenScope, tokenProjectId, authType };
+};
+
+export const runLogin = async (options: {
+  url: string;
+  token: string;
+  defaultProjectId?: string;
+  skipVerify?: boolean;
+  configPath?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<LoginResult> => {
+  const cleanUrl = options.url.trim().replace(/\/+$/, "");
+  const cleanToken = options.token.trim();
+  if (!cleanUrl || !cleanToken) {
+    throw new Error("Usage: dcl login --url <https://...> --token <dcl_...>");
+  }
+
+  let verifiedInfo: VerifiedLoginInfo | null = null;
+  if (!options.skipVerify) {
+    verifiedInfo = await verifyLoginCredentials(cleanUrl, cleanToken, {
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  const configPath = options.configPath ?? CONFIG_PATH;
+  const existing = loadConfig(configPath);
+  const defaultProjectId = options.defaultProjectId ?? existing.defaultProjectId;
+  saveConfig(
+    {
+      ...existing,
+      url: cleanUrl,
+      token: cleanToken,
+      ...(defaultProjectId ? { defaultProjectId } : {}),
+    },
+    configPath,
+  );
+
+  const messages: string[] = [];
+  const warnings: string[] = [];
+
+  if (verifiedInfo) {
+    const who = verifiedInfo.email || "authenticated account";
+    const scopeLabel =
+      verifiedInfo.tokenScope === "agent"
+        ? "agent token"
+        : verifiedInfo.tokenScope === "human"
+          ? "human token"
+          : "API token";
+    messages.push(`Verified login for ${who} (${scopeLabel}).`);
+    if (verifiedInfo.tokenScope === "human") {
+      const note =
+        "Note: human tokens work for reading and commenting, but `dcl watch` requires an agent-scoped token.";
+      messages.push(note);
+      warnings.push(note);
+    }
+  }
+  messages.push(`Saved declare credentials to ${configPath}`);
+
+  return {
+    saved: true,
+    verified: Boolean(verifiedInfo),
+    configPath,
+    email: verifiedInfo?.email ?? null,
+    tokenScope: verifiedInfo?.tokenScope ?? null,
+    messages,
+    warnings,
+  };
 };
 
 const loadWatchState = (statePath = WATCH_STATE_PATH): WatchStateMap => {
@@ -558,8 +761,33 @@ export const supportsMidTurnInterrupt = (
 
 export const DEFAULT_SKILL_SYNC_INTERVAL_MS = 10 * 60_000;
 
-export const getInstalledSkillPath = (): string =>
-  join(homedir(), ".agents", "skills", "declare", "SKILL.md");
+export const getInstalledSkillPath = (home = homedir()): string =>
+  join(home, ".agents", "skills", "declare", "SKILL.md");
+
+export const getInstalledClaudeSkillPath = (home = homedir()): string =>
+  join(home, ".claude", "skills", "declare", "SKILL.md");
+
+export const getInstalledSkillPaths = (home = homedir()): string[] => [
+  getInstalledSkillPath(home),
+  getInstalledClaudeSkillPath(home),
+];
+
+export const installSkillFiles = (
+  content: string,
+  options?: { dir?: string; homeDir?: string },
+): string[] => {
+  const targetPaths = options?.dir
+    ? [join(resolve(options.dir), "SKILL.md")]
+    : getInstalledSkillPaths(options?.homeDir ?? homedir());
+  const written: string[] = [];
+  for (const targetPath of targetPaths) {
+    if (written.includes(targetPath)) continue;
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, content, "utf8");
+    written.push(targetPath);
+  }
+  return written;
+};
 
 export const isValidDeclareSkillMarkdown = (text: string): boolean => {
   const trimmed = text.trim();
@@ -577,6 +805,7 @@ export interface SkillSyncState {
 export const syncSkillFromServer = async (options: {
   baseUrl: string;
   targetPath: string;
+  mirrorPaths?: string[];
   state: SkillSyncState;
   force?: boolean;
   minIntervalMs?: number;
@@ -645,11 +874,29 @@ export const syncSkillFromServer = async (options: {
           existing = null;
         }
       }
+      const syncMirrors = () => {
+        for (const mirrorPath of options.mirrorPaths ?? []) {
+          if (!mirrorPath || mirrorPath === options.targetPath) continue;
+          try {
+            const currentMirror = existsSync(mirrorPath)
+              ? readFileSync(mirrorPath, "utf8")
+              : null;
+            if (currentMirror !== content) {
+              mkdirSync(dirname(mirrorPath), { recursive: true });
+              writeFileSync(mirrorPath, content, "utf8");
+            }
+          } catch {
+            // ignore mirror write failures so primary sync still succeeds
+          }
+        }
+      };
       if (existing === content) {
+        syncMirrors();
         return { checked: true, updated: false };
       }
       mkdirSync(dirname(options.targetPath), { recursive: true });
       writeFileSync(options.targetPath, content, "utf8");
+      syncMirrors();
       options.state.revision += 1;
       return { checked: true, updated: true };
     } catch (err) {
@@ -671,6 +918,8 @@ export const syncSkillFromServer = async (options: {
 export const resolveSkillPath = (): string => {
   const installed = getInstalledSkillPath();
   if (existsSync(installed)) return installed;
+  const claudeInstalled = getInstalledClaudeSkillPath();
+  if (existsSync(claudeInstalled)) return claudeInstalled;
   const here = dirname(fileURLToPath(import.meta.url));
   return resolve(here, "..", "skills", "declare", "SKILL.md");
 };
@@ -4146,6 +4395,7 @@ const runWatchLoop = async (
   const noSkillSync =
     boolFlag(flags, "no-skill-sync") || process.env.DECLARE_NO_SKILL_SYNC === "1";
   const installedSkillPath = getInstalledSkillPath();
+  const claudeSkillPath = getInstalledClaudeSkillPath();
   const skillSyncState: SkillSyncState = {
     lastCheckedAt: 0,
     etag: null,
@@ -4156,6 +4406,7 @@ const runWatchLoop = async (
     const res = await syncSkillFromServer({
       baseUrl: conn.url,
       targetPath: installedSkillPath,
+      mirrorPaths: [claudeSkillPath],
       state: skillSyncState,
       force,
     });
@@ -4391,16 +4642,17 @@ const installSkill = async (flags: Record<string, string | boolean>) => {
     }
     content = await res.text();
   }
-  const targetDir = resolve(
-    strFlag(flags, "dir") || join(homedir(), ".agents", "skills", "declare"),
+  const customDir = strFlag(flags, "dir");
+  const written = installSkillFiles(
+    content,
+    customDir ? { dir: customDir } : undefined,
   );
-  mkdirSync(targetDir, { recursive: true });
-  const targetPath = join(targetDir, "SKILL.md");
-  writeFileSync(targetPath, content, "utf8");
-  process.stdout.write(`Installed declare skill to ${targetPath}\n`);
+  for (const targetPath of written) {
+    process.stdout.write(`Installed declare skill to ${targetPath}\n`);
+  }
 };
 
-const HELP = `dcl — CLI for declare (declarative project control plane)
+export const HELP = `dcl — CLI for declare (declarative project control plane)
 
 Tip: Pass Markdown with backticks, $, or apostrophes via a single-quoted heredoc so the shell never expands it:
   dcl issue comment 34 --reassign human --body-file - <<'EOF'
@@ -4408,16 +4660,17 @@ Tip: Pass Markdown with backticks, $, or apostrophes via a single-quoted heredoc
   EOF
 
 Usage:
-  dcl login --url <url> --token <dcl_...> [--project <id>]
+  dcl login --url <url> --token <dcl_...> [--project <id>] [--skip-verify]
   dcl projects
   dcl shared list [--project <id>]
   dcl shared read <id-or-slug>
-  dcl shared create --title "..." [--file <md|-> | --content '...'] [--projects <p1,p2>] [--no-wake]
-  dcl shared update <id-or-slug> [--title "..."] [--file <md|-> | --content '...'] [--no-wake]
-  dcl shared delete <id-or-slug> [--no-wake]
-  dcl shared connect <id-or-slug> <project-id-or-slug> [--no-wake]
-  dcl shared disconnect <id-or-slug> <project-id-or-slug> [--no-wake]
-  dcl shared projects <id-or-slug> --set <p1,p2,...> [--no-wake]
+  dcl shared create --title "..." [--file <md|-> | --content '...'] [--projects <p1,p2>] [--wake]
+  dcl shared update <id-or-slug> [--title "..."] [--file <md|-> | --content '...'] [--wake]
+  dcl shared wake <id-or-slug> [--projects <p1,p2>]
+  dcl shared delete <id-or-slug> [--wake]
+  dcl shared connect <id-or-slug> <project-id-or-slug> [--wake]
+  dcl shared disconnect <id-or-slug> <project-id-or-slug> [--wake]
+  dcl shared projects <id-or-slug> --set <p1,p2,...> [--wake]
   dcl state [--project <id>] [--full]
   dcl doc read [--page <name>] [--version <N>]
   dcl doc update (--file <md|-> | --use-proposed) --summary "..." --reason "..." [--base-version N] [--issue N] [--allow-raw-body]
@@ -5118,15 +5371,15 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     if (!url || !token) {
       throw new Error("Usage: dcl login --url <https://...> --token <dcl_...>");
     }
-    const existing = loadConfig();
-    const defaultProjectId = strFlag(flags, "project") ?? existing.defaultProjectId;
-    saveConfig({
-      ...existing,
+    const result = await runLogin({
       url,
       token,
-      ...(defaultProjectId ? { defaultProjectId } : {}),
+      defaultProjectId: strFlag(flags, "project"),
+      skipVerify: boolFlag(flags, "skip-verify"),
     });
-    process.stdout.write(`Saved declare credentials to ${CONFIG_PATH}\n`);
+    for (const line of result.messages) {
+      process.stdout.write(`${line}\n`);
+    }
     return;
   }
 
