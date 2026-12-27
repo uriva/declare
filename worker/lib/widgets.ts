@@ -73,6 +73,15 @@ const scrubWidgetData = (
       label: scrubSecretsFromString(pt.label, secretValues),
       delta: pt.delta ? scrubSecretsFromString(pt.delta, secretValues) : pt.delta,
     })),
+    lines: data.lines?.map((line) => ({
+      ...line,
+      label: scrubSecretsFromString(line.label, secretValues),
+      series: line.series.map((pt) => ({
+        ...pt,
+        label: scrubSecretsFromString(pt.label, secretValues),
+        delta: pt.delta ? scrubSecretsFromString(pt.delta, secretValues) : pt.delta,
+      })),
+    })),
   };
 };
 

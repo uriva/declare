@@ -17,6 +17,7 @@ import {
   parseWidgetBlock,
   wrapChartLabel,
   type WidgetGoodDirection,
+  type WidgetLineSeries,
   type WidgetMetricData,
   type WidgetRangeInput,
   type WidgetRangePreset,
@@ -691,6 +692,564 @@ const MonochromeSvgChart = ({
   );
 };
 
+interface LinePaletteEntry {
+  strokeClass: string;
+  dotClass: string;
+  swatchClass: string;
+  borderClass: string;
+  hex?: string;
+}
+
+const NAMED_LINE_PALETTE: Record<string, LinePaletteEntry> = {
+  neutral: {
+    strokeClass: "stroke-neutral-950 dark:stroke-white",
+    dotClass: "fill-neutral-950 dark:fill-white",
+    swatchClass: "bg-neutral-950 dark:bg-white",
+    borderClass: "border-neutral-950 dark:border-white",
+  },
+  blue: {
+    strokeClass: "stroke-blue-600 dark:stroke-blue-400",
+    dotClass: "fill-blue-600 dark:fill-blue-400",
+    swatchClass: "bg-blue-600 dark:bg-blue-400",
+    borderClass: "border-blue-600 dark:border-blue-400",
+  },
+  emerald: {
+    strokeClass: "stroke-emerald-600 dark:stroke-emerald-400",
+    dotClass: "fill-emerald-600 dark:fill-emerald-400",
+    swatchClass: "bg-emerald-600 dark:bg-emerald-400",
+    borderClass: "border-emerald-600 dark:border-emerald-400",
+  },
+  amber: {
+    strokeClass: "stroke-amber-600 dark:stroke-amber-400",
+    dotClass: "fill-amber-600 dark:fill-amber-400",
+    swatchClass: "bg-amber-600 dark:bg-amber-400",
+    borderClass: "border-amber-600 dark:border-amber-400",
+  },
+  violet: {
+    strokeClass: "stroke-violet-600 dark:stroke-violet-400",
+    dotClass: "fill-violet-600 dark:fill-violet-400",
+    swatchClass: "bg-violet-600 dark:bg-violet-400",
+    borderClass: "border-violet-600 dark:border-violet-400",
+  },
+  rose: {
+    strokeClass: "stroke-rose-600 dark:stroke-rose-400",
+    dotClass: "fill-rose-600 dark:fill-rose-400",
+    swatchClass: "bg-rose-600 dark:bg-rose-400",
+    borderClass: "border-rose-600 dark:border-rose-400",
+  },
+  cyan: {
+    strokeClass: "stroke-cyan-600 dark:stroke-cyan-400",
+    dotClass: "fill-cyan-600 dark:fill-cyan-400",
+    swatchClass: "bg-cyan-600 dark:bg-cyan-400",
+    borderClass: "border-cyan-600 dark:border-cyan-400",
+  },
+  orange: {
+    strokeClass: "stroke-orange-600 dark:stroke-orange-400",
+    dotClass: "fill-orange-600 dark:fill-orange-400",
+    swatchClass: "bg-orange-600 dark:bg-orange-400",
+    borderClass: "border-orange-600 dark:border-orange-400",
+  },
+};
+
+const DEFAULT_LINE_COLOR_ORDER = [
+  "neutral",
+  "blue",
+  "emerald",
+  "amber",
+  "violet",
+  "rose",
+  "cyan",
+  "orange",
+] as const;
+
+const resolveLinePalette = (
+  color: string | null | undefined,
+  idx: number,
+): LinePaletteEntry => {
+  if (color) {
+    if (color.startsWith("#")) {
+      return {
+        strokeClass: "",
+        dotClass: "",
+        swatchClass: "",
+        borderClass: "",
+        hex: color,
+      };
+    }
+    const named = NAMED_LINE_PALETTE[color.toLowerCase()];
+    if (named) return named;
+  }
+  const fallbackKey =
+    DEFAULT_LINE_COLOR_ORDER[idx % DEFAULT_LINE_COLOR_ORDER.length];
+  return NAMED_LINE_PALETTE[fallbackKey];
+};
+
+const MultiLineSvgChart = ({
+  lines,
+  unit,
+  goodDirection = "up",
+}: {
+  lines: WidgetLineSeries[];
+  unit?: string | null;
+  goodDirection?: WidgetGoodDirection;
+}) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [hoverLineIdx, setHoverLineIdx] = useState<number | null>(null);
+  const [hiddenLines, setHiddenLines] = useState<Set<number>>(() => new Set());
+
+  const linesKey = useMemo(
+    () => lines.map((l) => `${l.label}:${l.series.length}`).join("|"),
+    [lines],
+  );
+  useEffect(() => {
+    setHiddenLines(new Set());
+    setHoverIdx(null);
+    setHoverLineIdx(null);
+  }, [linesKey]);
+
+  const toggleLine = (idx: number) => {
+    setHiddenLines((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) {
+        next.delete(idx);
+      } else {
+        if (next.size >= lines.length - 1) {
+          // Never hide every line; reset all visible instead
+          return new Set();
+        }
+        next.add(idx);
+      }
+      return next;
+    });
+  };
+
+  const { xSlots, linePointMaps } = useMemo(() => {
+    const hasAnyDate = lines.some((l) => l.series.some((pt) => Boolean(pt.date)));
+    const slotMap = new Map<
+      string,
+      { key: string; label: string; date?: string | null; partial: boolean }
+    >();
+    const order: string[] = [];
+    const maps: Array<Map<string, WidgetSeriesPoint>> = [];
+
+    for (const line of lines) {
+      const ptMap = new Map<string, WidgetSeriesPoint>();
+      for (const pt of line.series) {
+        const key = hasAnyDate && pt.date ? pt.date : pt.label;
+        ptMap.set(key, pt);
+        const existing = slotMap.get(key);
+        if (existing) {
+          if (pt.partial) existing.partial = true;
+        } else {
+          order.push(key);
+          slotMap.set(key, {
+            key,
+            label: pt.label,
+            date: pt.date ?? null,
+            partial: pt.partial === true,
+          });
+        }
+      }
+      maps.push(ptMap);
+    }
+
+    if (hasAnyDate) {
+      order.sort();
+    }
+
+    return {
+      xSlots: order.map((k) => slotMap.get(k)!),
+      linePointMaps: maps,
+    };
+  }, [lines]);
+
+  const visibleIndices = useMemo(
+    () => lines.map((_, i) => i).filter((i) => !hiddenLines.has(i)),
+    [lines, hiddenLines],
+  );
+
+  const visibleValues = useMemo(() => {
+    const vals: number[] = [];
+    for (const idx of visibleIndices) {
+      for (const pt of lines[idx].series) {
+        vals.push(pt.value);
+      }
+    }
+    return vals;
+  }, [lines, visibleIndices]);
+
+  if (xSlots.length === 0) return null;
+
+  const scale = computeYAxisScale(visibleValues);
+  const minVal = scale.min;
+  const maxVal = scale.max;
+  const span = Math.max(maxVal - minVal, 1e-9);
+
+  const formattedTicks = scale.ticks.map((t) => formatWithUnit(t, unit));
+  const maxTickChars = Math.max(...formattedTicks.map((s) => s.length), 1);
+
+  const width = 560;
+  const height = 140;
+  const padLeft = Math.max(30, Math.min(64, maxTickChars * 6.5 + 12));
+  const padRight = 18;
+  const padTop = 12;
+  const padBottom = 22;
+  const innerW = width - padLeft - padRight;
+  const innerH = height - padTop - padBottom;
+
+  const yFor = (v: number) => padTop + innerH - ((v - minVal) / span) * innerH;
+  const xFor = (i: number) =>
+    xSlots.length === 1
+      ? padLeft + innerW / 2
+      : padLeft + (i / (xSlots.length - 1)) * innerW;
+
+  const maxLabelChars = Math.max(...xSlots.map((s) => s.label.length), 1);
+  const minLabelSpacing = Math.max(44, maxLabelChars * 6.5 + 14);
+  const maxVisibleLabels = Math.max(2, Math.floor(innerW / minLabelSpacing) + 1);
+  const labelStep =
+    xSlots.length <= maxVisibleLabels
+      ? 1
+      : Math.ceil((xSlots.length - 1) / (maxVisibleLabels - 1));
+  const shouldShowXLabel = (i: number): boolean => {
+    if (xSlots.length <= 1) return true;
+    if (i === 0 || i === xSlots.length - 1) return true;
+    if (i % labelStep !== 0) return false;
+    return (
+      xFor(i) - xFor(0) >= minLabelSpacing * 1.15 &&
+      xFor(xSlots.length - 1) - xFor(i) >= minLabelSpacing * 1.15
+    );
+  };
+
+  const showDots = xSlots.length <= 16;
+  const hoveredSlot = hoverIdx != null ? xSlots[hoverIdx] : null;
+  const tooltipLeftPct =
+    hoverIdx != null
+      ? Math.max(18, Math.min(82, (xFor(hoverIdx) / width) * 100))
+      : 50;
+
+  return (
+    <div className="space-y-2">
+      <div className="relative pt-1">
+        {hoveredSlot && hoverIdx != null && (
+          <div
+            className="pointer-events-none absolute -top-2 z-20 -translate-x-1/2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white/95 dark:bg-[#171717]/95 shadow-sm px-2.5 py-1.5 min-w-[136px] max-w-[250px] space-y-1"
+            style={{ left: `${tooltipLeftPct}%` }}
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-neutral-500 dark:text-neutral-400">
+              <span>{hoveredSlot.label}</span>
+              {hoveredSlot.partial && <span>so far</span>}
+            </div>
+            <div className="space-y-0.5">
+              {visibleIndices.map((lIdx) => {
+                const line = lines[lIdx];
+                const pt = linePointMaps[lIdx].get(hoveredSlot.key);
+                if (!pt) return null;
+                const palette = resolveLinePalette(line.color, lIdx);
+                return (
+                  <div
+                    key={`${line.label}-${lIdx}`}
+                    className="flex items-center justify-between gap-3 text-[11px] font-mono leading-tight"
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${palette.swatchClass}`}
+                        style={
+                          palette.hex
+                            ? { backgroundColor: palette.hex }
+                            : undefined
+                        }
+                      />
+                      <span className="truncate text-neutral-700 dark:text-neutral-300">
+                        {line.label}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 shrink-0 tabular-nums font-semibold text-neutral-950 dark:text-white">
+                      {formatWithUnit(pt.value, unit)}
+                      {pt.delta && (
+                        <span
+                          className={`px-1 py-0.5 rounded text-[9.5px] font-normal leading-none ${deltaToneClass(pt.delta, goodDirection)}`}
+                        >
+                          {pt.delta}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full h-36 overflow-visible select-none"
+          role="img"
+          aria-label="Multi-series metric line chart"
+        >
+          {scale.ticks.map((tick, idx) => {
+            const y = yFor(tick);
+            const isBaseline = tick === 0 || (minVal < 0 && tick === minVal);
+            return (
+              <g key={`ml-y-tick-${tick}-${idx}`}>
+                <line
+                  x1={padLeft}
+                  y1={y}
+                  x2={width - padRight}
+                  y2={y}
+                  className={
+                    isBaseline
+                      ? "stroke-neutral-200 dark:stroke-neutral-800"
+                      : "stroke-neutral-200/70 dark:stroke-neutral-800/80"
+                  }
+                  strokeDasharray={isBaseline ? undefined : "3 3"}
+                  strokeWidth="1"
+                />
+                <text
+                  x={padLeft - 8}
+                  y={y}
+                  textAnchor="end"
+                  dominantBaseline="middle"
+                  className="fill-neutral-400 dark:fill-neutral-500 text-[10px] font-mono tabular-nums"
+                >
+                  {formattedTicks[idx]}
+                </text>
+              </g>
+            );
+          })}
+
+          {hoverIdx != null && (
+            <line
+              x1={xFor(hoverIdx)}
+              y1={padTop}
+              x2={xFor(hoverIdx)}
+              y2={padTop + innerH}
+              className="stroke-neutral-400 dark:stroke-neutral-600"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+            />
+          )}
+
+          {visibleIndices.map((lIdx) => {
+            const line = lines[lIdx];
+            const palette = resolveLinePalette(line.color, lIdx);
+            const ptMap = linePointMaps[lIdx];
+            const isEmphasized = hoverLineIdx === lIdx;
+            const isDimmed = hoverLineIdx != null && hoverLineIdx !== lIdx;
+            const strokeOpacity = isDimmed ? 0.2 : 1;
+            const strokeWidth = isEmphasized ? 2.5 : 1.9;
+
+            // Collect present slots for this line in xSlots order
+            const present: Array<{ slotIdx: number; pt: WidgetSeriesPoint }> = [];
+            for (let sIdx = 0; sIdx < xSlots.length; sIdx++) {
+              const pt = ptMap.get(xSlots[sIdx].key);
+              if (pt) present.push({ slotIdx: sIdx, pt });
+            }
+            if (present.length === 0) return null;
+
+            const hasPartialTail =
+              present.length >= 2 && present[present.length - 1].pt.partial === true;
+            const solidPresent = hasPartialTail ? present.slice(0, -1) : present;
+
+            // Split into contiguous runs (gap in xSlots breaks the polyline)
+            const runs: Array<Array<{ slotIdx: number; pt: WidgetSeriesPoint }>> = [];
+            for (const item of solidPresent) {
+              const prevRun = runs[runs.length - 1];
+              if (
+                prevRun &&
+                prevRun[prevRun.length - 1].slotIdx === item.slotIdx - 1
+              ) {
+                prevRun.push(item);
+              } else {
+                runs.push([item]);
+              }
+            }
+
+            const dashAttr = line.dashed ? "5 3" : undefined;
+            const strokeStyle = palette.hex
+              ? { stroke: palette.hex, opacity: strokeOpacity }
+              : { opacity: strokeOpacity };
+
+            return (
+              <g key={`ml-series-${line.label}-${lIdx}`}>
+                {runs.map((run, rIdx) =>
+                  run.length >= 2 ? (
+                    <polyline
+                      key={`run-${rIdx}`}
+                      fill="none"
+                      points={run
+                        .map((item) => `${xFor(item.slotIdx)},${yFor(item.pt.value)}`)
+                        .join(" ")}
+                      className={`${palette.strokeClass} transition-opacity`}
+                      style={strokeStyle}
+                      strokeWidth={strokeWidth}
+                      strokeDasharray={dashAttr}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : null,
+                )}
+                {hasPartialTail && (
+                  <line
+                    x1={xFor(present[present.length - 2].slotIdx)}
+                    y1={yFor(present[present.length - 2].pt.value)}
+                    x2={xFor(present[present.length - 1].slotIdx)}
+                    y2={yFor(present[present.length - 1].pt.value)}
+                    className={`${palette.strokeClass} transition-opacity`}
+                    style={
+                      palette.hex
+                        ? { stroke: palette.hex, opacity: strokeOpacity * 0.6 }
+                        : { opacity: strokeOpacity * 0.6 }
+                    }
+                    strokeWidth={strokeWidth}
+                    strokeDasharray="3 3"
+                    strokeLinecap="round"
+                  />
+                )}
+                {present.map(({ slotIdx, pt }) => {
+                  const isHover = hoverIdx === slotIdx;
+                  const isSinglePoint = present.length === 1;
+                  if (!showDots && !isHover && !isSinglePoint) return null;
+                  const cx = xFor(slotIdx);
+                  const cy = yFor(pt.value);
+                  return (
+                    <circle
+                      key={`dot-${slotIdx}`}
+                      cx={cx}
+                      cy={cy}
+                      r={isHover ? 4 : pt.partial ? 2.75 : 2.25}
+                      className={
+                        pt.partial
+                          ? `fill-white dark:fill-[#111111] ${palette.strokeClass}`
+                          : isHover
+                            ? `${palette.dotClass} stroke-white dark:stroke-[#111111]`
+                            : palette.dotClass
+                      }
+                      style={
+                        palette.hex
+                          ? pt.partial
+                            ? { stroke: palette.hex, opacity: strokeOpacity }
+                            : { fill: palette.hex, opacity: strokeOpacity }
+                          : { opacity: strokeOpacity }
+                      }
+                      strokeWidth={pt.partial ? 1.5 : isHover ? 1.75 : 0}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })}
+
+          {xSlots.map((slot, i) => {
+            const cx = xFor(i);
+            const isHover = hoverIdx === i;
+            const leftEdge =
+              xSlots.length <= 1
+                ? padLeft
+                : i === 0
+                  ? padLeft
+                  : (xFor(i - 1) + cx) / 2;
+            const rightEdge =
+              xSlots.length <= 1
+                ? width - padRight
+                : i === xSlots.length - 1
+                  ? width - padRight
+                  : (cx + xFor(i + 1)) / 2;
+
+            return (
+              <g key={`ml-slot-${slot.key}-${i}`}>
+                {shouldShowXLabel(i) && (
+                  <text
+                    x={cx}
+                    y={height - 4}
+                    textAnchor={
+                      xSlots.length > 1 && i === 0
+                        ? "start"
+                        : xSlots.length > 1 && i === xSlots.length - 1
+                          ? "end"
+                          : "middle"
+                    }
+                    className={
+                      isHover
+                        ? "fill-neutral-900 dark:fill-neutral-100 text-[10px] font-mono"
+                        : "fill-neutral-400 dark:fill-neutral-500 text-[10px] font-mono"
+                    }
+                  >
+                    {slot.label}
+                  </text>
+                )}
+                <rect
+                  x={leftEdge}
+                  y={0}
+                  width={Math.max(1, rightEdge - leftEdge)}
+                  height={height}
+                  fill="transparent"
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoverIdx(i)}
+                  onMouseLeave={() => setHoverIdx(null)}
+                />
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Interactive legend */}
+      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+        {lines.map((line, idx) => {
+          const palette = resolveLinePalette(line.color, idx);
+          const isHidden = hiddenLines.has(idx);
+          const latestComplete =
+            line.series.length >= 2 && line.series[line.series.length - 1].partial
+              ? line.series[line.series.length - 2]
+              : line.series[line.series.length - 1];
+          const displayPt =
+            hoveredSlot != null
+              ? linePointMaps[idx].get(hoveredSlot.key) ?? null
+              : latestComplete ?? null;
+
+          return (
+            <button
+              key={`legend-${line.label}-${idx}`}
+              type="button"
+              onClick={() => toggleLine(idx)}
+              onMouseEnter={() => !isHidden && setHoverLineIdx(idx)}
+              onMouseLeave={() => setHoverLineIdx(null)}
+              title={isHidden ? `Show ${line.label}` : `Hide ${line.label}`}
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-mono transition-all cursor-pointer ${
+                isHidden
+                  ? "border-neutral-200/70 dark:border-neutral-800/70 text-neutral-400 dark:text-neutral-600 line-through opacity-60"
+                  : hoverLineIdx === idx
+                    ? "border-neutral-400 dark:border-neutral-600 bg-neutral-200/60 dark:bg-neutral-800/80 text-neutral-950 dark:text-white"
+                    : "border-neutral-200 dark:border-neutral-800 bg-white/60 dark:bg-neutral-900/50 text-neutral-700 dark:text-neutral-300 hover:border-neutral-300 dark:hover:border-neutral-700"
+              }`}
+            >
+              {line.dashed ? (
+                <span
+                  className={`w-3 h-0 border-t-2 border-dashed ${palette.borderClass}`}
+                  style={palette.hex ? { borderColor: palette.hex } : undefined}
+                />
+              ) : (
+                <span
+                  className={`w-2.5 h-0.5 rounded-full ${palette.swatchClass}`}
+                  style={
+                    palette.hex ? { backgroundColor: palette.hex } : undefined
+                  }
+                />
+              )}
+              <span>{line.label}</span>
+              {displayPt && (
+                <span className="text-neutral-500 dark:text-neutral-400 tabular-nums">
+                  {formatWithUnit(displayPt.value, unit)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => {
   const parsed = useMemo(() => parseWidgetBlock(rawCode), [rawCode]);
   const [selectedRange, setSelectedRange] = useState<WidgetRangeInput | null>(
@@ -839,8 +1398,12 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
     () =>
       isServerRange
         ? []
-        : getAvailableClientRanges(baseData?.series, baseData?.ranges),
-    [isServerRange, baseData?.series, baseData?.ranges],
+        : getAvailableClientRanges(
+            baseData?.series,
+            baseData?.ranges,
+            baseData?.lines,
+          ),
+    [isServerRange, baseData?.series, baseData?.ranges, baseData?.lines],
   );
   const serverPresets = useMemo<WidgetRangePreset[]>(() => {
     if (!isServerRange) return [];
@@ -858,13 +1421,19 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
       (baseData?.chart === "line" || baseData?.chart === "bar"));
 
   const clientDateBounds = useMemo(() => {
-    const dated = (baseData?.series ?? [])
-      .map((pt) => pt.date)
-      .filter((d): d is string => Boolean(d && parseIsoDayUtcMs(d) != null));
+    const dated: string[] = [];
+    for (const pt of baseData?.series ?? []) {
+      if (pt.date && parseIsoDayUtcMs(pt.date) != null) dated.push(pt.date);
+    }
+    for (const line of baseData?.lines ?? []) {
+      for (const pt of line.series) {
+        if (pt.date && parseIsoDayUtcMs(pt.date) != null) dated.push(pt.date);
+      }
+    }
     if (dated.length === 0) return null;
     const sorted = [...dated].sort();
     return { min: sorted[0], max: sorted[sorted.length - 1] };
-  }, [baseData?.series]);
+  }, [baseData?.series, baseData?.lines]);
 
   const defaultClientSelection = useMemo<WidgetRangeInput | null>(() => {
     if (isServerRange || clientPresets.length === 0) return null;
@@ -1168,6 +1737,12 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
           ) : data.chart === "funnel" && data.series && data.series.length > 0 ? (
             <MonochromeFunnelChart
               series={data.series}
+              unit={data.unit}
+              goodDirection={data.goodDirection}
+            />
+          ) : data.chart === "line" && data.lines && data.lines.length > 0 ? (
+            <MultiLineSvgChart
+              lines={data.lines}
               unit={data.unit}
               goodDirection={data.goodDirection}
             />

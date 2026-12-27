@@ -42,6 +42,23 @@ export interface WidgetSeriesPoint {
   delta?: string | null;
 }
 
+export type WidgetLineColor =
+  | "neutral"
+  | "blue"
+  | "emerald"
+  | "amber"
+  | "violet"
+  | "rose"
+  | "cyan"
+  | "orange";
+
+export interface WidgetLineSeries {
+  label: string;
+  color?: string | null;
+  dashed?: boolean;
+  series: WidgetSeriesPoint[];
+}
+
 export interface WidgetMetricData {
   title?: string;
   value: string;
@@ -53,6 +70,7 @@ export interface WidgetMetricData {
   linkLabel?: string | null;
   chart?: WidgetChartType;
   series?: WidgetSeriesPoint[];
+  lines?: WidgetLineSeries[];
   current?: number | null;
   target?: number | null;
   targetLabel?: string | null;
@@ -148,6 +166,28 @@ const ISO_MONTH_DAY_RE = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 const DAY_MS = 86_400_000;
 const MAX_SERIES_POINTS = 400;
+const MAX_MULTI_LINES = 8;
+const VALID_LINE_COLORS = new Set<string>([
+  "neutral",
+  "blue",
+  "emerald",
+  "amber",
+  "violet",
+  "rose",
+  "cyan",
+  "orange",
+]);
+const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+const sanitizeLineColor = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (VALID_LINE_COLORS.has(lower)) return lower;
+  if (SAFE_HEX_COLOR_RE.test(trimmed)) return trimmed;
+  return null;
+};
 const VALID_RANGE_PRESETS = new Set<WidgetRangePreset>([
   "7d",
   "14d",
@@ -305,33 +345,47 @@ export const formatUnambiguousDateLabel = (
   return trimmed;
 };
 
-const normalizeSeriesDateLabels = (
-  series: WidgetSeriesPoint[],
-): WidgetSeriesPoint[] => {
+const computeDateLabelContext = (
+  seriesList: WidgetSeriesPoint[][],
+): { includeYear: boolean; allowMonthDay: boolean } => {
   const years = new Set<string>();
   let dateLikeCount = 0;
+  let totalPoints = 0;
 
-  for (const pt of series) {
-    const trimmed = pt.label.trim();
-    const full = trimmed.match(ISO_FULL_DATE_RE);
-    if (full) {
-      years.add(full[1]);
-      dateLikeCount += 1;
-      continue;
-    }
-    if (ISO_YEAR_MONTH_RE.test(trimmed)) {
-      dateLikeCount += 1;
-      continue;
-    }
-    const md = trimmed.match(ISO_MONTH_DAY_RE);
-    if (md && isValidMonthDay(Number(md[1]), Number(md[2]))) {
-      dateLikeCount += 1;
+  for (const series of seriesList) {
+    for (const pt of series) {
+      totalPoints += 1;
+      const trimmed = pt.label.trim();
+      const full = trimmed.match(ISO_FULL_DATE_RE);
+      if (full) {
+        years.add(full[1]);
+        dateLikeCount += 1;
+        continue;
+      }
+      if (ISO_YEAR_MONTH_RE.test(trimmed)) {
+        dateLikeCount += 1;
+        continue;
+      }
+      const md = trimmed.match(ISO_MONTH_DAY_RE);
+      if (md && isValidMonthDay(Number(md[1]), Number(md[2]))) {
+        dateLikeCount += 1;
+      }
     }
   }
 
-  const includeYear = years.size > 1;
-  const allowMonthDay =
-    series.length >= 2 && dateLikeCount >= Math.ceil(series.length / 2);
+  return {
+    includeYear: years.size > 1,
+    allowMonthDay:
+      totalPoints >= 2 && dateLikeCount >= Math.ceil(totalPoints / 2),
+  };
+};
+
+const normalizeSeriesDateLabels = (
+  series: WidgetSeriesPoint[],
+  ctx?: { includeYear: boolean; allowMonthDay: boolean },
+): WidgetSeriesPoint[] => {
+  const { includeYear, allowMonthDay } =
+    ctx ?? computeDateLabelContext([series]);
 
   return series.map((pt) => {
     const formatted = formatUnambiguousDateLabel(pt.label, {
@@ -541,9 +595,60 @@ const looksLikeFunnel = (
   return FUNNEL_HINT_RE.test(combinedText);
 };
 
+const parseRawSeriesPoints = (rawSeries: unknown[]): WidgetSeriesPoint[] => {
+  const parsedPoints: WidgetSeriesPoint[] = [];
+  for (let i = 0; i < Math.min(rawSeries.length, MAX_SERIES_POINTS); i++) {
+    const pt = rawSeries[i];
+    if (typeof pt === "number" && Number.isFinite(pt)) {
+      parsedPoints.push({ label: String(i + 1), value: pt });
+    } else if (pt && typeof pt === "object") {
+      const rec = pt as Record<string, unknown>;
+      const num = Number(rec.value ?? rec.y ?? rec.count);
+      if (Number.isFinite(num)) {
+        const canonicalDate =
+          extractCanonicalIsoDate(rec.date) ??
+          extractCanonicalIsoDate(rec.label) ??
+          extractCanonicalIsoDate(rec.x);
+        const rawLbl = String(
+          rec.label ?? rec.x ?? rec.date ?? rec.stage ?? i + 1,
+        )
+          .trim()
+          .slice(0, 28);
+        const rawPtPrev =
+          rec.previousValue !== undefined && rec.previousValue !== null
+            ? Number(rec.previousValue)
+            : rec.prev !== undefined && rec.prev !== null
+              ? Number(rec.prev)
+              : rec.previous !== undefined && rec.previous !== null
+                ? Number(rec.previous)
+                : NaN;
+        const ptPrev = Number.isFinite(rawPtPrev) ? rawPtPrev : null;
+        const explicitPtDelta =
+          typeof rec.delta === "string" && rec.delta.trim()
+            ? rec.delta.trim().slice(0, 24)
+            : null;
+        const ptDelta =
+          explicitPtDelta ??
+          (ptPrev != null ? computePercentDelta(num, ptPrev) : null);
+        const entry: WidgetSeriesPoint = {
+          label: rawLbl || canonicalDate || String(i + 1),
+          value: num,
+        };
+        if (canonicalDate) entry.date = canonicalDate;
+        if (rec.partial === true) entry.partial = true;
+        if (ptPrev != null) entry.previousValue = ptPrev;
+        if (ptDelta) entry.delta = ptDelta;
+        parsedPoints.push(entry);
+      }
+    }
+  }
+  return parsedPoints;
+};
+
 const fillMissingSeriesDays = (
   points: WidgetSeriesPoint[],
   appliedRange?: WidgetAppliedRange | null,
+  explicitBounds?: { startMs?: number | null; endMs?: number | null },
 ): WidgetSeriesPoint[] => {
   const byDate = new Map<string, WidgetSeriesPoint>();
   const datedMs: number[] = [];
@@ -554,10 +659,21 @@ const fillMissingSeriesDays = (
     byDate.set(pt.date, pt);
     datedMs.push(ms);
   }
-  if (byDate.size === 0 && !appliedRange) return points;
+  if (
+    byDate.size === 0 &&
+    !appliedRange &&
+    explicitBounds?.startMs == null &&
+    explicitBounds?.endMs == null
+  ) {
+    return points;
+  }
 
-  const rangeStartMs = appliedRange ? parseIsoDayUtcMs(appliedRange.from) : null;
-  const rangeEndMs = appliedRange ? parseIsoDayUtcMs(appliedRange.to) : null;
+  const rangeStartMs =
+    explicitBounds?.startMs ??
+    (appliedRange ? parseIsoDayUtcMs(appliedRange.from) : null);
+  const rangeEndMs =
+    explicitBounds?.endMs ??
+    (appliedRange ? parseIsoDayUtcMs(appliedRange.to) : null);
   const startMs =
     rangeStartMs ?? (datedMs.length > 0 ? Math.min(...datedMs) : null);
   const endMs =
@@ -578,6 +694,51 @@ const fillMissingSeriesDays = (
     }
   }
   return out;
+};
+
+const buildCombinedLinesSeries = (
+  lines: WidgetLineSeries[],
+): WidgetSeriesPoint[] => {
+  const hasAnyDate = lines.some((l) => l.series.some((pt) => Boolean(pt.date)));
+  const slotMap = new Map<
+    string,
+    { label: string; date?: string | null; value: number; partial: boolean }
+  >();
+  const order: string[] = [];
+
+  for (const line of lines) {
+    for (const pt of line.series) {
+      const key = hasAnyDate && pt.date ? pt.date : pt.label;
+      const existing = slotMap.get(key);
+      if (existing) {
+        existing.value += pt.value;
+        if (pt.partial) existing.partial = true;
+      } else {
+        order.push(key);
+        slotMap.set(key, {
+          label: pt.label,
+          date: pt.date ?? null,
+          value: pt.value,
+          partial: pt.partial === true,
+        });
+      }
+    }
+  }
+
+  if (hasAnyDate) {
+    order.sort();
+  }
+
+  return order.map((key) => {
+    const entry = slotMap.get(key)!;
+    const pt: WidgetSeriesPoint = {
+      label: entry.label,
+      value: cleanFloat(entry.value),
+    };
+    if (entry.date) pt.date = entry.date;
+    if (entry.partial) pt.partial = true;
+    return pt;
+  });
 };
 
 export const normalizeWidgetData = (
@@ -698,77 +859,144 @@ export const normalizeWidgetData = (
         ? obj.stages
         : null;
 
-  if (rawSeries && rawSeries.length > 0) {
-    const parsedPoints: WidgetSeriesPoint[] = [];
-    for (let i = 0; i < Math.min(rawSeries.length, MAX_SERIES_POINTS); i++) {
-      const pt = rawSeries[i];
-      if (typeof pt === "number" && Number.isFinite(pt)) {
-        parsedPoints.push({ label: String(i + 1), value: pt });
-      } else if (pt && typeof pt === "object") {
-        const rec = pt as Record<string, unknown>;
-        const num = Number(rec.value ?? rec.y ?? rec.count);
-        if (Number.isFinite(num)) {
-          const canonicalDate =
-            extractCanonicalIsoDate(rec.date) ??
-            extractCanonicalIsoDate(rec.label) ??
-            extractCanonicalIsoDate(rec.x);
-          const rawLbl = String(
-            rec.label ?? rec.x ?? rec.date ?? rec.stage ?? i + 1,
-          )
-            .trim()
-            .slice(0, 28);
-          const rawPtPrev =
-            rec.previousValue !== undefined && rec.previousValue !== null
-              ? Number(rec.previousValue)
-              : rec.prev !== undefined && rec.prev !== null
-                ? Number(rec.prev)
-                : rec.previous !== undefined && rec.previous !== null
-                  ? Number(rec.previous)
-                  : NaN;
-          const ptPrev = Number.isFinite(rawPtPrev) ? rawPtPrev : null;
-          const explicitPtDelta =
-            typeof rec.delta === "string" && rec.delta.trim()
-              ? rec.delta.trim().slice(0, 24)
-              : null;
-          const ptDelta =
-            explicitPtDelta ??
-            (ptPrev != null ? computePercentDelta(num, ptPrev) : null);
-          const entry: WidgetSeriesPoint = {
-            label: rawLbl || canonicalDate || String(i + 1),
-            value: num,
-          };
-          if (canonicalDate) entry.date = canonicalDate;
-          if (rec.partial === true) entry.partial = true;
-          if (ptPrev != null) entry.previousValue = ptPrev;
-          if (ptDelta) entry.delta = ptDelta;
-          parsedPoints.push(entry);
+  const parsedRawSeries =
+    rawSeries && rawSeries.length > 0 ? parseRawSeriesPoints(rawSeries) : [];
+
+  const rawLines = Array.isArray(obj.lines)
+    ? obj.lines
+    : Array.isArray(obj.datasets)
+      ? obj.datasets
+      : null;
+
+  const parsedRawLines: Array<{
+    label: string;
+    color: string | null;
+    dashed: boolean;
+    points: WidgetSeriesPoint[];
+  }> = [];
+
+  if (rawLines && rawLines.length > 0) {
+    for (let i = 0; i < Math.min(rawLines.length, MAX_MULTI_LINES); i++) {
+      const entry = rawLines[i];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const rec = entry as Record<string, unknown>;
+      const rawLineSeries = Array.isArray(rec.series)
+        ? rec.series
+        : Array.isArray(rec.points)
+          ? rec.points
+          : Array.isArray(rec.data)
+            ? rec.data
+            : null;
+      if (!rawLineSeries) continue;
+      const points = parseRawSeriesPoints(rawLineSeries);
+      if (points.length === 0 && !(fillMissingDays && appliedRange)) continue;
+      const label =
+        String(rec.label ?? rec.name ?? rec.title ?? `Series ${i + 1}`)
+          .trim()
+          .slice(0, 32) || `Series ${i + 1}`;
+      parsedRawLines.push({
+        label,
+        color: sanitizeLineColor(rec.color),
+        dashed: rec.dashed === true,
+        points,
+      });
+    }
+  }
+
+  let sharedFillBounds: { startMs: number | null; endMs: number | null } | undefined;
+  if (fillMissingDays && parsedRawLines.length > 0) {
+    const rangeStartMs = appliedRange ? parseIsoDayUtcMs(appliedRange.from) : null;
+    const rangeEndMs = appliedRange ? parseIsoDayUtcMs(appliedRange.to) : null;
+    if (rangeStartMs != null && rangeEndMs != null) {
+      sharedFillBounds = { startMs: rangeStartMs, endMs: rangeEndMs };
+    } else {
+      const allMs: number[] = [];
+      for (const pt of parsedRawSeries) {
+        const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+        if (ms != null) allMs.push(ms);
+      }
+      for (const line of parsedRawLines) {
+        for (const pt of line.points) {
+          const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+          if (ms != null) allMs.push(ms);
         }
       }
-    }
-    if (parsedPoints.length > 0 || (fillMissingDays && appliedRange)) {
-      const filled = fillMissingDays
-        ? fillMissingSeriesDays(parsedPoints, appliedRange)
-        : parsedPoints;
-      if (filled.length > 0) {
-        series = normalizeSeriesDateLabels(filled);
+      if (allMs.length > 0) {
+        sharedFillBounds = {
+          startMs: rangeStartMs ?? Math.min(...allMs),
+          endMs: rangeEndMs ?? Math.max(...allMs),
+        };
       }
     }
-  } else if (fillMissingDays && appliedRange) {
-    const filled = fillMissingSeriesDays([], appliedRange);
+  }
+
+  let filledMainSeries: WidgetSeriesPoint[] | undefined;
+  if (parsedRawSeries.length > 0 || (fillMissingDays && appliedRange && parsedRawLines.length === 0)) {
+    const filled = fillMissingDays
+      ? fillMissingSeriesDays(parsedRawSeries, appliedRange, sharedFillBounds)
+      : parsedRawSeries;
     if (filled.length > 0) {
-      series = normalizeSeriesDateLabels(filled);
+      filledMainSeries = filled;
     }
+  }
+
+  const filledLines: Array<{
+    label: string;
+    color: string | null;
+    dashed: boolean;
+    points: WidgetSeriesPoint[];
+  }> = [];
+  for (const line of parsedRawLines) {
+    const filled = fillMissingDays
+      ? fillMissingSeriesDays(line.points, appliedRange, sharedFillBounds)
+      : line.points;
+    if (filled.length > 0) {
+      filledLines.push({ ...line, points: filled });
+    }
+  }
+
+  const allSeriesForLabels: WidgetSeriesPoint[][] = [];
+  if (filledMainSeries) allSeriesForLabels.push(filledMainSeries);
+  for (const line of filledLines) allSeriesForLabels.push(line.points);
+  const labelCtx =
+    allSeriesForLabels.length > 0
+      ? computeDateLabelContext(allSeriesForLabels)
+      : undefined;
+
+  if (filledMainSeries) {
+    series = normalizeSeriesDateLabels(filledMainSeries, labelCtx);
+  }
+
+  let lines: WidgetLineSeries[] | undefined;
+  if (filledLines.length > 0) {
+    lines = filledLines.map((line) => {
+      const out: WidgetLineSeries = {
+        label: line.label,
+        series: normalizeSeriesDateLabels(line.points, labelCtx),
+      };
+      if (line.color) out.color = line.color;
+      if (line.dashed) out.dashed = true;
+      return out;
+    });
   }
 
   const rawChart = typeof obj.chart === "string" ? obj.chart.trim().toLowerCase() : "";
   let chart: WidgetChartType;
-  if (rawChart === "funnel") {
+  if (lines && lines.length > 0) {
+    chart = rawChart === "none" || rawChart === "kpi" ? "none" : "line";
+  } else if (rawChart === "funnel") {
     chart = "funnel";
   } else if (rawChart === "progress" || rawChart === "goal" || rawChart === "gauge") {
     chart = "progress";
   } else if (rawChart === "none" || rawChart === "kpi") {
     chart = "none";
-  } else if (rawChart === "line" || rawChart === "sparkline" || rawChart === "area") {
+  } else if (
+    rawChart === "line" ||
+    rawChart === "multi-line" ||
+    rawChart === "multiline" ||
+    rawChart === "sparkline" ||
+    rawChart === "area"
+  ) {
     chart = "line";
   } else if (rawChart === "bar") {
     // Upgrade legacy/naive 2-bar current-vs-target or funnel payloads to the right motif
@@ -822,6 +1050,24 @@ export const normalizeWidgetData = (
       );
     }
   }
+  if (!resolvedDelta && !series && lines && lines.length > 0 && chart === "line") {
+    const combined = buildCombinedLinesSeries(lines);
+    if (combined.length >= 2) {
+      const parsedVal = parseNumericFromMetricText(value);
+      const idx = findHeadlineSeriesIndex(value, combined);
+      if (
+        idx > 0 &&
+        parsedVal != null &&
+        Math.abs(combined[idx].value - parsedVal) <=
+          Math.max(0.01, Math.abs(combined[idx].value) * 0.005)
+      ) {
+        resolvedDelta = computePercentDelta(
+          combined[idx].value,
+          combined[idx - 1].value,
+        );
+      }
+    }
+  }
 
   let facts: Record<string, number> | undefined;
   if (obj.facts && typeof obj.facts === "object" && !Array.isArray(obj.facts)) {
@@ -845,6 +1091,7 @@ export const normalizeWidgetData = (
     linkLabel,
     chart,
     series,
+    ...(lines ? { lines } : {}),
     current,
     target,
     targetLabel,
@@ -859,12 +1106,15 @@ export const normalizeWidgetData = (
   };
 };
 
-const inferAggregation = (data: WidgetMetricData): WidgetAggregation => {
-  if (data.aggregation) return data.aggregation;
-  const series = data.series ?? [];
-  if (series.length === 0) return "last";
-  const headlineNum = parseNumericFromMetricText(data.value);
-  if (headlineNum == null) return "last";
+const inferAggregationForSeries = (
+  value: string,
+  series: WidgetSeriesPoint[],
+  explicit?: WidgetAggregation,
+): { aggregation: WidgetAggregation; matched: boolean } => {
+  if (explicit) return { aggregation: explicit, matched: true };
+  if (series.length === 0) return { aggregation: "last", matched: false };
+  const headlineNum = parseNumericFromMetricText(value);
+  if (headlineNum == null) return { aggregation: "last", matched: false };
 
   const lastComplete =
     series.length >= 2 && series[series.length - 1].partial
@@ -874,7 +1124,7 @@ const inferAggregation = (data: WidgetMetricData): WidgetAggregation => {
     Math.abs(headlineNum - lastComplete) <=
     Math.max(0.01, Math.abs(lastComplete) * 0.005)
   ) {
-    return "last";
+    return { aggregation: "last", matched: true };
   }
 
   const totalSum = series.reduce((acc, p) => acc + p.value, 0);
@@ -882,14 +1132,14 @@ const inferAggregation = (data: WidgetMetricData): WidgetAggregation => {
     Math.abs(headlineNum - totalSum) <=
     Math.max(0.01, Math.abs(totalSum) * 0.005)
   ) {
-    return "sum";
+    return { aggregation: "sum", matched: true };
   }
 
   const mean = totalSum / series.length;
   if (Math.abs(headlineNum - mean) <= Math.max(0.01, Math.abs(mean) * 0.005)) {
-    return "avg";
+    return { aggregation: "avg", matched: true };
   }
-  return "last";
+  return { aggregation: "last", matched: false };
 };
 
 const inferDisplayUnit = (data: WidgetMetricData): string | null => {
@@ -905,12 +1155,22 @@ const inferDisplayUnit = (data: WidgetMetricData): string | null => {
 export const getAvailableClientRanges = (
   series?: WidgetSeriesPoint[],
   explicitRanges?: WidgetRangePreset[],
+  lines?: WidgetLineSeries[],
 ): WidgetRangePreset[] => {
-  const dated = (series ?? [])
-    .map((pt) => (pt.date ? parseIsoDayUtcMs(pt.date) : null))
-    .filter((ms): ms is number => ms != null);
-  if (dated.length < 8) return [];
-  const spanDays = Math.round((Math.max(...dated) - Math.min(...dated)) / DAY_MS) + 1;
+  const uniqueDated = new Set<number>();
+  for (const pt of series ?? []) {
+    const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+    if (ms != null) uniqueDated.add(ms);
+  }
+  for (const line of lines ?? []) {
+    for (const pt of line.series) {
+      const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+      if (ms != null) uniqueDated.add(ms);
+    }
+  }
+  if (uniqueDated.size < 8) return [];
+  const allMs = Array.from(uniqueDated);
+  const spanDays = Math.round((Math.max(...allMs) - Math.min(...allMs)) / DAY_MS) + 1;
   if (spanDays <= 7) return [];
 
   if (explicitRanges && explicitRanges.length >= 2) {
@@ -934,22 +1194,24 @@ export const applyClientDateRange = (
   selection: WidgetRangeInput,
 ): WidgetMetricData => {
   const fullSeries = data.series ?? [];
-  if (fullSeries.length === 0) return data;
+  const fullLines = data.lines ?? [];
+  if (fullSeries.length === 0 && fullLines.length === 0) return data;
 
-  const dated = fullSeries
-    .map((pt, idx) => ({
-      pt,
-      idx,
-      ms: pt.date ? parseIsoDayUtcMs(pt.date) : null,
-    }))
-    .filter(
-      (x): x is { pt: WidgetSeriesPoint; idx: number; ms: number } =>
-        x.ms != null,
-    );
-  if (dated.length === 0) return data;
+  const allMs: number[] = [];
+  for (const pt of fullSeries) {
+    const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+    if (ms != null) allMs.push(ms);
+  }
+  for (const line of fullLines) {
+    for (const pt of line.series) {
+      const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+      if (ms != null) allMs.push(ms);
+    }
+  }
+  if (allMs.length === 0) return data;
 
-  const minMs = Math.min(...dated.map((d) => d.ms));
-  const maxMs = Math.max(...dated.map((d) => d.ms));
+  const minMs = Math.min(...allMs);
+  const maxMs = Math.max(...allMs);
   const isCustom = Boolean(selection.from?.trim() || selection.to?.trim());
 
   let startMs: number;
@@ -971,8 +1233,22 @@ export const applyClientDateRange = (
     presetLabel = selection.preset;
   }
 
-  const filteredItems = dated.filter((d) => d.ms >= startMs && d.ms <= endMs);
-  const filteredSeries = filteredItems.map((d) => d.pt);
+  const filterPoints = (pts: WidgetSeriesPoint[]): WidgetSeriesPoint[] =>
+    pts.filter((pt) => {
+      const ms = pt.date ? parseIsoDayUtcMs(pt.date) : null;
+      return ms != null && ms >= startMs && ms <= endMs;
+    });
+
+  const filteredSeries =
+    fullSeries.length > 0 ? filterPoints(fullSeries) : undefined;
+  const filteredLines =
+    fullLines.length > 0
+      ? fullLines.map((line) => ({
+          ...line,
+          series: filterPoints(line.series),
+        }))
+      : undefined;
+
   const appliedRange: WidgetAppliedRange = {
     preset: presetLabel,
     from: formatIsoDayUtc(startMs),
@@ -980,39 +1256,77 @@ export const applyClientDateRange = (
     days: Math.round((endMs - startMs) / DAY_MS) + 1,
   };
 
-  if (!isCustom && filteredSeries.length === fullSeries.length) {
+  const seriesUnchanged =
+    !filteredSeries || filteredSeries.length === fullSeries.length;
+  const linesUnchanged =
+    !filteredLines ||
+    filteredLines.every((line, i) => line.series.length === fullLines[i].series.length);
+
+  if (!isCustom && seriesUnchanged && linesUnchanged) {
     return { ...data, appliedRange };
   }
 
-  if (filteredSeries.length === 0) {
+  const aggSourceFull =
+    fullSeries.length > 0 ? fullSeries : buildCombinedLinesSeries(fullLines);
+  const aggSourceDated = aggSourceFull
+    .map((pt) => ({
+      pt,
+      ms: pt.date ? parseIsoDayUtcMs(pt.date) : null,
+    }))
+    .filter(
+      (x): x is { pt: WidgetSeriesPoint; ms: number } => x.ms != null,
+    );
+  const filteredAggItems = aggSourceDated.filter(
+    (d) => d.ms >= startMs && d.ms <= endMs,
+  );
+  const filteredAggSeries = filteredAggItems.map((d) => d.pt);
+
+  if (filteredAggSeries.length === 0) {
     return {
       ...data,
       value: "0",
       delta: null,
-      series: [],
+      ...(filteredSeries ? { series: [] } : {}),
+      ...(filteredLines ? { lines: filteredLines } : {}),
       appliedRange,
     };
   }
 
-  const agg = inferAggregation(data);
+  const { aggregation: agg, matched } = inferAggregationForSeries(
+    data.value,
+    aggSourceFull,
+    data.aggregation,
+  );
+  const shouldRecalcHeadline = fullSeries.length > 0 || matched;
+  if (!shouldRecalcHeadline) {
+    return {
+      ...data,
+      ...(filteredSeries ? { series: filteredSeries } : {}),
+      ...(filteredLines ? { lines: filteredLines } : {}),
+      appliedRange,
+    };
+  }
+
   const displayUnit = inferDisplayUnit(data);
   const spanDays = Math.round((endMs - startMs) / DAY_MS) + 1;
   const prevEndMs = startMs - DAY_MS;
   const prevStartMs = prevEndMs - (spanDays - 1) * DAY_MS;
-  const prevItems = dated.filter((d) => d.ms >= prevStartMs && d.ms <= prevEndMs);
+  const prevItems = aggSourceDated.filter(
+    (d) => d.ms >= prevStartMs && d.ms <= prevEndMs,
+  );
 
   let nextValueNum: number;
   let nextDelta: string | null = null;
 
   if (agg === "sum") {
-    nextValueNum = filteredSeries.reduce((acc, p) => acc + p.value, 0);
+    nextValueNum = filteredAggSeries.reduce((acc, p) => acc + p.value, 0);
     if (prevItems.length > 0 && prevStartMs >= minMs) {
       const prevSum = prevItems.reduce((acc, d) => acc + d.pt.value, 0);
       nextDelta = computePercentDelta(nextValueNum, prevSum);
     }
   } else if (agg === "avg") {
-    const nonPartial = filteredSeries.filter((p) => !p.partial);
-    const targetPts = nonPartial.length > 0 ? nonPartial : filteredSeries;
+    const nonPartial = filteredAggSeries.filter((p) => !p.partial);
+    const targetPts = nonPartial.length > 0 ? nonPartial : filteredAggSeries;
     nextValueNum =
       targetPts.reduce((acc, p) => acc + p.value, 0) / targetPts.length;
     if (prevItems.length > 0 && prevStartMs >= minMs) {
@@ -1029,17 +1343,17 @@ export const applyClientDateRange = (
     }
   } else {
     const latestComplete =
-      filteredSeries.length >= 2 &&
-      filteredSeries[filteredSeries.length - 1].partial
-        ? filteredSeries[filteredSeries.length - 2]
-        : filteredSeries[filteredSeries.length - 1];
+      filteredAggSeries.length >= 2 &&
+      filteredAggSeries[filteredAggSeries.length - 1].partial
+        ? filteredAggSeries[filteredAggSeries.length - 2]
+        : filteredAggSeries[filteredAggSeries.length - 1];
     nextValueNum = latestComplete.value;
-    const beforeRange = dated.filter((d) => d.ms < startMs);
+    const beforeRange = aggSourceDated.filter((d) => d.ms < startMs);
     const baseline =
       beforeRange.length > 0
         ? beforeRange[beforeRange.length - 1].pt
-        : filteredSeries.length > 1
-          ? filteredSeries[0]
+        : filteredAggSeries.length > 1
+          ? filteredAggSeries[0]
           : null;
     if (baseline && baseline !== latestComplete) {
       nextDelta = computePercentDelta(nextValueNum, baseline.value);
@@ -1050,7 +1364,8 @@ export const applyClientDateRange = (
     ...data,
     value: formatMetricValue(nextValueNum, displayUnit),
     delta: nextDelta,
-    series: filteredSeries,
+    ...(filteredSeries ? { series: filteredSeries } : {}),
+    ...(filteredLines ? { lines: filteredLines } : {}),
     appliedRange,
   };
 };
@@ -1247,9 +1562,11 @@ export const detectWidgetPayloadError = (
 
   const data = normalized ?? normalizeWidgetData(raw);
   const trimmedVal = data.value.trim();
+  const hasLines = Boolean(data.lines && data.lines.some((l) => l.series.length > 0));
   if (
     SOFT_ERROR_VALUE_RE.test(trimmedVal) &&
     (!data.series || data.series.length === 0) &&
+    !hasLines &&
     data.current == null &&
     data.target == null
   ) {

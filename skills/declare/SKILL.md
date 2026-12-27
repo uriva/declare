@@ -68,7 +68,7 @@ A project's single Markdown document is composed of wiki pages separated by `---
 - Pick the right `chart` motif (never use a generic 2-bar chart for a funnel or goal progress bar):
   - `chart: "funnel"` — conversion funnels (`series: [{ label, value, previousValue }]`)
   - `chart: "progress"` — current vs. target (`{ value, current, target, targetLabel, unit, chart: "progress" }`)
-  - `chart: "line"` — time-series trends over days (Y-axis starts at 0)
+  - `chart: "line"` — time-series trends over days (Y-axis starts at 0). Supports both single-line (`series: [...]`) and **multi-line** (`lines: [{ label, color?, dashed?, series: [...] }]`, up to 8 series with interactive legend, toggleable visibility, and unified day hover tooltip; optional `color`: `"neutral" | "blue" | "emerald" | "amber" | "violet" | "rose" | "cyan" | "orange"` or `#hex`, auto-assigned if omitted).
   - `chart: "bar"` — categorical comparisons across channels or cohorts (or daily counts)
   - `chart: "none"` — standalone KPI number when no visual adds clarity
 - **Day-by-day metrics by default (NEVER wait for a weekly cutoff):**

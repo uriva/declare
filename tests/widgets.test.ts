@@ -746,4 +746,126 @@ main = (range: string) => { return { value: "secret:" + range }; }
     expect(secretRes.value).toBe("secret:[redacted]");
     expect(secretRes.supportsServerRange).toBeUndefined();
   });
+
+  it("normalizes multi-line widgets, fills shared missing days, sanitizes colors, and zooms across all lines", () => {
+    const parsed = parseWidgetBlock(
+      JSON.stringify({
+        title: "WhatsApp Active Users (7d Rolling)",
+        value: "150",
+        fillMissingDays: true,
+        lines: [
+          {
+            label: "Israel",
+            color: "blue",
+            series: [
+              { date: "2026-12-10", value: 80 },
+              { date: "2026-12-12", value: 100 },
+            ],
+          },
+          {
+            label: "Germany",
+            color: "#10b981",
+            dashed: true,
+            series: [
+              { date: "2026-12-11", value: 30 },
+              { date: "2026-12-12", value: 50 },
+            ],
+          },
+          {
+            label: "Invalid Color",
+            color: "url(javascript:alert(1))",
+            series: [{ date: "2026-12-12", value: 0 }],
+          },
+        ],
+      }),
+    );
+
+    expect(parsed.kind).toBe("static");
+    if (parsed.kind === "static") {
+      expect(parsed.data.chart).toBe("line");
+      expect(parsed.data.lines).toHaveLength(3);
+      expect(parsed.data.lines?.[0].color).toBe("blue");
+      expect(parsed.data.lines?.[1].color).toBe("#10b981");
+      expect(parsed.data.lines?.[1].dashed).toBe(true);
+      expect(parsed.data.lines?.[2].color).toBeUndefined();
+      // Shared 3-day grid Dec 10..12 across all lines
+      expect(parsed.data.lines?.[0].series.map((p) => [p.date, p.value])).toEqual([
+        ["2026-12-10", 80],
+        ["2026-12-11", 0],
+        ["2026-12-12", 100],
+      ]);
+      expect(parsed.data.lines?.[1].series.map((p) => [p.date, p.value])).toEqual([
+        ["2026-12-10", 0],
+        ["2026-12-11", 30],
+        ["2026-12-12", 50],
+      ]);
+      // Only 3 unique dates across 3 lines -> must NOT show client range buttons
+      expect(
+        getAvailableClientRanges(parsed.data.series, parsed.data.ranges, parsed.data.lines),
+      ).toEqual([]);
+      // Combined total Dec 11 = 30 -> Dec 12 = 150 (+400%)
+      expect(parsed.data.delta).toBe("+400%");
+    }
+
+    // Multi-line client-side zooming across 35 days
+    const startMs = Date.UTC(2026, 10, 1);
+    const makeLine = (offset: number) =>
+      Array.from({ length: 35 }, (_, i) => {
+        const iso = new Date(startMs + i * 86_400_000).toISOString().slice(0, 10);
+        return { date: iso, value: i < 28 ? 10 + offset : 20 + offset };
+      });
+    const multiZoom = normalizeWidgetData({
+      title: "Active Users by Country",
+      value: "45",
+      aggregation: "last",
+      lines: [
+        { label: "Israel", series: makeLine(5) },
+        { label: "Germany", series: makeLine(0) },
+      ],
+    });
+    expect(
+      getAvailableClientRanges(multiZoom.series, multiZoom.ranges, multiZoom.lines),
+    ).toEqual(["7d", "30d"]);
+    const zoomed7 = applyClientDateRange(multiZoom, { preset: "7d" });
+    expect(zoomed7.lines?.[0].series).toHaveLength(7);
+    expect(zoomed7.lines?.[1].series).toHaveLength(7);
+    expect(zoomed7.value).toBe("45");
+    expect(zoomed7.delta).toBe("+80%");
+  });
+
+  it("executes a live Safescript multi-line widget and scrubs secrets from line labels", async () => {
+    const code = `
+// title: Users by Country
+// secrets: ph=POSTHOG_KEY
+// ranges: 7d, 30d
+// defaultRange: 7d
+main = (ph: string, range: any) => {
+  return {
+    value: "42",
+    chart: "line",
+    fillMissingDays: true,
+    lines: [
+      { label: "Israel " + ph, color: "blue", series: [{ date: range.to, value: 30 }] },
+      { label: "Germany", color: "emerald", series: [{ date: range.to, value: 12 }] }
+    ]
+  };
+}
+`;
+    const fixedNow = Date.UTC(2026, 11, 18, 12, 0, 0);
+    const res = await executeSafescriptWidget({
+      code,
+      vaultSecrets: [
+        { name: "POSTHOG_KEY", value: "phx_secret_multi", hosts: ["us.posthog.com"] },
+      ],
+      range: { preset: "7d" },
+      nowMs: fixedNow,
+    });
+    expect(res.chart).toBe("line");
+    expect(res.lines).toHaveLength(2);
+    expect(res.lines?.[0].label).toBe("Israel [redacted]");
+    expect(res.lines?.[0].series).toHaveLength(7);
+    expect(res.lines?.[1].series).toHaveLength(7);
+    expect(JSON.stringify(res)).not.toContain("phx_secret_multi");
+    expect(detectWidgetPayloadError(res, res)).toBeNull();
+  });
 });
