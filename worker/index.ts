@@ -74,6 +74,7 @@ import {
   isAllowedForHumanToken,
   listActiveProjectLocks,
   listConnectedAgentWatchers,
+  listConnectedAgentWatchersByProjectIds,
   listProjectSchedules,
   listProjectWebhooks,
   resolveApiToken,
@@ -1497,21 +1498,27 @@ app.get("/api/projects", async (c) => {
   const rawProjects = tokenProjectId
     ? allProjects.filter((p) => p.id === tokenProjectId)
     : allProjects;
-  const usageByProject = await getUsageByProjectIds(
-    c.env.DB,
-    rawProjects.map((p) => p.id),
-  );
+  const projectIds = rawProjects.map((p) => p.id);
+  const [usageByProject, watcherByProject] = await Promise.all([
+    getUsageByProjectIds(c.env.DB, projectIds),
+    listConnectedAgentWatchersByProjectIds(c.env.DB, projectIds),
+  ]);
   const projects = rawProjects.map((p) => {
     const u = usageByProject.get(p.id);
-    if (!u) return p;
+    const activeWatcher = watcherByProject.get(p.id) ?? null;
     return {
       ...p,
-      usage24hTokens: u.usage24hTokens,
-      usage7dTokens: u.usage7dTokens,
-      usageTotalTokens: u.usageTotalTokens,
-      usage24hUncachedTokens: u.usage24hUncachedTokens,
-      usage7dUncachedTokens: u.usage7dUncachedTokens,
-      usageTotalUncachedTokens: u.usageTotalUncachedTokens,
+      activeWatcher,
+      ...(u
+        ? {
+            usage24hTokens: u.usage24hTokens,
+            usage7dTokens: u.usage7dTokens,
+            usageTotalTokens: u.usageTotalTokens,
+            usage24hUncachedTokens: u.usage24hUncachedTokens,
+            usage7dUncachedTokens: u.usage7dUncachedTokens,
+            usageTotalUncachedTokens: u.usageTotalUncachedTokens,
+          }
+        : {}),
     };
   });
   const assignedIssues = tokenProjectId

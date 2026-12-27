@@ -26,19 +26,21 @@ import type {
   ProjectLock,
   ProjectMemberRole,
   ProjectSchedule,
+  ProjectSummary,
   ProjectWebhook,
 } from "../types";
 
 type ModalView = "choose" | "orchestrator" | "user-api" | "manage";
 
 interface ConnectAgentModalProps {
-  project: Project;
+  project?: Project | null;
+  projects?: ProjectSummary[];
   viewerRole?: ProjectMemberRole;
-  locks: ProjectLock[];
-  connectedWatchers: AgentWatcher[];
+  locks?: ProjectLock[];
+  connectedWatchers?: AgentWatcher[];
   checkingConnection?: boolean;
-  webhooks: ProjectWebhook[];
-  schedules: ProjectSchedule[];
+  webhooks?: ProjectWebhook[];
+  schedules?: ProjectSchedule[];
   onClose: () => void;
   onChanged: () => void;
 }
@@ -105,13 +107,14 @@ const CommandRow = ({
 );
 
 export const ConnectAgentModal = ({
-  project,
+  project = null,
+  projects = [],
   viewerRole = "admin",
-  locks,
-  connectedWatchers,
+  locks = [],
+  connectedWatchers = [],
   checkingConnection = false,
-  webhooks,
-  schedules,
+  webhooks = [],
+  schedules = [],
   onClose,
   onChanged,
 }: ConnectAgentModalProps) => {
@@ -138,14 +141,14 @@ export const ConnectAgentModal = ({
   const loadTokens = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.listTokens(project.id);
+      const res = await api.listTokens(project?.id);
       setTokens(res.tokens);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load tokens");
     } finally {
       setLoading(false);
     }
-  }, [project.id]);
+  }, [project?.id]);
 
   useEffect(() => {
     void loadTokens();
@@ -211,6 +214,7 @@ export const ConnectAgentModal = ({
   };
 
   const handleReleaseLock = async (scope: string) => {
+    if (!project) return;
     try {
       await api.releaseLock(project.id, scope);
       onChanged();
@@ -220,6 +224,7 @@ export const ConnectAgentModal = ({
   };
 
   const handleDeleteWebhook = async (webhookId: string) => {
+    if (!project) return;
     try {
       await api.deleteWebhook(project.id, webhookId);
       onChanged();
@@ -229,6 +234,7 @@ export const ConnectAgentModal = ({
   };
 
   const handleDeleteSchedule = async (scheduleId: string) => {
+    if (!project) return;
     try {
       await api.deleteSchedule(project.id, scheduleId);
       onChanged();
@@ -240,12 +246,22 @@ export const ConnectAgentModal = ({
   const installCmd =
     installOs === "windows"
       ? `irm ${origin}/install.ps1 | iex`
-      : `curl -fsSL ${origin}/install.sh | sh`;
+      : `curl -fsSL ${origin}/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"`;
   const loginCmd = `dcl login --url ${origin} --token ${newToken ?? "<YOUR_TOKEN>"}`;
   const watchCmd = "dcl watch";
   const allOrchestratorCmds = [installCmd, loginCmd, watchCmd].join("\n");
   const humanDocsUrl = `${origin}/llms-human.txt`;
-  const humanCurlCmd = `curl -s -H "Authorization: Bearer ${newToken ?? "<YOUR_TOKEN>"}" ${origin}/api/projects/${project.id}/state`;
+  const humanCurlCmd = project
+    ? `curl -s -H "Authorization: Bearer ${newToken ?? "<YOUR_TOKEN>"}" ${origin}/api/projects/${project.id}/state`
+    : `curl -s -H "Authorization: Bearer ${newToken ?? "<YOUR_TOKEN>"}" ${origin}/api/projects`;
+
+  const adminActiveProjects = projects.filter(
+    (p) => p.status === "active" && p.viewerRole === "admin",
+  );
+  const connectedAdminCount = adminActiveProjects.filter(
+    (p) => Boolean(p.activeWatcher),
+  ).length;
+  const isProjectAdmin = !project || viewerRole === "admin";
 
   const manageSummaryParts = [
     tokens.length > 0
@@ -358,26 +374,42 @@ export const ConnectAgentModal = ({
                   Connect agent &amp; API
                 </h2>
                 <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                  {connectedWatchers.length > 0 ? (
+                  {project ? (
+                    connectedWatchers.length > 0 ? (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-emerald-500" />
+                        <span className="truncate text-emerald-700 dark:text-emerald-300">
+                          Claire connected on {project.name} (
+                          {connectedWatchers.map((w) => w.label).join(", ")})
+                        </span>
+                      </>
+                    ) : checkingConnection ? (
+                      <>
+                        <Loader2
+                          className="w-3 h-3 animate-spin text-neutral-400 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Checking for connected agent…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-500" />
+                        <span>No orchestrator connected to {project.name}</span>
+                      </>
+                    )
+                  ) : connectedAdminCount > 0 ? (
                     <>
                       <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-emerald-500" />
                       <span className="truncate text-emerald-700 dark:text-emerald-300">
-                        Claire connected (
-                        {connectedWatchers.map((w) => w.label).join(", ")})
+                        Orchestrator active on {connectedAdminCount} of{" "}
+                        {adminActiveProjects.length}{" "}
+                        {adminActiveProjects.length === 1 ? "project" : "projects"}
                       </span>
-                    </>
-                  ) : checkingConnection ? (
-                    <>
-                      <Loader2
-                        className="w-3 h-3 animate-spin text-neutral-400 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>Checking for connected agent…</span>
                     </>
                   ) : (
                     <>
                       <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-500" />
-                      <span>No orchestrator connected</span>
+                      <span>Account-wide agent &amp; API connections</span>
                     </>
                   )}
                 </div>
@@ -437,6 +469,9 @@ export const ConnectAgentModal = ({
                         <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
                           Connect an orchestrator (Claire)
                         </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
+                          account-wide
+                        </span>
                         {connectedWatchers.length > 0 && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
@@ -445,11 +480,18 @@ export const ConnectAgentModal = ({
                         )}
                       </div>
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                        Run the project&apos;s autonomous coordinator on your machine via CLI (
+                        Connect once on your machine via CLI (
                         <code className="font-mono">dcl watch</code>) using your own AI
-                        coding subscription. Works issues, updates docs, and manages Vault,
-                        webhooks, and schedules.
+                        coding subscription. Each run lets you choose your harness, model,
+                        and whether to activate it on all your projects or specific ones.
                       </p>
+                      {project && viewerRole === "member" && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300/90 leading-relaxed pt-0.5">
+                          You&apos;re a collaborator on {project.name} — only project admins
+                          can attach an orchestrator to it. Your orchestrator will only run
+                          on projects you admin.
+                        </p>
+                      )}
                     </div>
                     <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 mt-1 shrink-0 transition-colors" />
                   </div>
@@ -511,9 +553,9 @@ export const ConnectAgentModal = ({
                 renderCreateStep({
                   scope: "agent",
                   defaultName: "Claire orchestrator",
-                  placeholder: "e.g. MacBook Antigravity",
+                  placeholder: "e.g. MacBook Pro",
                   prompt:
-                    "Create an orchestrator token to connect dcl watch on your machine.",
+                    "Create an account-wide orchestrator token for your machine. When you run dcl watch, you'll choose your harness, model, and which of your projects to activate.",
                   existingHint: "Already have a token? Show setup commands",
                 })
               ) : (
@@ -608,20 +650,38 @@ export const ConnectAgentModal = ({
                             bun
                           </a>{" "}
                           automatically if needed.{" "}
-                          <code className="font-mono">dcl watch</code> connects to all
-                          active projects and auto-detects{" "}
+                          <code className="font-mono">dcl watch</code> opens a menu to
+                          choose your harness (
                           <code className="font-mono">agy</code>,{" "}
                           <code className="font-mono">claude</code>,{" "}
                           <code className="font-mono">codex</code>,{" "}
                           <code className="font-mono">gemini</code>,{" "}
                           <code className="font-mono">opencode</code>, or{" "}
-                          <code className="font-mono">t3</code>.
+                          <code className="font-mono">t3</code>), model, and whether to
+                          watch all your admin projects or specific ones.
                         </p>
                         <p>
-                          Pass <code className="font-mono">--project {project.id}</code>{" "}
-                          to watch only this project, or{" "}
-                          <code className="font-mono">--takeover</code> to move the single
-                          active watcher to a new machine.
+                          For scripts or non-interactive use, pass{" "}
+                          <code className="font-mono">--harness</code>,{" "}
+                          <code className="font-mono">--model</code>,{" "}
+                          <code className="font-mono">--all</code>
+                          {project ? (
+                            <>
+                              {" "}
+                              or{" "}
+                              <code className="font-mono">
+                                --project {project.id}
+                              </code>
+                            </>
+                          ) : (
+                            <>
+                              {" "}
+                              or{" "}
+                              <code className="font-mono">--projects p1,p2</code>
+                            </>
+                          )}
+                          , and <code className="font-mono">--takeover</code> to move
+                          the active watcher from another machine.
                         </p>
                         <p className="flex items-center gap-3 font-mono">
                           <a
@@ -821,14 +881,16 @@ export const ConnectAgentModal = ({
                                 {wh.tokenPrefix}… · {wh.triggerCount} hits
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteWebhook(wh.id)}
-                              aria-label={`Delete webhook ${wh.name}`}
-                              className="p-1 text-neutral-400 hover:text-red-500 cursor-pointer shrink-0"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isProjectAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteWebhook(wh.id)}
+                                aria-label={`Delete webhook ${wh.name}`}
+                                className="p-1 text-neutral-400 hover:text-red-500 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -858,14 +920,16 @@ export const ConnectAgentModal = ({
                                   : `every ${sch.intervalMinutes}m`}
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteSchedule(sch.id)}
-                              aria-label={`Delete schedule ${sch.name}`}
-                              className="p-1 text-neutral-400 hover:text-red-500 cursor-pointer shrink-0"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {isProjectAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteSchedule(sch.id)}
+                                aria-label={`Delete schedule ${sch.name}`}
+                                className="p-1 text-neutral-400 hover:text-red-500 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -894,13 +958,15 @@ export const ConnectAgentModal = ({
                                 {lock.note ? ` · ${lock.note}` : ""}
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleReleaseLock(lock.scope)}
-                              className="text-[11px] font-mono text-neutral-400 hover:text-red-500 cursor-pointer shrink-0"
-                            >
-                              Release
-                            </button>
+                            {isProjectAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => void handleReleaseLock(lock.scope)}
+                                className="text-[11px] font-mono text-neutral-400 hover:text-red-500 cursor-pointer shrink-0"
+                              >
+                                Release
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>

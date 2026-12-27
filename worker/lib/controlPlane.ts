@@ -1502,6 +1502,44 @@ export const listConnectedAgentWatchers = async (
   ];
 };
 
+export const listConnectedAgentWatchersByProjectIds = async (
+  db: D1Database,
+  projectIds: string[],
+  now = Date.now(),
+  ttlMs = WATCHER_ONLINE_TTL_MS,
+): Promise<Map<string, AgentWatcher>> => {
+  const result = new Map<string, AgentWatcher>();
+  if (projectIds.length === 0) return result;
+  const uniqueIds = Array.from(new Set(projectIds));
+  const cutoff = now - ttlMs;
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  const { results } = await db
+    .prepare(
+      `SELECT project_id, active_watcher_id, active_watcher_label, connected_at, last_seen_at
+       FROM project_agent_state
+       WHERE project_id IN (${placeholders})
+         AND active_watcher_id IS NOT NULL
+         AND last_seen_at >= ?`,
+    )
+    .bind(...uniqueIds, cutoff)
+    .all();
+  for (const row of results ?? []) {
+    const projectId = String(row.project_id ?? "");
+    const watcherId = String(row.active_watcher_id ?? "");
+    const lastSeenAt = Number(row.last_seen_at ?? 0);
+    if (!projectId || !watcherId || !Number.isFinite(lastSeenAt)) continue;
+    result.set(projectId, {
+      projectId,
+      watcherId,
+      label: String(row.active_watcher_label || "claire"),
+      connectedAt:
+        row.connected_at != null ? Number(row.connected_at) : lastSeenAt,
+      lastSeenAt,
+    });
+  }
+  return result;
+};
+
 const sanitizeInstallerVersion = (version?: string | null): string =>
   (version ?? "").replace(/["`$\\\r\n]+/g, "").trim();
 
@@ -1649,7 +1687,7 @@ echo ""
 echo "Next steps:"
 echo "  dcl --help"
 echo "  dcl login --url \$BASE_URL --token <YOUR_TOKEN>"
-echo "  dcl watch"
+echo "  dcl watch   # interactive menu to choose harness, model, and projects"
 `;
 };
 
@@ -1747,7 +1785,7 @@ Write-Host ""
 Write-Host "Next steps:"
 Write-Host "  dcl --help"
 Write-Host "  dcl login --url $BaseUrl --token <YOUR_TOKEN>"
-Write-Host "  dcl watch"
+Write-Host "  dcl watch   # interactive menu to choose harness, model, and projects"
 `;
 };
 

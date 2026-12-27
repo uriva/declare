@@ -190,6 +190,7 @@ export interface ProjectSummary extends Project {
   humanIssuesCount: number;
   unreadIssuesCount: number;
   viewerRole: ProjectMemberRole;
+  activeWatcher?: AgentWatcher | null;
   usage24hTokens?: number;
   usage7dTokens?: number;
   usageTotalTokens?: number;

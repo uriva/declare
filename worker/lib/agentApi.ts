@@ -1269,6 +1269,27 @@ export const registerControlPlaneRoutes = (
   app: DeclareApp,
   deps: ControlPlaneDeps,
 ) => {
+  const requireProjectAdmin = async (
+    c: AppContext,
+    projectId: string,
+    message = "Only project admins can connect an orchestrator or manage agent automation.",
+  ) => {
+    const access = await deps.getProjectAccess(c, projectId);
+    if (!access) {
+      return {
+        ok: false as const,
+        response: c.json({ error: "Project not found" }, 404),
+      };
+    }
+    if (access.role !== "admin") {
+      return {
+        ok: false as const,
+        response: c.json({ error: message, code: "admin_required" }, 403),
+      };
+    }
+    return { ok: true as const, access };
+  };
+
   // --- API Tokens (CLI & external agents) ---
   app.get("/api/tokens", async (c) => {
     const projectId = c.req.query("projectId") || null;
@@ -1348,16 +1369,17 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/agent/:action", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    return handleAgentAction(c, deps, access.project, c.req.param("action"), body);
+    return handleAgentAction(c, deps, admin.access.project, c.req.param("action"), body);
   });
 
   // --- External Event Log Injection (quiet by default; optional wake) ---
   app.post("/api/projects/:id/events", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     if (access.project.status === "killed") {
       return c.json({ error: "Cannot log events to a killed project." }, 400);
     }
@@ -1440,8 +1462,13 @@ export const registerControlPlaneRoutes = (
 
   // --- Unified Wake Events (JSON poll, server-side ack cursor, single-agent SSE stream) ---
   app.get("/api/projects/:id/events/wake", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can connect an orchestrator to this project.",
+    );
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const agentState = await getProjectAgentState(c.env.DB, access.project.id);
     const afterParam = c.req.query("afterId");
     const afterId =
@@ -1457,8 +1484,13 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/events/ack", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can connect an orchestrator to this project.",
+    );
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       eventId?: number;
       turnFinished?: boolean;
@@ -1484,8 +1516,13 @@ export const registerControlPlaneRoutes = (
   });
 
   app.get("/api/projects/:id/events/stream", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can connect an orchestrator to this project.",
+    );
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     if (access.project.status !== "active") {
       return c.json(
         {
@@ -1631,9 +1668,13 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/events/disconnect", async (c) => {
-    const projectId = c.req.param("id");
-    const access = await deps.getProjectAccess(c, projectId);
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can disconnect an orchestrator on this project.",
+    );
+    if (!admin.ok) return admin.response;
+    const projectId = admin.access.project.id;
     const body = (await c.req.json().catch(() => ({}))) as { watcherId?: string };
     const watcherId = String(body.watcherId ?? "").trim();
     if (!watcherId) {
@@ -1659,8 +1700,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/locks/acquire", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       scope?: string;
       owner?: string;
@@ -1702,8 +1744,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/locks/renew", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       scope?: string;
       owner?: string;
@@ -1743,8 +1786,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/locks/release", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       scope?: string;
       owner?: string;
@@ -1772,8 +1816,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.delete("/api/projects/:id/locks/:scope", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const owner = c.req.query("owner") || c.req.header("x-declare-agent") || null;
     const force = parseBoolFlag(c.req.query("force"));
     try {
@@ -1801,8 +1846,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/webhooks", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       filterCode?: string | null;
@@ -1840,8 +1886,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.patch("/api/projects/:id/webhooks/:webhookId", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       filterCode?: string | null;
@@ -1881,8 +1928,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.delete("/api/projects/:id/webhooks/:webhookId", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const deleted = await deleteProjectWebhook(
       c.env.DB,
       access.project.id,
@@ -2087,8 +2135,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/schedules", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       prompt?: string;
@@ -2147,8 +2196,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.delete("/api/projects/:id/schedules/:scheduleId", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const deleted = await deleteProjectSchedule(
       c.env.DB,
       access.project.id,
@@ -2177,8 +2227,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/vault/refresh", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     if (access.project.status !== "active") {
       return c.json(
         {
@@ -2220,8 +2271,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/vault/proxy", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     if (access.project.status !== "active") {
       return c.json(
         {
@@ -2486,8 +2538,9 @@ export const registerControlPlaneRoutes = (
   });
 
   app.post("/api/projects/:id/usage", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
     const body = (await c.req.json().catch(() => null)) as {
       harness?: string;
       model?: string | null;

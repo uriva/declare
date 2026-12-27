@@ -2840,34 +2840,6 @@ export const App = () => {
         <div className="hidden sm:flex items-center gap-1.5 shrink-0">
           {project && (
             <>
-              <button
-                type="button"
-                onClick={() => setShowConnectAgentModal(true)}
-                className="relative p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
-                title={
-                  (activeDetail?.connectedWatchers?.length ?? 0) > 0
-                    ? `Agent connected (${activeDetail!.connectedWatchers!.map((w) => w.label).join(", ")})`
-                    : isWaitingForWatcher
-                      ? "Checking for connected agent…"
-                      : "No agent connected — click to connect"
-                }
-                aria-label="Connect agent"
-              >
-                <Terminal className="w-4 h-4" />
-                {project.status === "active" && activeDetail && (
-                  <span
-                    aria-hidden="true"
-                    className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                      (activeDetail.connectedWatchers?.length ?? 0) > 0
-                        ? "bg-emerald-500"
-                        : isWaitingForWatcher
-                          ? "bg-neutral-400 animate-pulse"
-                          : "bg-amber-500"
-                    }`}
-                  />
-                )}
-              </button>
-
               {detail && (
                 <>
                   <button
@@ -2926,6 +2898,53 @@ export const App = () => {
               />
             </>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowConnectAgentModal(true)}
+            className="relative p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+            title={
+              project
+                ? (activeDetail?.connectedWatchers?.length ?? 0) > 0
+                  ? `Agent connected (${activeDetail!.connectedWatchers!.map((w) => w.label).join(", ")})`
+                  : isWaitingForWatcher
+                    ? "Checking for connected agent…"
+                    : "Connect agent & API"
+                : "Connect agent & API"
+            }
+            aria-label="Connect agent & API"
+          >
+            <Terminal className="w-4 h-4" />
+            {project && project.status === "active" && activeDetail ? (
+              <span
+                aria-hidden="true"
+                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                  (activeDetail.connectedWatchers?.length ?? 0) > 0
+                    ? "bg-emerald-500"
+                    : isWaitingForWatcher
+                      ? "bg-neutral-400 animate-pulse"
+                      : "bg-amber-500"
+                }`}
+              />
+            ) : !project &&
+              projects.some(
+                (p) => p.status === "active" && p.viewerRole === "admin",
+              ) ? (
+              <span
+                aria-hidden="true"
+                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                  projects.some(
+                    (p) =>
+                      p.status === "active" &&
+                      p.viewerRole === "admin" &&
+                      Boolean(p.activeWatcher),
+                  )
+                    ? "bg-emerald-500"
+                    : "bg-amber-500"
+                }`}
+              />
+            ) : null}
+          </button>
 
           <a
             href={ASSIGNED_ISSUES_PATH}
@@ -3087,6 +3106,53 @@ export const App = () => {
 
         {/* Mobile quick actions + bottom action sheet */}
         <div className="flex items-center gap-0.5 sm:hidden shrink-0 -mr-1.5">
+          <button
+            type="button"
+            onClick={() => setShowConnectAgentModal(true)}
+            className="relative p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+            title={
+              project
+                ? (activeDetail?.connectedWatchers?.length ?? 0) > 0
+                  ? `Agent connected (${activeDetail!.connectedWatchers!.map((w) => w.label).join(", ")})`
+                  : isWaitingForWatcher
+                    ? "Checking for connected agent…"
+                    : "Connect agent & API"
+                : "Connect agent & API"
+            }
+            aria-label="Connect agent & API"
+          >
+            <Terminal className="w-4 h-4" />
+            {project && project.status === "active" && activeDetail ? (
+              <span
+                aria-hidden="true"
+                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                  (activeDetail.connectedWatchers?.length ?? 0) > 0
+                    ? "bg-emerald-500"
+                    : isWaitingForWatcher
+                      ? "bg-neutral-400 animate-pulse"
+                      : "bg-amber-500"
+                }`}
+              />
+            ) : !project &&
+              projects.some(
+                (p) => p.status === "active" && p.viewerRole === "admin",
+              ) ? (
+              <span
+                aria-hidden="true"
+                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                  projects.some(
+                    (p) =>
+                      p.status === "active" &&
+                      p.viewerRole === "admin" &&
+                      Boolean(p.activeWatcher),
+                  )
+                    ? "bg-emerald-500"
+                    : "bg-amber-500"
+                }`}
+              />
+            ) : null}
+          </button>
+
           <a
             href={ASSIGNED_ISSUES_PATH}
             onClick={(e) => {
@@ -3309,20 +3375,18 @@ export const App = () => {
                     </button>
                   )}
 
-                  {project && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowMobileMenu(false);
-                        setShowConnectAgentModal(true);
-                      }}
-                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
-                    >
-                      <Terminal className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
-                      <span>Connect agent &amp; API</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setShowConnectAgentModal(true);
+                    }}
+                    className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                  >
+                    <Terminal className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                    <span>Connect agent &amp; API</span>
+                  </button>
 
                   {billingStatus?.stripeConfigured && (
                     <button
@@ -3502,15 +3566,19 @@ export const App = () => {
           <div className="px-4 py-2 bg-amber-50/70 dark:bg-amber-950/20 border-b border-amber-200/80 dark:border-amber-900/50 flex items-center justify-center gap-3 text-xs flex-wrap shrink-0">
             <span className="inline-flex items-center gap-2 text-amber-900 dark:text-amber-200">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-              No agent is currently connected — edits and replies will queue until you connect one.
+              {isProjectAdmin
+                ? "No agent is currently connected — edits and replies will queue until you connect one."
+                : "No orchestrator is connected to this project yet — edits and replies will queue for the project admin's agent."}
             </span>
-            <button
-              type="button"
-              onClick={() => setShowConnectAgentModal(true)}
-              className="px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 active:scale-95 transition-[opacity,transform] cursor-pointer shrink-0"
-            >
-              Connect agent
-            </button>
+            {isProjectAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowConnectAgentModal(true)}
+                className="px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 active:scale-95 transition-[opacity,transform] cursor-pointer shrink-0"
+              >
+                Connect agent
+              </button>
+            )}
           </div>
         ))}
 
@@ -4406,17 +4474,21 @@ export const App = () => {
         />
       )}
 
-      {showConnectAgentModal && project && (
+      {showConnectAgentModal && (
         <ConnectAgentModal
           project={project}
+          projects={projects}
           viewerRole={detail?.viewerRole ?? "admin"}
-          locks={detail?.locks ?? []}
-          connectedWatchers={detail?.connectedWatchers ?? []}
-          checkingConnection={isWaitingForWatcher}
-          webhooks={detail?.webhooks ?? []}
-          schedules={detail?.schedules ?? []}
+          locks={project ? (detail?.locks ?? []) : []}
+          connectedWatchers={project ? (detail?.connectedWatchers ?? []) : []}
+          checkingConnection={project ? isWaitingForWatcher : false}
+          webhooks={project ? (detail?.webhooks ?? []) : []}
+          schedules={project ? (detail?.schedules ?? []) : []}
           onClose={() => setShowConnectAgentModal(false)}
-          onChanged={() => void loadDetail(project.id, false)}
+          onChanged={() => {
+            if (project) void loadDetail(project.id, false);
+            void loadProjects().catch(() => {});
+          }}
         />
       )}
 

@@ -29,6 +29,10 @@ interface CliConfig {
   url: string;
   token: string;
   defaultProjectId?: string;
+  lastHarness?: SupportedHarness;
+  lastModels?: Record<string, string>;
+  lastProjectScope?: "all" | "selected";
+  lastProjectIds?: string[];
 }
 
 export interface WatchProjectState {
@@ -1335,12 +1339,18 @@ export const buildHarnessInvocation = (opts: {
 
 const MODEL_LIST_HARNESSES = new Set<SupportedHarness>(["agy", "opencode"]);
 
-export const parseAvailableModels = (
+export interface ModelMenuEntry {
+  id: string;
+  label: string;
+  hint?: string;
+}
+
+export const parseAvailableModelEntries = (
   harness: SupportedHarness,
   stdout: string,
-): string[] => {
+): ModelMenuEntry[] => {
   if (!MODEL_LIST_HARNESSES.has(harness)) return [];
-  const models: string[] = [];
+  const entries: ModelMenuEntry[] = [];
   const seen = new Set<string>();
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -1348,22 +1358,113 @@ export const parseAvailableModels = (
     if (harness === "agy") {
       // `agy models` outputs `<id>\t<Display Name>` (or whitespace-separated columns)
       if (/^fetching\b/i.test(line)) continue;
-      const id = line.split(/\s+/)[0];
+      const parts = line.split(/\t+/);
+      const id = (parts[0] ?? "").trim().split(/\s+/)[0];
       if (!id || id.includes(":") || !/^[a-z0-9][a-z0-9._:/-]*$/i.test(id)) continue;
+      const displayName =
+        parts.length > 1
+          ? parts.slice(1).join(" ").trim()
+          : line.slice(id.length).trim();
       if (!seen.has(id)) {
         seen.add(id);
-        models.push(id);
+        entries.push({
+          id,
+          label: displayName || id,
+          ...(displayName && displayName !== id ? { hint: id } : {}),
+        });
       }
     } else if (harness === "opencode") {
       const id = line.split(/\s+/)[0];
       if (!id || !id.includes("/")) continue;
       if (!seen.has(id)) {
         seen.add(id);
-        models.push(id);
+        entries.push({ id, label: id });
       }
     }
   }
-  return models;
+  return entries;
+};
+
+export const parseAvailableModels = (
+  harness: SupportedHarness,
+  stdout: string,
+): string[] => parseAvailableModelEntries(harness, stdout).map((e) => e.id);
+
+export const CURATED_HARNESS_MODELS: Partial<
+  Record<SupportedHarness, ReadonlyArray<ModelMenuEntry>>
+> = {
+  claude: [
+    { id: "opus", label: "opus", hint: "Claude Opus — most capable" },
+    { id: "sonnet", label: "sonnet", hint: "Claude Sonnet — fast & balanced" },
+    { id: "haiku", label: "haiku", hint: "Claude Haiku — fastest & lightest" },
+  ],
+  codex: [
+    { id: "gpt-5.4", label: "gpt-5.4", hint: "Flagship reasoning & coding" },
+    { id: "gpt-5.3-codex", label: "gpt-5.3-codex", hint: "Codex-optimized" },
+    { id: "gpt-5.4-mini", label: "gpt-5.4-mini", hint: "Faster, lighter" },
+  ],
+  gemini: [
+    { id: "gemini-2.5-pro", label: "gemini-2.5-pro", hint: "Most capable" },
+    { id: "gemini-2.5-flash", label: "gemini-2.5-flash", hint: "Fast & efficient" },
+  ],
+};
+
+export const HARNESS_SUPPORTS_MODEL = new Set<SupportedHarness>([
+  "agy",
+  "claude",
+  "codex",
+  "gemini",
+  "opencode",
+]);
+
+export const MODEL_CHOICE_DEFAULT = "";
+export const MODEL_CHOICE_CUSTOM = "__custom__";
+
+export const buildModelMenuChoices = (
+  harness: SupportedHarness,
+  liveModels: ModelMenuEntry[] | null,
+  lastModel?: string,
+): Array<{ value: string; label: string; hint?: string }> => {
+  const choices: Array<{ value: string; label: string; hint?: string }> = [
+    {
+      value: MODEL_CHOICE_DEFAULT,
+      label: "Use harness default",
+      hint: `let ${harness} pick its default model`,
+    },
+  ];
+  const seen = new Set<string>([MODEL_CHOICE_DEFAULT]);
+  const source =
+    liveModels && liveModels.length > 0
+      ? liveModels
+      : (CURATED_HARNESS_MODELS[harness] ?? []);
+
+  const trimmedLast = (lastModel ?? "").trim();
+  if (trimmedLast && !source.some((m) => m.id === trimmedLast)) {
+    seen.add(trimmedLast);
+    choices.push({
+      value: trimmedLast,
+      label: trimmedLast,
+      hint: "last used",
+    });
+  }
+
+  for (const entry of source) {
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    choices.push({
+      value: entry.id,
+      label: entry.label,
+      ...(entry.hint ? { hint: entry.hint } : {}),
+    });
+  }
+
+  choices.push({
+    value: MODEL_CHOICE_CUSTOM,
+    label: "Custom model…",
+    hint: "enter any model ID manually",
+  });
+
+  return choices;
 };
 
 export const suggestModels = (
@@ -1420,16 +1521,16 @@ export const validateWatchModel = (
   return lines.join("\n");
 };
 
-const listAvailableModels = async (
+const listAvailableModelEntries = async (
   harness: SupportedHarness,
   timeoutMs = 8_000,
-): Promise<string[] | null> => {
+): Promise<ModelMenuEntry[] | null> => {
   if (!MODEL_LIST_HARNESSES.has(harness)) return null;
   const resolvedBin = findExecutable(harness) ?? harness;
   return new Promise((resolvePromise) => {
     let stdout = "";
     let settled = false;
-    const finish = (result: string[] | null) => {
+    const finish = (result: ModelMenuEntry[] | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -1463,10 +1564,18 @@ const listAvailableModels = async (
         finish(null);
         return;
       }
-      const parsed = parseAvailableModels(harness, stdout);
+      const parsed = parseAvailableModelEntries(harness, stdout);
       finish(parsed.length > 0 ? parsed : null);
     });
   });
+};
+
+const listAvailableModels = async (
+  harness: SupportedHarness,
+  timeoutMs = 8_000,
+): Promise<string[] | null> => {
+  const entries = await listAvailableModelEntries(harness, timeoutMs);
+  return entries ? entries.map((e) => e.id) : null;
 };
 
 export interface HarnessProcessResult {
@@ -2458,6 +2567,7 @@ interface WatchSingleProjectOpts {
   stateMap: WatchStateMap;
   signal: AbortSignal;
   throwOnConflict: boolean;
+  activeTurnPromises?: Set<Promise<void>>;
 }
 
 interface ActiveTurnState {
@@ -2523,6 +2633,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     stateMap,
     signal,
     throwOnConflict,
+    activeTurnPromises,
   } = opts;
   let takeoverOnConnect = opts.takeoverOnConnect;
   let seenSkillRevision = 0;
@@ -2662,6 +2773,11 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     const batch = wakeQueue.takeBatch(projectState.lastEventId);
     if (batch.length === 0) return;
     flushing = true;
+    let resolveTurnDone: () => void = () => {};
+    const turnDonePromise = new Promise<void>((res) => {
+      resolveTurnDone = res;
+    });
+    activeTurnPromises?.add(turnDonePromise);
     let wasInterruptedForPending = false;
 
     // Rotate oversized, stale/idle, or turn-capped thread before dispatching
@@ -2939,6 +3055,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         activeTurn = null;
       }
       flushing = false;
+      activeTurnPromises?.delete(turnDonePromise);
+      resolveTurnDone();
       if (wakeQueue.hasPending() && !stopped && !signal.aborted) {
         const delay =
           consecutiveFailures > 0
@@ -3110,6 +3228,609 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
   }
 };
 
+export interface WatchProjectSummary {
+  id: string;
+  slug?: string;
+  name?: string;
+  status?: string;
+  viewerRole?: "admin" | "member";
+  activeWatcher?: {
+    watcherId: string;
+    label: string;
+    connectedAt?: number;
+    lastSeenAt?: number;
+  } | null;
+}
+
+export const filterWatchableAdminProjects = (
+  projects: ReadonlyArray<WatchProjectSummary>,
+): WatchProjectSummary[] =>
+  projects.filter(
+    (p) =>
+      (p.status ?? "active") === "active" &&
+      (p.viewerRole ?? "admin") === "admin",
+  );
+
+export const parseExplicitProjectFilter = (
+  raw: string | undefined,
+): string[] =>
+  (raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+export const matchSelectedProjects = (
+  projects: ReadonlyArray<WatchProjectSummary>,
+  selectedRefs: ReadonlyArray<string>,
+): WatchProjectSummary[] => {
+  const lowered = new Set(selectedRefs.map((r) => r.trim().toLowerCase()).filter(Boolean));
+  if (lowered.size === 0) return [];
+  return projects.filter((p) => {
+    const id = p.id.toLowerCase();
+    const slug = (p.slug ?? "").toLowerCase();
+    const name = (p.name ?? "").toLowerCase();
+    return lowered.has(id) || (slug && lowered.has(slug)) || (name && lowered.has(name));
+  });
+};
+
+export const formatShortHomePath = (filePath: string, home = homedir()): string => {
+  if (!home) return filePath;
+  if (filePath === home) return "~";
+  if (filePath.startsWith(`${home}/`) || filePath.startsWith(`${home}\\`)) {
+    return `~${filePath.slice(home.length)}`;
+  }
+  return filePath;
+};
+
+export class WatchSetupCancelledError extends Error {
+  constructor(message = "Cancelled.") {
+    super(message);
+    this.name = "WatchSetupCancelledError";
+  }
+}
+
+export interface MenuOption<T> {
+  value: T;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+  selected?: boolean;
+}
+
+const ANSI = {
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  cyan: "\x1b[36m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  hideCursor: "\x1b[?25l",
+  showCursor: "\x1b[?25h",
+};
+
+const isInteractiveTerminal = (): boolean =>
+  Boolean(
+    process.stdin.isTTY &&
+      process.stderr.isTTY &&
+      typeof process.stdin.setRawMode === "function",
+  );
+
+export const parseKeyTokens = (chunk: string): string[] => {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < chunk.length) {
+    if (chunk[i] === "\x1b") {
+      if (chunk[i + 1] === "[" || chunk[i + 1] === "O") {
+        let j = i + 2;
+        while (j < chunk.length && /[0-9;?]/.test(chunk[j])) j += 1;
+        if (j < chunk.length) {
+          tokens.push(chunk.slice(i, j + 1));
+          i = j + 1;
+          continue;
+        }
+      }
+      tokens.push("\x1b");
+      i += 1;
+      continue;
+    }
+    tokens.push(chunk[i]);
+    i += 1;
+  }
+  return tokens;
+};
+
+const renderMenuFrame = (
+  lines: string[],
+  prevLineCount: number,
+  out: NodeJS.WriteStream = process.stderr,
+): number => {
+  if (prevLineCount > 0) {
+    out.write(`\x1b[${prevLineCount}A\r\x1b[J`);
+  }
+  out.write(`${lines.join("\n")}\n`);
+  return lines.length;
+};
+
+const clearAndSummarizeMenu = (
+  prevLineCount: number,
+  summaryLine: string,
+  out: NodeJS.WriteStream = process.stderr,
+): void => {
+  if (prevLineCount > 0) {
+    out.write(`\x1b[${prevLineCount}A\r\x1b[J`);
+  }
+  out.write(`${summaryLine}\n`);
+};
+
+const promptSelect = async <T,>(opts: {
+  title: string;
+  subtitle?: string;
+  options: Array<MenuOption<T>>;
+  initialValue?: T;
+  searchable?: boolean;
+  summaryPrefix?: string;
+}): Promise<T> => {
+  const enabledCount = opts.options.filter((o) => !o.disabled).length;
+  if (enabledCount === 0) {
+    throw new Error(`No selectable options for "${opts.title}".`);
+  }
+
+  let search = "";
+  const searchable = Boolean(opts.searchable);
+  const maxVisible = 12;
+
+  const getFiltered = (): Array<MenuOption<T>> => {
+    const q = search.trim().toLowerCase();
+    if (!q) return opts.options;
+    return opts.options.filter((o) => {
+      const hay = `${o.label} ${o.hint ?? ""} ${String(o.value ?? "")}`.toLowerCase();
+      return hay.includes(q);
+    });
+  };
+
+  const findNextEnabled = (
+    list: Array<MenuOption<T>>,
+    from: number,
+    dir: 1 | -1,
+  ): number => {
+    if (list.length === 0) return -1;
+    for (let step = 0; step < list.length; step += 1) {
+      const idx = (from + dir * (step + 1) + list.length) % list.length;
+      if (!list[idx].disabled) return idx;
+    }
+    return -1;
+  };
+
+  const firstEnabled = (list: Array<MenuOption<T>>): number =>
+    list.findIndex((o) => !o.disabled);
+
+  let cursor = opts.options.findIndex(
+    (o) => !o.disabled && opts.initialValue !== undefined && o.value === opts.initialValue,
+  );
+  if (cursor < 0) cursor = firstEnabled(opts.options);
+
+  return await new Promise<T>((resolvePromise, rejectPromise) => {
+    const stdin = process.stdin;
+    const out = process.stderr;
+    let prevLines = 0;
+    const wasRaw = Boolean((stdin as { isRaw?: boolean }).isRaw);
+
+    const render = () => {
+      const filtered = getFiltered();
+      if (
+        filtered.length === 0 ||
+        cursor < 0 ||
+        cursor >= filtered.length ||
+        filtered[cursor]?.disabled
+      ) {
+        cursor = firstEnabled(filtered);
+      }
+
+      const lines: string[] = [];
+      lines.push(`${ANSI.bold}${opts.title}${ANSI.reset}`);
+      if (opts.subtitle) {
+        lines.push(`${ANSI.dim}${opts.subtitle}${ANSI.reset}`);
+      }
+      if (searchable) {
+        const filterDisplay = search
+          ? `${ANSI.cyan}${search}${ANSI.reset}`
+          : `${ANSI.dim}type to filter…${ANSI.reset}`;
+        lines.push(`${ANSI.dim}Filter:${ANSI.reset} ${filterDisplay}`);
+      }
+
+      if (filtered.length === 0) {
+        lines.push(`  ${ANSI.dim}(no matching options)${ANSI.reset}`);
+      } else {
+        const half = Math.floor(maxVisible / 2);
+        const start = Math.max(
+          0,
+          Math.min(Math.max(0, cursor - half), Math.max(0, filtered.length - maxVisible)),
+        );
+        const end = Math.min(filtered.length, start + maxVisible);
+        if (start > 0) {
+          lines.push(`  ${ANSI.dim}↑ ${start} more${ANSI.reset}`);
+        }
+        for (let i = start; i < end; i += 1) {
+          const item = filtered[i];
+          const isActive = i === cursor;
+          const hint = item.hint ? `  ${ANSI.dim}${item.hint}${ANSI.reset}` : "";
+          if (item.disabled) {
+            lines.push(`  ${ANSI.dim}  ${item.label}${hint}${ANSI.reset}`);
+          } else if (isActive) {
+            lines.push(
+              `${ANSI.cyan}❯${ANSI.reset} ${ANSI.bold}${item.label}${ANSI.reset}${hint}`,
+            );
+          } else {
+            lines.push(`  ${item.label}${hint}`);
+          }
+        }
+        if (end < filtered.length) {
+          lines.push(`  ${ANSI.dim}↓ ${filtered.length - end} more${ANSI.reset}`);
+        }
+      }
+
+      const navHint = searchable
+        ? "↑/↓ move · type to filter · Enter select · Ctrl+C cancel"
+        : "↑/↓ move · Enter select · Ctrl+C cancel";
+      lines.push(`${ANSI.dim}${navHint}${ANSI.reset}`);
+      prevLines = renderMenuFrame(lines, prevLines, out);
+    };
+
+    const cleanup = () => {
+      stdin.off("data", onData);
+      try {
+        stdin.setRawMode(wasRaw);
+      } catch {
+        // ignore
+      }
+      stdin.pause();
+      out.write(ANSI.showCursor);
+    };
+
+    const onData = (buf: Buffer | string) => {
+      const tokens = parseKeyTokens(typeof buf === "string" ? buf : buf.toString("utf8"));
+      for (const key of tokens) {
+        if (key === "\x03") {
+          cleanup();
+          clearAndSummarizeMenu(prevLines, `${ANSI.dim}Cancelled.${ANSI.reset}`, out);
+          rejectPromise(new WatchSetupCancelledError());
+          return;
+        }
+        if (key === "\x1b") {
+          if (searchable && search.length > 0) {
+            search = "";
+            cursor = firstEnabled(getFiltered());
+            render();
+            continue;
+          }
+          cleanup();
+          clearAndSummarizeMenu(prevLines, `${ANSI.dim}Cancelled.${ANSI.reset}`, out);
+          rejectPromise(new WatchSetupCancelledError());
+          return;
+        }
+        if (key === "\r" || key === "\n") {
+          const filtered = getFiltered();
+          const chosen = cursor >= 0 ? filtered[cursor] : undefined;
+          if (!chosen || chosen.disabled) continue;
+          cleanup();
+          const prefix = opts.summaryPrefix ?? opts.title;
+          const hintText = chosen.hint ? ` ${ANSI.dim}(${chosen.hint})${ANSI.reset}` : "";
+          clearAndSummarizeMenu(
+            prevLines,
+            `${ANSI.green}✓${ANSI.reset} ${ANSI.bold}${prefix}:${ANSI.reset} ${chosen.label}${hintText}`,
+            out,
+          );
+          resolvePromise(chosen.value);
+          return;
+        }
+        const filtered = getFiltered();
+        if (key === "\x1b[A" || key === "\x1bOA" || key === "\x10" || (!searchable && key === "k")) {
+          cursor = findNextEnabled(filtered, cursor < 0 ? 0 : cursor, -1);
+          render();
+          continue;
+        }
+        if (key === "\x1b[B" || key === "\x1bOB" || key === "\x0e" || (!searchable && key === "j")) {
+          cursor = findNextEnabled(filtered, cursor < 0 ? filtered.length - 1 : cursor, 1);
+          render();
+          continue;
+        }
+        if (searchable) {
+          if (key === "\x7f" || key === "\b") {
+            if (search.length > 0) {
+              search = search.slice(0, -1);
+              cursor = firstEnabled(getFiltered());
+              render();
+            }
+            continue;
+          }
+          if (key.length === 1 && key >= " " && key <= "~") {
+            search += key;
+            cursor = firstEnabled(getFiltered());
+            render();
+            continue;
+          }
+        }
+      }
+    };
+
+    out.write(ANSI.hideCursor);
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on("data", onData);
+    render();
+  });
+};
+
+const promptMultiSelect = async <T,>(opts: {
+  title: string;
+  subtitle?: string;
+  options: Array<MenuOption<T>>;
+  minSelected?: number;
+  summaryPrefix?: string;
+}): Promise<T[]> => {
+  const minSelected = opts.minSelected ?? 1;
+  const maxVisible = 12;
+  const selected = new Set<number>();
+  opts.options.forEach((o, i) => {
+    if (!o.disabled && o.selected) selected.add(i);
+  });
+
+  const firstEnabled = opts.options.findIndex((o) => !o.disabled);
+  if (firstEnabled < 0) return [];
+  let cursor = firstEnabled;
+  let warning = "";
+
+  const findNextEnabled = (from: number, dir: 1 | -1): number => {
+    for (let step = 0; step < opts.options.length; step += 1) {
+      const idx = (from + dir * (step + 1) + opts.options.length) % opts.options.length;
+      if (!opts.options[idx].disabled) return idx;
+    }
+    return from;
+  };
+
+  return await new Promise<T[]>((resolvePromise, rejectPromise) => {
+    const stdin = process.stdin;
+    const out = process.stderr;
+    let prevLines = 0;
+    const wasRaw = Boolean((stdin as { isRaw?: boolean }).isRaw);
+
+    const render = () => {
+      const lines: string[] = [];
+      lines.push(`${ANSI.bold}${opts.title}${ANSI.reset}`);
+      if (opts.subtitle) {
+        lines.push(`${ANSI.dim}${opts.subtitle}${ANSI.reset}`);
+      }
+      const half = Math.floor(maxVisible / 2);
+      const start = Math.max(
+        0,
+        Math.min(
+          Math.max(0, cursor - half),
+          Math.max(0, opts.options.length - maxVisible),
+        ),
+      );
+      const end = Math.min(opts.options.length, start + maxVisible);
+      if (start > 0) {
+        lines.push(`  ${ANSI.dim}↑ ${start} more${ANSI.reset}`);
+      }
+      for (let i = start; i < end; i += 1) {
+        const item = opts.options[i];
+        const isActive = i === cursor;
+        const isChecked = selected.has(i);
+        const box = isChecked
+          ? `${ANSI.green}[✓]${ANSI.reset}`
+          : `${ANSI.dim}[ ]${ANSI.reset}`;
+        const hint = item.hint ? `  ${ANSI.dim}${item.hint}${ANSI.reset}` : "";
+        if (item.disabled) {
+          lines.push(`  ${ANSI.dim}  [ ] ${item.label}${hint}${ANSI.reset}`);
+        } else if (isActive) {
+          lines.push(
+            `${ANSI.cyan}❯${ANSI.reset} ${box} ${ANSI.bold}${item.label}${ANSI.reset}${hint}`,
+          );
+        } else {
+          lines.push(`  ${box} ${item.label}${hint}`);
+        }
+      }
+      if (end < opts.options.length) {
+        lines.push(`  ${ANSI.dim}↓ ${opts.options.length - end} more${ANSI.reset}`);
+      }
+      if (warning) {
+        lines.push(`${ANSI.yellow}${warning}${ANSI.reset}`);
+      }
+      lines.push(
+        `${ANSI.dim}↑/↓ move · Space toggle · a toggle all · Enter confirm (${selected.size} selected)${ANSI.reset}`,
+      );
+      prevLines = renderMenuFrame(lines, prevLines, out);
+    };
+
+    const cleanup = () => {
+      stdin.off("data", onData);
+      try {
+        stdin.setRawMode(wasRaw);
+      } catch {
+        // ignore
+      }
+      stdin.pause();
+      out.write(ANSI.showCursor);
+    };
+
+    const onData = (buf: Buffer | string) => {
+      const tokens = parseKeyTokens(typeof buf === "string" ? buf : buf.toString("utf8"));
+      for (const key of tokens) {
+        if (key === "\x03" || key === "\x1b") {
+          cleanup();
+          clearAndSummarizeMenu(prevLines, `${ANSI.dim}Cancelled.${ANSI.reset}`, out);
+          rejectPromise(new WatchSetupCancelledError());
+          return;
+        }
+        if (key === "\x1b[A" || key === "\x1bOA" || key === "k") {
+          warning = "";
+          cursor = findNextEnabled(cursor, -1);
+          render();
+          continue;
+        }
+        if (key === "\x1b[B" || key === "\x1bOB" || key === "j") {
+          warning = "";
+          cursor = findNextEnabled(cursor, 1);
+          render();
+          continue;
+        }
+        if (key === " ") {
+          warning = "";
+          if (!opts.options[cursor]?.disabled) {
+            if (selected.has(cursor)) selected.delete(cursor);
+            else selected.add(cursor);
+          }
+          render();
+          continue;
+        }
+        if (key === "a" || key === "A") {
+          warning = "";
+          const enabledIndices = opts.options
+            .map((o, idx) => (o.disabled ? -1 : idx))
+            .filter((idx) => idx >= 0);
+          if (selected.size === enabledIndices.length) {
+            selected.clear();
+          } else {
+            for (const idx of enabledIndices) selected.add(idx);
+          }
+          render();
+          continue;
+        }
+        if (key === "\r" || key === "\n") {
+          if (selected.size < minSelected) {
+            warning = `Select at least ${minSelected} item${minSelected === 1 ? "" : "s"} (press Space to toggle).`;
+            render();
+            continue;
+          }
+          cleanup();
+          const chosenOptions = opts.options.filter((_, idx) => selected.has(idx));
+          const prefix = opts.summaryPrefix ?? opts.title;
+          const summaryLabels = chosenOptions.map((o) => o.label).join(", ");
+          clearAndSummarizeMenu(
+            prevLines,
+            `${ANSI.green}✓${ANSI.reset} ${ANSI.bold}${prefix}:${ANSI.reset} ${summaryLabels}`,
+            out,
+          );
+          resolvePromise(chosenOptions.map((o) => o.value));
+          return;
+        }
+      }
+    };
+
+    out.write(ANSI.hideCursor);
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on("data", onData);
+    render();
+  });
+};
+
+const promptText = async (opts: {
+  title: string;
+  placeholder?: string;
+  initialValue?: string;
+}): Promise<string> => {
+  let value = opts.initialValue ?? "";
+  return await new Promise<string>((resolvePromise, rejectPromise) => {
+    const stdin = process.stdin;
+    const out = process.stderr;
+    let prevLines = 0;
+    const wasRaw = Boolean((stdin as { isRaw?: boolean }).isRaw);
+
+    const render = () => {
+      const display = value
+        ? value
+        : `${ANSI.dim}${opts.placeholder ?? ""}${ANSI.reset}`;
+      const lines = [
+        `${ANSI.bold}${opts.title}${ANSI.reset}`,
+        `${ANSI.cyan}›${ANSI.reset} ${display}`,
+        `${ANSI.dim}Enter confirm · Esc/Ctrl+C cancel${ANSI.reset}`,
+      ];
+      prevLines = renderMenuFrame(lines, prevLines, out);
+    };
+
+    const cleanup = () => {
+      stdin.off("data", onData);
+      try {
+        stdin.setRawMode(wasRaw);
+      } catch {
+        // ignore
+      }
+      stdin.pause();
+    };
+
+    const onData = (buf: Buffer | string) => {
+      const tokens = parseKeyTokens(typeof buf === "string" ? buf : buf.toString("utf8"));
+      for (const key of tokens) {
+        if (key === "\x03" || key === "\x1b") {
+          cleanup();
+          clearAndSummarizeMenu(prevLines, `${ANSI.dim}Cancelled.${ANSI.reset}`, out);
+          rejectPromise(new WatchSetupCancelledError());
+          return;
+        }
+        if (key === "\r" || key === "\n") {
+          const trimmed = value.trim();
+          cleanup();
+          clearAndSummarizeMenu(
+            prevLines,
+            `${ANSI.green}✓${ANSI.reset} ${ANSI.bold}${opts.title}:${ANSI.reset} ${trimmed || "(harness default)"}`,
+            out,
+          );
+          resolvePromise(trimmed);
+          return;
+        }
+        if (key === "\x7f" || key === "\b") {
+          if (value.length > 0) {
+            value = value.slice(0, -1);
+            render();
+          }
+          continue;
+        }
+        if (key.length === 1 && key >= " " && key <= "~") {
+          value += key;
+          render();
+        }
+      }
+    };
+
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on("data", onData);
+    render();
+  });
+};
+
+const persistWatchPreferences = (patch: {
+  lastHarness?: SupportedHarness;
+  lastModelForHarness?: { harness: SupportedHarness; model: string };
+  lastProjectScope?: "all" | "selected";
+  lastProjectIds?: string[];
+}): void => {
+  try {
+    const existing = loadConfig();
+    if (!existing.url || !existing.token) return;
+    const nextModels = { ...(existing.lastModels ?? {}) };
+    if (patch.lastModelForHarness) {
+      nextModels[patch.lastModelForHarness.harness] = patch.lastModelForHarness.model;
+    }
+    saveConfig({
+      url: existing.url,
+      token: existing.token,
+      ...(existing.defaultProjectId ? { defaultProjectId: existing.defaultProjectId } : {}),
+      lastHarness: patch.lastHarness ?? existing.lastHarness,
+      ...(Object.keys(nextModels).length > 0 ? { lastModels: nextModels } : {}),
+      lastProjectScope: patch.lastProjectScope ?? existing.lastProjectScope,
+      ...(patch.lastProjectIds !== undefined
+        ? { lastProjectIds: patch.lastProjectIds }
+        : existing.lastProjectIds
+          ? { lastProjectIds: existing.lastProjectIds }
+          : {}),
+    });
+  } catch {
+    // non-fatal if config dir is read-only
+  }
+};
+
 const runWatchLoop = async (
   conn: { url: string; token: string; projectId: string; agentName?: string },
   flags: Record<string, string | boolean>,
@@ -3121,34 +3842,282 @@ const runWatchLoop = async (
   const cwd = resolve(strFlag(flags, "cwd") || process.cwd());
   const worktree = strFlag(flags, "worktree");
   const customCmd = strFlag(flags, "cmd");
+  const interactive = isInteractiveTerminal() && !boolFlag(flags, "non-interactive");
+  const savedConfig = loadConfig();
+
+  // 1. Resolve harness (prompt interactively on every `dcl watch` unless explicitly provided)
   const requestedHarness = strFlag(flags, "harness") || process.env.DECLARE_HARNESS;
-  const harness = customCmd ? null : detectHarness(requestedHarness);
-  if (!customCmd && !harness) {
-    throw new Error(
-      `No supported agent CLI found (checked PATH and common install locations for: ${HARNESS_ORDER.join(", ")}). Install one of them (e.g. agy, claude, codex, gemini, opencode, or t3) or pass --cmd "<command>".`,
-    );
+  let harness: SupportedHarness | null = null;
+  let resolvedHarnessBin: string | null = null;
+
+  if (!customCmd) {
+    if (requestedHarness || !interactive) {
+      harness = detectHarness(requestedHarness);
+      if (!harness) {
+        throw new Error(
+          `No supported agent CLI found (checked PATH and common install locations for: ${HARNESS_ORDER.join(", ")}). Install one of them (e.g. agy, claude, codex, gemini, opencode, or t3) or pass --cmd "<command>".`,
+        );
+      }
+      resolvedHarnessBin = findExecutable(harness);
+      if (!resolvedHarnessBin) {
+        throw new Error(
+          `Selected harness "${harness}" was not found (checked PATH and common install locations). Install "${harness}" or pass --harness auto / --cmd "<command>".`,
+        );
+      }
+    } else {
+      const detected = HARNESS_ORDER.map((h) => ({
+        harness: h,
+        bin: findExecutable(h),
+      }));
+      const installed = detected.filter((d) => d.bin !== null);
+      if (installed.length === 0) {
+        throw new Error(
+          `No supported agent CLI found (checked PATH and common install locations for: ${HARNESS_ORDER.join(", ")}). Install one of them (e.g. agy, claude, codex, gemini, opencode, or t3) or pass --cmd "<command>".`,
+        );
+      }
+      const missing = detected.filter((d) => d.bin === null);
+      const harnessOptions: Array<MenuOption<SupportedHarness>> = [
+        ...installed.map((d) => ({
+          value: d.harness,
+          label: d.harness,
+          hint: formatShortHomePath(d.bin!),
+        })),
+        ...missing.map((d) => ({
+          value: d.harness,
+          label: d.harness,
+          hint: "not installed",
+          disabled: true,
+        })),
+      ];
+      const defaultHarness =
+        savedConfig.lastHarness &&
+        installed.some((d) => d.harness === savedConfig.lastHarness)
+          ? savedConfig.lastHarness
+          : installed[0].harness;
+      harness = await promptSelect({
+        title: "Choose agent harness",
+        summaryPrefix: "Harness",
+        options: harnessOptions,
+        initialValue: defaultHarness,
+      });
+      resolvedHarnessBin =
+        installed.find((d) => d.harness === harness)?.bin ?? findExecutable(harness);
+    }
   }
-  const resolvedHarnessBin = harness ? findExecutable(harness) : null;
-  if (harness && !resolvedHarnessBin) {
-    throw new Error(
-      `Selected harness "${harness}" was not found (checked PATH and common install locations). Install "${harness}" or pass --harness auto / --cmd "<command>".`,
-    );
-  }
-  const explicitThreadId = strFlag(flags, "thread");
-  const resetThread = boolFlag(flags, "new-thread");
-  const inlineSkill = boolFlag(flags, "inline-skill");
-  const takeoverOnConnect = boolFlag(flags, "takeover", "force");
-  const interruptEnabled = !boolFlag(flags, "no-interrupt");
-  const model = strFlag(flags, "model") || process.env.DECLARE_MODEL;
-  if (harness && model) {
-    const availableModels = await listAvailableModels(harness);
-    if (availableModels) {
-      const modelError = validateWatchModel(harness, model, availableModels);
+
+  // 2. Resolve model (prompt interactively unless explicitly passed or harness doesn't support models)
+  const explicitModel = strFlag(flags, "model") || process.env.DECLARE_MODEL;
+  let model: string | undefined = explicitModel;
+  let cachedLiveModels: ModelMenuEntry[] | null = null;
+
+  if (harness && explicitModel) {
+    cachedLiveModels = await listAvailableModelEntries(harness);
+    if (cachedLiveModels) {
+      const modelError = validateWatchModel(
+        harness,
+        explicitModel,
+        cachedLiveModels.map((m) => m.id),
+      );
       if (modelError) {
         throw new Error(modelError);
       }
     }
+  } else if (harness && !customCmd && interactive && HARNESS_SUPPORTS_MODEL.has(harness)) {
+    if (MODEL_LIST_HARNESSES.has(harness)) {
+      process.stderr.write(`${ANSI.dim}Loading ${harness} models…${ANSI.reset}`);
+      cachedLiveModels = await listAvailableModelEntries(harness);
+      process.stderr.write("\r\x1b[K");
+    }
+    const lastModel = savedConfig.lastModels?.[harness];
+    const modelChoices = buildModelMenuChoices(harness, cachedLiveModels, lastModel);
+    const chosen = await promptSelect({
+      title: `Choose model for ${harness}`,
+      summaryPrefix: "Model",
+      options: modelChoices,
+      initialValue:
+        lastModel !== undefined && modelChoices.some((c) => c.value === lastModel)
+          ? lastModel
+          : MODEL_CHOICE_DEFAULT,
+      searchable: modelChoices.length > 6,
+    });
+    if (chosen === MODEL_CHOICE_CUSTOM) {
+      const typed = await promptText({
+        title: `Custom model ID for ${harness}`,
+        placeholder: "e.g. claude-opus-4-6 or leave blank for default",
+        initialValue: lastModel && lastModel !== MODEL_CHOICE_CUSTOM ? lastModel : "",
+      });
+      if (typed && cachedLiveModels) {
+        const modelError = validateWatchModel(
+          harness,
+          typed,
+          cachedLiveModels.map((m) => m.id),
+        );
+        if (modelError) {
+          throw new Error(modelError);
+        }
+      }
+      model = typed || undefined;
+    } else {
+      model = chosen || undefined;
+    }
   }
+
+  // 3. Resolve project scope (all admin projects vs specific projects)
+  const explicitProjectId = (
+    strFlag(flags, "project", "p") ||
+    process.env.DECLARE_PROJECT ||
+    ""
+  ).trim();
+  const explicitProjectList = parseExplicitProjectFilter(strFlag(flags, "projects"));
+  const forceAllProjects = boolFlag(flags, "all");
+  let takeoverOnConnect = boolFlag(flags, "takeover", "force");
+  let selectedProjectIds: Set<string> | null = null;
+  let prefProjectScope: "all" | "selected" | undefined;
+  let prefProjectIds: string[] | undefined;
+
+  if (explicitProjectList.length > 0 && !forceAllProjects && !explicitProjectId) {
+    const res = (await apiCall(conn, "/api/projects")) as {
+      projects?: WatchProjectSummary[];
+    };
+    const watchable = filterWatchableAdminProjects(res.projects ?? []);
+    const matched = matchSelectedProjects(watchable, explicitProjectList);
+    if (matched.length === 0) {
+      throw new Error(
+        `No active admin projects matched --projects "${explicitProjectList.join(",")}".`,
+      );
+    }
+    selectedProjectIds = new Set(matched.map((p) => p.id));
+  } else if (!explicitProjectId && !forceAllProjects && interactive) {
+    let fetchedProjects: WatchProjectSummary[] = [];
+    try {
+      const res = (await apiCall(conn, "/api/projects")) as {
+        projects?: WatchProjectSummary[];
+      };
+      fetchedProjects = res.projects ?? [];
+    } catch {
+      // Fall back to watching all active admin projects if preflight listing fails
+    }
+    const watchable = filterWatchableAdminProjects(fetchedProjects);
+    const memberOnlyCount = fetchedProjects.filter(
+      (p) => (p.status ?? "active") === "active" && p.viewerRole === "member",
+    ).length;
+
+    if (watchable.length === 0 && memberOnlyCount > 0) {
+      process.stderr.write(
+        `[dcl watch] note: skipping ${memberOnlyCount} collaborator project${memberOnlyCount === 1 ? "" : "s"} — only project admins can connect an orchestrator.\n`,
+      );
+    }
+
+    if (watchable.length > 0) {
+      const scopeChoice = await promptSelect<"all" | "selected">({
+        title: "Activate this agent for which projects?",
+        subtitle:
+          memberOnlyCount > 0
+            ? `Showing ${watchable.length} active project${watchable.length === 1 ? "" : "s"} you admin (${memberOnlyCount} collaborator project${memberOnlyCount === 1 ? "" : "s"} excluded).`
+            : undefined,
+        summaryPrefix: "Projects",
+        options: [
+          {
+            value: "all",
+            label: `All my projects (${watchable.length} active)`,
+            hint: "also picks up new projects you create",
+          },
+          {
+            value: "selected",
+            label: "Select specific projects…",
+            hint: "choose which projects this machine watches",
+          },
+        ],
+        initialValue: savedConfig.lastProjectScope ?? "all",
+      });
+      prefProjectScope = scopeChoice;
+
+      let chosenProjects = watchable;
+      if (scopeChoice === "selected") {
+        const savedSet = new Set(savedConfig.lastProjectIds ?? []);
+        const hasValidSaved = watchable.some((p) => savedSet.has(p.id));
+        const pickedIds = await promptMultiSelect<string>({
+          title: "Select projects to watch",
+          summaryPrefix: "Selected projects",
+          options: watchable.map((p) => {
+            const label = p.name || p.slug || p.id;
+            const hostWatcherId = `${hostname()}-${p.id}`.slice(0, 120);
+            const otherWatcher =
+              p.activeWatcher && p.activeWatcher.watcherId !== hostWatcherId
+                ? p.activeWatcher
+                : null;
+            const hintParts = [
+              p.slug && p.slug !== label ? p.slug : null,
+              otherWatcher ? `active on ${otherWatcher.label}` : null,
+            ].filter(Boolean);
+            return {
+              value: p.id,
+              label,
+              ...(hintParts.length > 0 ? { hint: hintParts.join(" · ") } : {}),
+              selected: hasValidSaved ? savedSet.has(p.id) : true,
+            };
+          }),
+          minSelected: 1,
+        });
+        selectedProjectIds = new Set(pickedIds);
+        prefProjectIds = pickedIds;
+        chosenProjects = watchable.filter((p) => selectedProjectIds!.has(p.id));
+      }
+
+      if (!takeoverOnConnect) {
+        const occupied = chosenProjects.filter((p) => {
+          if (!p.activeWatcher) return false;
+          const hostWatcherId = `${hostname()}-${p.id}`.slice(0, 120);
+          return p.activeWatcher.watcherId !== hostWatcherId;
+        });
+        if (occupied.length > 0) {
+          const names = occupied
+            .slice(0, 3)
+            .map((p) => `${p.slug || p.name || p.id} (${p.activeWatcher!.label})`)
+            .join(", ");
+          const suffix =
+            occupied.length > 3 ? ` +${occupied.length - 3} more` : "";
+          const takeoverChoice = await promptSelect<"skip" | "takeover">({
+            title: "Another watcher is already connected",
+            subtitle: `${names}${suffix}`,
+            summaryPrefix: "Existing watcher",
+            options: [
+              {
+                value: "takeover",
+                label: "Take over on this machine",
+                hint: "disconnects the other watcher",
+              },
+              {
+                value: "skip",
+                label: "Skip already-connected projects",
+                hint: "leave the other watcher running",
+              },
+            ],
+            initialValue: "takeover",
+          });
+          if (takeoverChoice === "takeover") {
+            takeoverOnConnect = true;
+          }
+        }
+      }
+    }
+  }
+
+  if (interactive && !customCmd && harness) {
+    persistWatchPreferences({
+      lastHarness: harness,
+      ...(HARNESS_SUPPORTS_MODEL.has(harness)
+        ? { lastModelForHarness: { harness, model: model ?? "" } }
+        : {}),
+      ...(prefProjectScope ? { lastProjectScope: prefProjectScope } : {}),
+      ...(prefProjectIds ? { lastProjectIds: prefProjectIds } : {}),
+    });
+  }
+
+  const explicitThreadId = strFlag(flags, "thread");
+  const resetThread = boolFlag(flags, "new-thread");
+  const inlineSkill = boolFlag(flags, "inline-skill");
+  const interruptEnabled = !boolFlag(flags, "no-interrupt");
   const effort = strFlag(flags, "effort") || process.env.DECLARE_EFFORT;
   const rawMaxContext =
     strFlag(flags, "max-context") ?? process.env.DECLARE_MAX_CONTEXT;
@@ -3201,6 +4170,7 @@ const runWatchLoop = async (
 
   const rootController = new AbortController();
   const attachedWatcherIds = new Map<string, string>();
+  const activeTurnPromises = new Set<Promise<void>>();
   let shuttingDown = false;
   const disconnectAll = async () => {
     const entries = Array.from(attachedWatcherIds.entries());
@@ -3214,13 +4184,30 @@ const runWatchLoop = async (
     );
   };
   const onStop = () => {
-    if (shuttingDown) return;
+    if (shuttingDown) {
+      process.stderr.write("\n[dcl watch] force quitting.\n");
+      process.exit(130);
+    }
     shuttingDown = true;
-    process.stderr.write("\n[dcl watch] stopping...\n");
+    const hasRunningTurns = activeTurnPromises.size > 0;
+    process.stderr.write(
+      hasRunningTurns
+        ? "\n[dcl watch] stopping (waiting up to 3s for active turn to exit; press Ctrl+C again to force quit)...\n"
+        : "\n[dcl watch] stopping...\n",
+    );
     rootController.abort();
-    const forceExit = setTimeout(() => process.exit(0), 1_500);
+    const forceExit = setTimeout(
+      () => process.exit(0),
+      hasRunningTurns ? 4_000 : 1_500,
+    );
     forceExit.unref();
-    void disconnectAll().finally(() => {
+    const waitForTurns = hasRunningTurns
+      ? Promise.race([
+          Promise.allSettled(Array.from(activeTurnPromises)),
+          new Promise<void>((res) => setTimeout(res, 3_000)),
+        ])
+      : Promise.resolve();
+    void Promise.all([disconnectAll(), waitForTurns]).finally(() => {
       clearTimeout(forceExit);
       process.exit(0);
     });
@@ -3228,20 +4215,14 @@ const runWatchLoop = async (
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
 
-  // Only restrict to a single project when explicitly requested via --project or DECLARE_PROJECT
-  const explicitProjectId = (
-    strFlag(flags, "project", "p") ||
-    process.env.DECLARE_PROJECT ||
-    ""
-  ).trim();
-
+  const modelSuffix = model ? `, model: ${model}` : "";
   const harnessDisplay = customCmd
     ? "custom cmd"
     : resolvedHarnessBin
-      ? `${harness} (${resolvedHarnessBin})`
-      : harness;
+      ? `${harness} (${resolvedHarnessBin})${modelSuffix}`
+      : `${harness}${modelSuffix}`;
 
-  if (explicitProjectId && !boolFlag(flags, "all")) {
+  if (explicitProjectId && !forceAllProjects) {
     attachedWatcherIds.set(
       explicitProjectId,
       `${hostname()}-${explicitProjectId}`.slice(0, 120),
@@ -3273,12 +4254,16 @@ const runWatchLoop = async (
       stateMap,
       signal: rootController.signal,
       throwOnConflict: true,
+      activeTurnPromises,
     });
     return;
   }
 
+  const scopeLabel = selectedProjectIds
+    ? `${selectedProjectIds.size} selected ${selectedProjectIds.size === 1 ? "project" : "projects"}`
+    : "all active admin projects";
   process.stderr.write(
-    `[dcl watch] watching all active projects at ${conn.url} (harness: ${harnessDisplay})\n`,
+    `[dcl watch] watching ${scopeLabel} at ${conn.url} (harness: ${harnessDisplay})\n`,
   );
 
   const activeWatchers = new Map<
@@ -3292,11 +4277,12 @@ const runWatchLoop = async (
     await syncSkill(false);
     try {
       const res = (await apiCall(conn, "/api/projects")) as {
-        projects?: Array<{ id: string; slug?: string; name?: string; status?: string }>;
+        projects?: WatchProjectSummary[];
       };
-      const activeProjects = (res.projects ?? []).filter(
-        (p) => (p.status ?? "active") === "active",
-      );
+      const adminProjects = filterWatchableAdminProjects(res.projects ?? []);
+      const activeProjects = selectedProjectIds
+        ? adminProjects.filter((p) => selectedProjectIds!.has(p.id))
+        : adminProjects;
       const activeIds = new Set(activeProjects.map((p) => p.id));
 
       for (const [pid, entry] of activeWatchers.entries()) {
@@ -3347,6 +4333,7 @@ const runWatchLoop = async (
           stateMap,
           signal: controller.signal,
           throwOnConflict: false,
+          activeTurnPromises,
         }).finally(() => {
           const cur = activeWatchers.get(proj.id);
           if (cur?.controller === controller) {
@@ -3360,7 +4347,9 @@ const runWatchLoop = async (
         if (!warnedEmpty) {
           warnedEmpty = true;
           process.stderr.write(
-            "[dcl watch] no active projects found yet — polling every 30s for new projects...\n",
+            selectedProjectIds
+              ? "[dcl watch] none of the selected projects are active right now — polling every 30s...\n"
+              : "[dcl watch] no active admin projects found yet — polling every 30s for new projects...\n",
           );
         }
       } else {
@@ -3470,7 +4459,7 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
-  dcl watch [--project <id>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl skill install [--dir <path>]
   dcl --version
 `;
@@ -4129,8 +5118,10 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     if (!url || !token) {
       throw new Error("Usage: dcl login --url <https://...> --token <dcl_...>");
     }
-    const defaultProjectId = strFlag(flags, "project");
+    const existing = loadConfig();
+    const defaultProjectId = strFlag(flags, "project") ?? existing.defaultProjectId;
     saveConfig({
+      ...existing,
       url,
       token,
       ...(defaultProjectId ? { defaultProjectId } : {}),
@@ -5287,6 +6278,9 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
 
 if (import.meta.main) {
   main().catch((err) => {
+    if (err instanceof WatchSetupCancelledError) {
+      process.exit(130);
+    }
     process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(1);
   });
