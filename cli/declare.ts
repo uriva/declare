@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, hostname, tmpdir } from "node:os";
+import { cpus, freemem, homedir, hostname, tmpdir, totalmem } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -52,6 +52,9 @@ const WATCH_STATE_PATH = join(CONFIG_DIR, "watch-state.json");
 export const DEFAULT_MAX_CONTEXT_TOKENS = 150_000;
 export const DEFAULT_MAX_IDLE_MINUTES = 30;
 export const DEFAULT_MAX_TURNS = 12;
+export const DEFAULT_STALL_WARN_MS = 3 * 60_000;
+export const DEFAULT_STALL_TIMEOUT_MINUTES = 15;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const loadConfig = (configPath = CONFIG_PATH): Partial<CliConfig> => {
   try {
@@ -323,7 +326,7 @@ export const mergeWatchProjectState = (
 const writeWatchStateAtomic = (state: WatchStateMap, statePath = WATCH_STATE_PATH): void => {
   const dir = dirname(statePath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${statePath}.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
@@ -1827,18 +1830,187 @@ const listAvailableModels = async (
   return entries ? entries.map((e) => e.id) : null;
 };
 
+export const STREAMING_HARNESSES = new Set<SupportedHarness>([
+  "agy",
+  "claude",
+  "codex",
+  "opencode",
+]);
+
+const compactActivityArg = (value: unknown, maxLen = 42): string => {
+  if (typeof value !== "string") return "";
+  const singleLine = value.replace(/\s+/g, " ").trim();
+  if (!singleLine) return "";
+  return singleLine.length > maxLen
+    ? `${singleLine.slice(0, maxLen - 1)}…`
+    : singleLine;
+};
+
+const summarizeToolCall = (name: string, input: unknown): string => {
+  const cleanName = name.trim();
+  if (!cleanName) return "tool";
+  if (!input || typeof input !== "object") return cleanName;
+  const rec = input as Record<string, unknown>;
+  const cmd = compactActivityArg(rec.command ?? rec.CommandLine ?? rec.cmd);
+  if (cmd) return `${cleanName}: ${cmd}`;
+  const pathVal = rec.file_path ?? rec.path ?? rec.TargetFile ?? rec.AbsolutePath;
+  if (typeof pathVal === "string" && pathVal.trim()) {
+    return `${cleanName} ${compactActivityArg(basename(pathVal.trim()), 36)}`;
+  }
+  const query = compactActivityArg(
+    rec.pattern ?? rec.query ?? rec.description ?? rec.url ?? rec.prompt,
+    36,
+  );
+  if (query) return `${cleanName}: ${query}`;
+  return cleanName;
+};
+
+export const extractHarnessActivityFromLine = (
+  harness: SupportedHarness,
+  line: string,
+): string | null => {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return null;
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  if (harness === "agy") {
+    if (obj.event === "init") return "starting";
+    if (obj.event === "result") return "finishing";
+    if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
+      const su = obj.step_update as Record<string, unknown>;
+      const action = compactActivityArg(
+        su.tool_action ?? su.tool_summary ?? su.title ?? su.summary,
+        48,
+      );
+      if (action) return action;
+      const toolName = compactActivityArg(su.tool_name ?? su.tool ?? su.name, 32);
+      if (toolName) return summarizeToolCall(toolName, su.tool_input ?? su.input);
+      const stepType = compactActivityArg(su.step_type, 24);
+      if (stepType) {
+        return stepType === "planner" || stepType === "thought" ? "thinking" : stepType;
+      }
+    }
+    if (obj.event === "assistant" || obj.event === "delta" || obj.event === "message") {
+      return "writing response";
+    }
+    return null;
+  }
+
+  if (harness === "claude") {
+    if (obj.type === "system" && obj.subtype === "init") return "starting";
+    if (obj.type === "result") return "finishing";
+    if (obj.type === "user") return "processing tool result";
+    if (obj.type === "assistant" && obj.message && typeof obj.message === "object") {
+      const msg = obj.message as Record<string, unknown>;
+      const content = Array.isArray(msg.content) ? msg.content : [];
+      for (let i = content.length - 1; i >= 0; i -= 1) {
+        const block = content[i];
+        if (!block || typeof block !== "object") continue;
+        const b = block as Record<string, unknown>;
+        if (b.type === "tool_use" && typeof b.name === "string") {
+          return summarizeToolCall(b.name, b.input);
+        }
+        if (b.type === "thinking") return "thinking";
+        if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
+          return "writing response";
+        }
+      }
+    }
+    return null;
+  }
+
+  if (harness === "codex") {
+    if (obj.type === "thread.started") return "starting";
+    if (obj.type === "turn.started") return "thinking";
+    if (obj.type === "turn.completed") return "finishing";
+    if (
+      (obj.type === "item.started" ||
+        obj.type === "item.updated" ||
+        obj.type === "item.completed") &&
+      obj.item &&
+      typeof obj.item === "object"
+    ) {
+      const item = obj.item as Record<string, unknown>;
+      const itemType = typeof item.type === "string" ? item.type : "";
+      if (itemType === "command_execution") {
+        const cmd = compactActivityArg(item.command, 42);
+        return cmd ? `cmd: ${cmd}` : "running command";
+      }
+      if (itemType === "reasoning") return "thinking";
+      if (itemType === "agent_message") return "writing response";
+      if (itemType === "file_change") return "editing files";
+      if (itemType === "mcp_tool_call") {
+        const tool = compactActivityArg(item.tool ?? item.name, 36);
+        return tool ? `mcp: ${tool}` : "mcp tool";
+      }
+      if (itemType) return itemType.replace(/_/g, " ");
+    }
+    return null;
+  }
+
+  if (harness === "opencode") {
+    const part = (obj.part && typeof obj.part === "object" ? obj.part : obj) as Record<
+      string,
+      unknown
+    >;
+    const pType = typeof part.type === "string" ? part.type : typeof obj.type === "string" ? obj.type : "";
+    if (pType === "tool" || pType === "tool_use") {
+      const tool = compactActivityArg(part.tool ?? part.name, 36);
+      return tool ? summarizeToolCall(tool, part.state ?? part.input) : "running tool";
+    }
+    if (pType === "reasoning") return "thinking";
+    if (pType === "text") return "writing response";
+    if (pType === "step-start" || pType === "step_start") return "working";
+    return null;
+  }
+
+  return null;
+};
+
 export interface HarnessProcessResult {
   stdout: string;
   stderr: string;
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   interrupted: boolean;
+  timeoutKind?: "stall" | "turn";
 }
 
 export interface HarnessProcessController {
   interrupt(): void;
   wasInterrupted(): boolean;
 }
+
+const signalChildTree = (child: ChildProcess, sig: NodeJS.Signals): void => {
+  if (process.platform === "win32") {
+    try {
+      child.kill();
+    } catch {
+      // ignore if already exited
+    }
+    return;
+  }
+  if (child.pid && child.pid > 0) {
+    try {
+      process.kill(-child.pid, sig);
+      return;
+    } catch {
+      // fall back to direct child signal if not a process group leader
+    }
+  }
+  try {
+    child.kill(sig);
+  } catch {
+    // ignore if already exited
+  }
+};
 
 export const runHarnessProcess = async (opts: {
   bin: string;
@@ -1847,14 +2019,18 @@ export const runHarnessProcess = async (opts: {
   stdin?: string;
   extraEnv?: Record<string, string | undefined>;
   onStdoutLine?: (line: string) => void;
+  onActivity?: (info: { bytes: number; stream: "stdout" | "stderr" }) => void;
   onSpawn?: (controller: HarnessProcessController) => void;
   interruptGraceMs?: number;
+  stallTimeoutMs?: number;
+  turnTimeoutMs?: number;
 }): Promise<HarnessProcessResult> => {
   const resolvedBin = findExecutable(opts.bin) ?? opts.bin;
   const isWinCmd =
     process.platform === "win32" && /\.(cmd|bat)$/i.test(resolvedBin);
   const spawnBin = isWinCmd ? "cmd.exe" : resolvedBin;
   const spawnArgs = isWinCmd ? ["/c", resolvedBin, ...opts.args] : opts.args;
+  const useProcessGroup = process.platform !== "win32";
 
   return await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(spawnBin, spawnArgs, {
@@ -1862,16 +2038,20 @@ export const runHarnessProcess = async (opts: {
       env: buildHarnessEnv(resolvedBin, { extraEnv: opts.extraEnv }),
       stdio: [opts.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: true,
+      detached: useProcessGroup,
     });
     let stdout = "";
     let stderr = "";
     let lineBuffer = "";
     let interruptSent = false;
+    let timeoutKind: "stall" | "turn" | undefined;
     let settled = false;
     let termTimer: ReturnType<typeof setTimeout> | null = null;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let turnTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const clearInterruptTimers = () => {
+    const clearAllTimers = () => {
       if (termTimer) {
         clearTimeout(termTimer);
         termTimer = null;
@@ -1880,39 +2060,39 @@ export const runHarnessProcess = async (opts: {
         clearTimeout(killTimer);
         killTimer = null;
       }
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+      if (turnTimer) {
+        clearTimeout(turnTimer);
+        turnTimer = null;
+      }
     };
 
     const controller: HarnessProcessController = {
       interrupt: () => {
         if (interruptSent || settled) return;
         interruptSent = true;
-        try {
-          if (process.platform === "win32") {
-            child.kill();
-          } else {
-            child.kill("SIGINT");
-          }
-        } catch {
-          // ignore if already exited
+        if (stallTimer) {
+          clearTimeout(stallTimer);
+          stallTimer = null;
         }
+        if (turnTimer) {
+          clearTimeout(turnTimer);
+          turnTimer = null;
+        }
+        signalChildTree(child, "SIGINT");
         const graceMs = Math.max(
           50,
           opts.interruptGraceMs ?? INTERRUPT_SIGKILL_GRACE_MS,
         );
         termTimer = setTimeout(() => {
           if (settled) return;
-          try {
-            child.kill("SIGTERM");
-          } catch {
-            // ignore
-          }
+          signalChildTree(child, "SIGTERM");
           killTimer = setTimeout(() => {
             if (settled) return;
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              // ignore
-            }
+            signalChildTree(child, "SIGKILL");
           }, 3_000);
           killTimer.unref?.();
         }, graceMs);
@@ -1921,10 +2101,34 @@ export const runHarnessProcess = async (opts: {
       wasInterrupted: () => interruptSent,
     };
 
+    const armStallTimer = () => {
+      const ms = opts.stallTimeoutMs ?? 0;
+      if (ms <= 0 || settled || interruptSent) return;
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        if (settled || interruptSent) return;
+        timeoutKind = "stall";
+        controller.interrupt();
+      }, ms);
+      stallTimer.unref?.();
+    };
+
+    if ((opts.turnTimeoutMs ?? 0) > 0) {
+      turnTimer = setTimeout(() => {
+        if (settled || interruptSent) return;
+        timeoutKind = "turn";
+        controller.interrupt();
+      }, opts.turnTimeoutMs!);
+      turnTimer.unref?.();
+    }
+    armStallTimer();
+
     child.stdin?.on("error", () => {});
     child.stdout?.on("data", (chunk: Buffer | string) => {
       const text = String(chunk);
       stdout += text;
+      armStallTimer();
+      opts.onActivity?.({ bytes: text.length, stream: "stdout" });
       if (opts.onStdoutLine) {
         lineBuffer += text;
         let nl = lineBuffer.indexOf("\n");
@@ -1939,16 +2143,19 @@ export const runHarnessProcess = async (opts: {
       }
     });
     child.stderr?.on("data", (chunk: Buffer | string) => {
-      stderr += String(chunk);
+      const text = String(chunk);
+      stderr += text;
+      armStallTimer();
+      opts.onActivity?.({ bytes: text.length, stream: "stderr" });
     });
     child.on("error", (err) => {
       settled = true;
-      clearInterruptTimers();
+      clearAllTimers();
       rejectPromise(err);
     });
     child.on("close", (code, sig) => {
       settled = true;
-      clearInterruptTimers();
+      clearAllTimers();
       if (opts.onStdoutLine && lineBuffer) {
         const trailing = lineBuffer.replace(/\r$/, "");
         lineBuffer = "";
@@ -1963,6 +2170,7 @@ export const runHarnessProcess = async (opts: {
           exitCode: code,
           signal: sig,
           interrupted: true,
+          ...(timeoutKind ? { timeoutKind } : {}),
         });
       } else if (code === 0) {
         resolvePromise({
@@ -2707,6 +2915,881 @@ const formatCompactTokens = (n: number): string => {
   return `${(n / 1_000_000).toFixed(2)}M`;
 };
 
+const ANSI = {
+  reset: "\x1b[0m",
+  bold: "\x1b[1m",
+  dim: "\x1b[2m",
+  cyan: "\x1b[36m",
+  green: "\x1b[32m",
+  yellow: "\x1b[33m",
+  red: "\x1b[31m",
+  hideCursor: "\x1b[?25l",
+  showCursor: "\x1b[?25h",
+};
+
+const ANSI_SGR_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+export const truncateAnsiVisible = (input: string, maxVisible: number): string => {
+  if (maxVisible <= 0) return "";
+  let visible = 0;
+  let out = "";
+  let i = 0;
+  let truncated = false;
+  while (i < input.length) {
+    if (input[i] === "\x1b" && input[i + 1] === "[") {
+      ANSI_SGR_RE.lastIndex = i;
+      const m = ANSI_SGR_RE.exec(input);
+      if (m && m.index === i) {
+        out += m[0];
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (visible >= maxVisible) {
+      truncated = true;
+      break;
+    }
+    out += input[i];
+    visible += 1;
+    i += 1;
+  }
+  if (!truncated) return input;
+  if (maxVisible >= 2) {
+    // Replace the last visible character with an ellipsis cleanly
+    let trimmed = out;
+    let suffixEscapes = "";
+    while (trimmed.length > 0) {
+      const m = trimmed.match(/(\x1b\[[0-9;?]*[ -/]*[@-~])$/);
+      if (m) {
+        suffixEscapes = m[1] + suffixEscapes;
+        trimmed = trimmed.slice(0, -m[1].length);
+        continue;
+      }
+      trimmed = trimmed.slice(0, -1);
+      break;
+    }
+    out = `${trimmed}…${suffixEscapes}`;
+  }
+  return out.includes("\x1b[") ? `${out}${ANSI.reset}` : out;
+};
+
+export const formatWatchDuration = (ms: number): string => {
+  const safeMs = Math.max(0, Math.floor(ms));
+  const totalSec = Math.floor(safeMs / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (totalMin < 60) return `${totalMin}m${String(sec).padStart(2, "0")}s`;
+  const hours = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  return `${hours}h${String(min).padStart(2, "0")}m`;
+};
+
+export const describeWakeReason = (events: ReadonlyArray<WakeEventMsg>): string => {
+  if (events.length === 0) return "activity";
+  if (events.some((e) => e.kind === "manual.ping" || e.kind === "manual.request")) {
+    return "manual ping";
+  }
+  if (events.some((e) => e.kind === "issue.human_replied")) return "human reply";
+  if (events.some((e) => e.kind === "issue.human_opened")) return "human issue";
+  if (events.some((e) => e.kind === "wake.storm_detected")) return "wake storm";
+  if (events.some((e) => e.kind === "metric.anomaly")) return "metric anomaly";
+  if (events.some((e) => e.kind === "graph.broken")) return "broken graph";
+  if (events.some((e) => e.kind === "schedule.due")) return "schedule";
+  if (events.some((e) => e.kind === "webhook.received")) return "webhook";
+  if (events.some((e) => e.kind === "issue.wake_due")) return "scheduled wake";
+  return events[0].kind || "activity";
+};
+
+export const computeDefaultWatchConcurrency = (
+  totalMemBytes = totalmem(),
+  cpuCount = cpus().length,
+): number => {
+  if (!Number.isFinite(totalMemBytes) || totalMemBytes <= 0) return 2;
+  const memGb = totalMemBytes / 1024 ** 3;
+  if (memGb < 3.5 || (Number.isFinite(cpuCount) && cpuCount > 0 && cpuCount <= 1)) {
+    return 1;
+  }
+  return 2;
+};
+
+export const resolveWatchConcurrency = (opts: {
+  flagValue?: string;
+  envValue?: string;
+  totalMemBytes?: number;
+  cpuCount?: number;
+}): { concurrency: number; source: "explicit" | "auto" } => {
+  const raw = (opts.flagValue ?? opts.envValue ?? "").trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      throw new Error(
+        `Invalid --concurrency "${raw}". Expected a positive integer (e.g. 1, 2, 4).`,
+      );
+    }
+    return { concurrency: parsed, source: "explicit" };
+  }
+  return {
+    concurrency: computeDefaultWatchConcurrency(opts.totalMemBytes, opts.cpuCount),
+    source: "auto",
+  };
+};
+
+export type WatchTurnPriority = "high" | "normal";
+
+export interface WatchRunningTurnInfo {
+  projectId: string;
+  projectLabel: string;
+  priority: WatchTurnPriority;
+  reason: string;
+  startedAt: number;
+  lastOutputAt: number;
+  activity: string;
+  streaming: boolean;
+  stallWarned: boolean;
+}
+
+export interface WatchQueuedTurnInfo {
+  projectId: string;
+  projectLabel: string;
+  priority: WatchTurnPriority;
+  reason: string;
+  enqueuedAt: number;
+}
+
+export interface WatchSchedulerSnapshot {
+  maxConcurrent: number;
+  paused: boolean;
+  running: WatchRunningTurnInfo[];
+  queued: WatchQueuedTurnInfo[];
+}
+
+export interface WatchTurnSlot {
+  projectId: string;
+  startedAt: number;
+  waitedMs: number;
+  updateActivity(activity: string): void;
+  markOutput(): void;
+  setCancel(fn: (() => void) | null): void;
+  release(): void;
+}
+
+interface InternalRunningTurn extends WatchRunningTurnInfo {
+  cancel: (() => void) | null;
+}
+
+interface InternalQueuedTurn extends WatchQueuedTurnInfo {
+  streaming: boolean;
+  resolve: (slot: WatchTurnSlot | null) => void;
+  cleanupAbort?: () => void;
+}
+
+export class WatchTurnScheduler {
+  private maxConcurrent: number;
+  private paused = false;
+  private dispatchSeq = 0;
+  private lastDispatchedSeq = new Map<string, number>();
+  private running = new Map<string, InternalRunningTurn>();
+  private queued: InternalQueuedTurn[] = [];
+  private onChange?: (snapshot: WatchSchedulerSnapshot) => void;
+
+  constructor(opts: {
+    maxConcurrent: number;
+    onChange?: (snapshot: WatchSchedulerSnapshot) => void;
+  }) {
+    this.maxConcurrent = Math.max(1, Math.floor(opts.maxConcurrent || 1));
+    this.onChange = opts.onChange;
+  }
+
+  getMaxConcurrent(): number {
+    return this.maxConcurrent;
+  }
+
+  setMaxConcurrent(next: number): number {
+    const clamped = Math.max(1, Math.floor(next));
+    if (clamped === this.maxConcurrent) return this.maxConcurrent;
+    this.maxConcurrent = clamped;
+    this.pump();
+    this.emitChange();
+    return this.maxConcurrent;
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  setPaused(paused: boolean): boolean {
+    if (this.paused === paused) return this.paused;
+    this.paused = paused;
+    if (!paused) {
+      this.pump();
+    }
+    this.emitChange();
+    return this.paused;
+  }
+
+  private emitChange(): void {
+    this.onChange?.(this.snapshot());
+  }
+
+  private sortQueued(): void {
+    this.queued.sort((a, b) => {
+      const pA = a.priority === "high" ? 0 : 1;
+      const pB = b.priority === "high" ? 0 : 1;
+      if (pA !== pB) return pA - pB;
+      const seqA = this.lastDispatchedSeq.get(a.projectId) ?? 0;
+      const seqB = this.lastDispatchedSeq.get(b.projectId) ?? 0;
+      if (seqA !== seqB) return seqA - seqB;
+      return a.enqueuedAt - b.enqueuedAt;
+    });
+  }
+
+  private grant(entry: InternalQueuedTurn): void {
+    entry.cleanupAbort?.();
+    const now = Date.now();
+    this.dispatchSeq += 1;
+    this.lastDispatchedSeq.set(entry.projectId, this.dispatchSeq);
+
+    const runningInfo: InternalRunningTurn = {
+      projectId: entry.projectId,
+      projectLabel: entry.projectLabel,
+      priority: entry.priority,
+      reason: entry.reason,
+      startedAt: now,
+      lastOutputAt: now,
+      activity: "starting",
+      streaming: entry.streaming,
+      stallWarned: false,
+      cancel: null,
+    };
+    this.running.set(entry.projectId, runningInfo);
+
+    let released = false;
+    const slot: WatchTurnSlot = {
+      projectId: entry.projectId,
+      startedAt: now,
+      waitedMs: Math.max(0, now - entry.enqueuedAt),
+      updateActivity: (activity: string) => {
+        if (released) return;
+        const clean = activity.trim();
+        if (!clean) return;
+        const cur = this.running.get(entry.projectId);
+        if (!cur) return;
+        cur.lastOutputAt = Date.now();
+        cur.stallWarned = false;
+        if (cur.activity !== clean) {
+          cur.activity = clean;
+          this.emitChange();
+        }
+      },
+      markOutput: () => {
+        if (released) return;
+        const cur = this.running.get(entry.projectId);
+        if (!cur) return;
+        const wasWarned = cur.stallWarned;
+        cur.lastOutputAt = Date.now();
+        cur.stallWarned = false;
+        if (wasWarned) this.emitChange();
+      },
+      setCancel: (fn) => {
+        if (released) return;
+        const cur = this.running.get(entry.projectId);
+        if (cur) cur.cancel = fn;
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        this.running.delete(entry.projectId);
+        this.pump();
+        this.emitChange();
+      },
+    };
+    entry.resolve(slot);
+  }
+
+  private pump(): void {
+    if (this.paused) return;
+    while (this.running.size < this.maxConcurrent && this.queued.length > 0) {
+      this.sortQueued();
+      const next = this.queued.shift()!;
+      this.grant(next);
+    }
+  }
+
+  acquire(req: {
+    projectId: string;
+    projectLabel: string;
+    priority: WatchTurnPriority;
+    reason: string;
+    streaming: boolean;
+    signal?: AbortSignal;
+    onQueued?: (info: {
+      position: number;
+      totalQueued: number;
+      runningLabels: string[];
+    }) => void;
+  }): Promise<WatchTurnSlot | null> {
+    if (req.signal?.aborted) return Promise.resolve(null);
+    if (
+      this.running.has(req.projectId) ||
+      this.queued.some((q) => q.projectId === req.projectId)
+    ) {
+      return Promise.resolve(null);
+    }
+
+    return new Promise<WatchTurnSlot | null>((resolvePromise) => {
+      const entry: InternalQueuedTurn = {
+        projectId: req.projectId,
+        projectLabel: req.projectLabel,
+        priority: req.priority,
+        reason: req.reason,
+        streaming: req.streaming,
+        enqueuedAt: Date.now(),
+        resolve: resolvePromise,
+      };
+
+      if (req.signal) {
+        const onAbort = () => {
+          const idx = this.queued.indexOf(entry);
+          if (idx >= 0) {
+            this.queued.splice(idx, 1);
+            this.emitChange();
+            resolvePromise(null);
+          }
+        };
+        req.signal.addEventListener("abort", onAbort, { once: true });
+        entry.cleanupAbort = () => {
+          req.signal?.removeEventListener("abort", onAbort);
+        };
+      }
+
+      this.queued.push(entry);
+      this.sortQueued();
+      this.pump();
+
+      const stillQueuedIdx = this.queued.indexOf(entry);
+      if (stillQueuedIdx >= 0) {
+        req.onQueued?.({
+          position: stillQueuedIdx + 1,
+          totalQueued: this.queued.length,
+          runningLabels: Array.from(this.running.values()).map((r) => r.projectLabel),
+        });
+      }
+      this.emitChange();
+    });
+  }
+
+  promote(projectId: string, priority: WatchTurnPriority, reason?: string): boolean {
+    const entry = this.queued.find((q) => q.projectId === projectId);
+    if (!entry) return false;
+    let changed = false;
+    if (priority === "high" && entry.priority !== "high") {
+      entry.priority = "high";
+      changed = true;
+    }
+    if (reason && entry.reason !== reason) {
+      entry.reason = reason;
+      changed = true;
+    }
+    if (changed) {
+      this.sortQueued();
+      this.emitChange();
+    }
+    return changed;
+  }
+
+  markStallWarned(projectId: string): boolean {
+    const cur = this.running.get(projectId);
+    if (!cur || cur.stallWarned) return false;
+    cur.stallWarned = true;
+    this.emitChange();
+    return true;
+  }
+
+  cancelRunning(projectId: string): boolean {
+    const cur = this.running.get(projectId);
+    if (!cur?.cancel) return false;
+    cur.cancel();
+    return true;
+  }
+
+  snapshot(): WatchSchedulerSnapshot {
+    this.sortQueued();
+    return {
+      maxConcurrent: this.maxConcurrent,
+      paused: this.paused,
+      running: Array.from(this.running.values()).map((r) => ({
+        projectId: r.projectId,
+        projectLabel: r.projectLabel,
+        priority: r.priority,
+        reason: r.reason,
+        startedAt: r.startedAt,
+        lastOutputAt: r.lastOutputAt,
+        activity: r.activity,
+        streaming: r.streaming,
+        stallWarned: r.stallWarned,
+      })),
+      queued: this.queued.map((q) => ({
+        projectId: q.projectId,
+        projectLabel: q.projectLabel,
+        priority: q.priority,
+        reason: q.reason,
+        enqueuedAt: q.enqueuedAt,
+      })),
+    };
+  }
+}
+
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+export const formatWatchStatusLines = (opts: {
+  snapshot: WatchSchedulerSnapshot;
+  harnessLabel: string;
+  watchedCount: number;
+  now: number;
+  spinnerIdx: number;
+  stallWarnMs: number;
+  memoryPercent?: number | null;
+  cancelPickerActive?: boolean;
+  showControls?: boolean;
+  width?: number;
+}): string[] => {
+  const {
+    snapshot,
+    harnessLabel,
+    watchedCount,
+    now,
+    spinnerIdx,
+    stallWarnMs,
+    memoryPercent,
+    cancelPickerActive,
+    showControls = true,
+    width = 100,
+  } = opts;
+  const maxWidth = Math.max(40, width - 1);
+  const idleCount = Math.max(
+    0,
+    watchedCount - snapshot.running.length - snapshot.queued.length,
+  );
+  const memPart =
+    typeof memoryPercent === "number" && Number.isFinite(memoryPercent)
+      ? ` · RAM ${memoryPercent}%`
+      : "";
+  const pausedBadge = snapshot.paused
+    ? ` ${ANSI.yellow}[PAUSED]${ANSI.reset}`
+    : "";
+  const header = `${ANSI.dim}───${ANSI.reset} ${ANSI.bold}dcl watch${ANSI.reset} · ${harnessLabel} · ${ANSI.cyan}${snapshot.running.length}/${snapshot.maxConcurrent}${ANSI.reset} running · ${snapshot.queued.length} queued · ${idleCount} idle${memPart}${pausedBadge}`;
+
+  const lines: string[] = [truncateAnsiVisible(header, maxWidth)];
+
+  const spinner = SPINNER_FRAMES[spinnerIdx % SPINNER_FRAMES.length];
+  const labelWidth = Math.min(
+    22,
+    Math.max(8, ...snapshot.running.map((r) => r.projectLabel.length)),
+  );
+  for (let i = 0; i < snapshot.running.length; i += 1) {
+    const r = snapshot.running[i];
+    const elapsed = formatWatchDuration(now - r.startedAt);
+    const quietMs = now - r.lastOutputAt;
+    const isStalled = r.streaming && stallWarnMs > 0 && quietMs >= stallWarnMs;
+    const icon = isStalled
+      ? `${ANSI.yellow}⚠${ANSI.reset}`
+      : `${ANSI.cyan}${spinner}${ANSI.reset}`;
+    const idxPrefix = cancelPickerActive ? `${ANSI.yellow}[${i + 1}]${ANSI.reset} ` : "";
+    const label =
+      r.projectLabel.length > labelWidth
+        ? `${r.projectLabel.slice(0, labelWidth - 1)}…`
+        : r.projectLabel.padEnd(labelWidth, " ");
+    const activityNote = r.streaming
+      ? isStalled
+        ? `${r.activity} ${ANSI.yellow}(quiet ${formatWatchDuration(quietMs)} — may be stalled)${ANSI.reset}`
+        : `${r.activity} ${ANSI.dim}(${formatWatchDuration(quietMs)} ago)${ANSI.reset}`
+      : `${ANSI.dim}${r.reason || "running"}${ANSI.reset}`;
+    lines.push(
+      truncateAnsiVisible(
+        `  ${icon} ${idxPrefix}${ANSI.bold}${label}${ANSI.reset} ${ANSI.dim}${elapsed.padStart(6, " ")}${ANSI.reset}  ${activityNote}`,
+        maxWidth,
+      ),
+    );
+  }
+
+  if (snapshot.queued.length > 0) {
+    const preview = snapshot.queued
+      .slice(0, 5)
+      .map((q) => (q.priority === "high" ? `${q.projectLabel} [human]` : q.projectLabel))
+      .join(", ");
+    const extra = snapshot.queued.length > 5 ? ` +${snapshot.queued.length - 5} more` : "";
+    lines.push(
+      truncateAnsiVisible(
+        `  ${ANSI.yellow}⏳${ANSI.reset} ${ANSI.dim}queued (${snapshot.queued.length}):${ANSI.reset} ${preview}${extra}`,
+        maxWidth,
+      ),
+    );
+  }
+
+  if (showControls) {
+    if (cancelPickerActive && snapshot.running.length > 0) {
+      const choices = snapshot.running
+        .slice(0, 9)
+        .map((r, idx) => `[${idx + 1}] ${r.projectLabel}`)
+        .join("  ");
+      lines.push(
+        truncateAnsiVisible(
+          `  ${ANSI.yellow}Cancel turn:${ANSI.reset} ${choices}  ${ANSI.dim}[Esc] abort${ANSI.reset}`,
+          maxWidth,
+        ),
+      );
+    } else {
+      lines.push(
+        truncateAnsiVisible(
+          `  ${ANSI.dim}+/- concurrency (${snapshot.maxConcurrent}) · p ${snapshot.paused ? "resume" : "pause"} · k cancel turn · s status · Ctrl+C quit${ANSI.reset}`,
+          maxWidth,
+        ),
+      );
+    }
+  }
+
+  return lines;
+};
+
+export const formatWatchHeartbeatLine = (opts: {
+  snapshot: WatchSchedulerSnapshot;
+  now: number;
+  stallWarnMs: number;
+  memoryPercent?: number | null;
+}): string => {
+  const { snapshot, now, stallWarnMs, memoryPercent } = opts;
+  const parts: string[] = [];
+  if (snapshot.running.length > 0) {
+    const runningDesc = snapshot.running
+      .map((r) => {
+        const elapsed = formatWatchDuration(now - r.startedAt);
+        const quietMs = now - r.lastOutputAt;
+        if (!r.streaming) {
+          return `${r.projectLabel}: ${elapsed}`;
+        }
+        const quietTag =
+          stallWarnMs > 0 && quietMs >= stallWarnMs
+            ? `STALLED? quiet ${formatWatchDuration(quietMs)}`
+            : `active ${formatWatchDuration(quietMs)} ago`;
+        return `${r.projectLabel}: ${elapsed} (${r.activity}, ${quietTag})`;
+      })
+      .join("; ");
+    parts.push(
+      `${snapshot.running.length}/${snapshot.maxConcurrent} running [${runningDesc}]`,
+    );
+  } else {
+    parts.push(`0/${snapshot.maxConcurrent} running`);
+  }
+  if (snapshot.queued.length > 0) {
+    const qNames = snapshot.queued
+      .slice(0, 5)
+      .map((q) => (q.priority === "high" ? `${q.projectLabel}[human]` : q.projectLabel))
+      .join(", ");
+    const extra = snapshot.queued.length > 5 ? ` +${snapshot.queued.length - 5}` : "";
+    parts.push(`queued: ${snapshot.queued.length} (${qNames}${extra})`);
+  }
+  if (snapshot.paused) {
+    parts.push("PAUSED");
+  }
+  if (typeof memoryPercent === "number" && Number.isFinite(memoryPercent)) {
+    parts.push(`RAM ${memoryPercent}%`);
+  }
+  return `[dcl watch] status: ${parts.join(" | ")}`;
+};
+
+const sampleMemoryPercent = (): number | null => {
+  try {
+    const total = totalmem();
+    const free = freemem();
+    if (!Number.isFinite(total) || total <= 0) return null;
+    return Math.min(100, Math.max(0, Math.round(((total - free) / total) * 100)));
+  } catch {
+    return null;
+  }
+};
+
+class WatchStatusDisplay {
+  private scheduler: WatchTurnScheduler;
+  private harnessLabel: string;
+  private interactive: boolean;
+  private getWatchedCount: () => number;
+  private stallWarnMs: number;
+  private heartbeatIntervalMs: number;
+  private onStop: () => void;
+  private out: NodeJS.WriteStream;
+  private stdin: NodeJS.ReadStream;
+  private footerLines = 0;
+  private spinnerIdx = 0;
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private lastHeartbeatAt = Date.now();
+  private lastMemSampleAt = 0;
+  private cachedMemPercent: number | null = null;
+  private cancelPickerUntil = 0;
+  private started = false;
+  private stopped = false;
+  private keyListenerAttached = false;
+  private wasRaw = false;
+
+  constructor(opts: {
+    scheduler: WatchTurnScheduler;
+    harnessLabel: string;
+    interactive: boolean;
+    getWatchedCount: () => number;
+    stallWarnMs: number;
+    heartbeatIntervalMs?: number;
+    onStop: () => void;
+    out?: NodeJS.WriteStream;
+    stdin?: NodeJS.ReadStream;
+  }) {
+    this.scheduler = opts.scheduler;
+    this.harnessLabel = opts.harnessLabel;
+    this.interactive = opts.interactive;
+    this.getWatchedCount = opts.getWatchedCount;
+    this.stallWarnMs = opts.stallWarnMs;
+    this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    this.onStop = opts.onStop;
+    this.out = opts.out ?? process.stderr;
+    this.stdin = opts.stdin ?? process.stdin;
+  }
+
+  private getMemPercent(now: number): number | null {
+    if (now - this.lastMemSampleAt >= 5_000) {
+      this.lastMemSampleAt = now;
+      this.cachedMemPercent = sampleMemoryPercent();
+    }
+    return this.cachedMemPercent;
+  }
+
+  private clearFooter(): void {
+    if (this.footerLines > 0) {
+      this.out.write(`\x1b[${this.footerLines}A\r\x1b[J`);
+      this.footerLines = 0;
+    }
+  }
+
+  private renderFooter(): void {
+    if (!this.interactive || !this.started || this.stopped) return;
+    const now = Date.now();
+    if (this.cancelPickerUntil > 0 && now >= this.cancelPickerUntil) {
+      this.cancelPickerUntil = 0;
+    }
+    const snap = this.scheduler.snapshot();
+    if (this.cancelPickerUntil > 0 && snap.running.length === 0) {
+      this.cancelPickerUntil = 0;
+    }
+    const lines = formatWatchStatusLines({
+      snapshot: snap,
+      harnessLabel: this.harnessLabel,
+      watchedCount: this.getWatchedCount(),
+      now,
+      spinnerIdx: this.spinnerIdx,
+      stallWarnMs: this.stallWarnMs,
+      memoryPercent: this.getMemPercent(now),
+      cancelPickerActive: this.cancelPickerUntil > now,
+      showControls: this.keyListenerAttached,
+      width: this.out.columns || 100,
+    });
+    this.footerLines = renderMenuFrame(lines, this.footerLines, this.out);
+  }
+
+  log(line: string): void {
+    const clean = line.endsWith("\n") ? line.slice(0, -1) : line;
+    if (this.interactive && this.started && !this.stopped) {
+      this.clearFooter();
+      this.out.write(`${clean}\n`);
+      this.renderFooter();
+    } else {
+      this.out.write(`${clean}\n`);
+    }
+  }
+
+  onSchedulerChange(): void {
+    if (!this.started || this.stopped) return;
+    if (this.interactive) {
+      this.renderFooter();
+    }
+  }
+
+  private printSnapshot(): void {
+    const now = Date.now();
+    const snap = this.scheduler.snapshot();
+    const mem = this.getMemPercent(now);
+    const lines: string[] = [
+      `[dcl watch] snapshot: ${snap.running.length}/${snap.maxConcurrent} running, ${snap.queued.length} queued, ${this.getWatchedCount()} watched${snap.paused ? " (PAUSED)" : ""}${mem !== null ? `, RAM ${mem}%` : ""}`,
+    ];
+    for (const r of snap.running) {
+      const elapsed = formatWatchDuration(now - r.startedAt);
+      const quiet = formatWatchDuration(now - r.lastOutputAt);
+      lines.push(
+        `  running: ${r.projectLabel} (${elapsed}, ${r.streaming ? `${r.activity}, last output ${quiet} ago` : r.reason})`,
+      );
+    }
+    for (let i = 0; i < snap.queued.length; i += 1) {
+      const q = snap.queued[i];
+      const waited = formatWatchDuration(now - q.enqueuedAt);
+      lines.push(
+        `  queued #${i + 1}: ${q.projectLabel} (${q.priority === "high" ? "human" : q.reason}, waiting ${waited})`,
+      );
+    }
+    this.log(lines.join("\n"));
+  }
+
+  private onKeyData = (buf: Buffer | string) => {
+    if (this.stopped) return;
+    const tokens = parseKeyTokens(typeof buf === "string" ? buf : buf.toString("utf8"));
+    for (const key of tokens) {
+      if (key === "\x03") {
+        this.onStop();
+        return;
+      }
+      const now = Date.now();
+      if (this.cancelPickerUntil > now) {
+        if (key === "\x1b") {
+          this.cancelPickerUntil = 0;
+          this.renderFooter();
+          continue;
+        }
+        if (key >= "1" && key <= "9") {
+          const idx = Number(key) - 1;
+          const snap = this.scheduler.snapshot();
+          const target = snap.running[idx];
+          this.cancelPickerUntil = 0;
+          if (target) {
+            this.log(`[dcl watch] cancelling active turn on ${target.projectLabel}...`);
+            this.scheduler.cancelRunning(target.projectId);
+          } else {
+            this.renderFooter();
+          }
+          continue;
+        }
+      }
+      if (key === "+" || key === "=") {
+        const next = this.scheduler.setMaxConcurrent(this.scheduler.getMaxConcurrent() + 1);
+        this.log(`[dcl watch] concurrency -> ${next}`);
+      } else if (key === "-" || key === "_") {
+        const cur = this.scheduler.getMaxConcurrent();
+        if (cur > 1) {
+          const next = this.scheduler.setMaxConcurrent(cur - 1);
+          this.log(`[dcl watch] concurrency -> ${next}`);
+        }
+      } else if (key === "p" || key === "P") {
+        const nextPaused = !this.scheduler.isPaused();
+        this.scheduler.setPaused(nextPaused);
+        this.log(
+          nextPaused
+            ? "[dcl watch] queue paused (active turns will finish; press p to resume)"
+            : "[dcl watch] queue resumed",
+        );
+      } else if (key === "s" || key === "S") {
+        this.printSnapshot();
+      } else if (key === "k" || key === "K") {
+        const snap = this.scheduler.snapshot();
+        if (snap.running.length === 0) {
+          this.log("[dcl watch] no active turns to cancel");
+        } else if (snap.running.length === 1) {
+          const target = snap.running[0];
+          this.log(`[dcl watch] cancelling active turn on ${target.projectLabel}...`);
+          this.scheduler.cancelRunning(target.projectId);
+        } else {
+          this.cancelPickerUntil = Date.now() + 10_000;
+          this.renderFooter();
+        }
+      }
+    }
+  };
+
+  private onTick(): void {
+    if (this.stopped) return;
+    const now = Date.now();
+    const snap = this.scheduler.snapshot();
+
+    if (this.stallWarnMs > 0) {
+      for (const r of snap.running) {
+        if (!r.streaming || r.stallWarned) continue;
+        const quietMs = now - r.lastOutputAt;
+        if (quietMs >= this.stallWarnMs) {
+          if (this.scheduler.markStallWarned(r.projectId)) {
+            this.log(
+              `[dcl watch:${r.projectLabel}] warning: no output for ${formatWatchDuration(quietMs)} (last: ${r.activity || "starting"}) — turn may be stalled`,
+            );
+          }
+        }
+      }
+    }
+
+    if (this.interactive) {
+      if (snap.running.length > 0 || snap.queued.length > 0 || this.cancelPickerUntil > 0) {
+        this.spinnerIdx = (this.spinnerIdx + 1) % SPINNER_FRAMES.length;
+        this.renderFooter();
+      }
+    } else if (
+      this.heartbeatIntervalMs > 0 &&
+      (snap.running.length > 0 || snap.queued.length > 0) &&
+      now - this.lastHeartbeatAt >= this.heartbeatIntervalMs
+    ) {
+      this.lastHeartbeatAt = now;
+      this.log(
+        formatWatchHeartbeatLine({
+          snapshot: snap,
+          now,
+          stallWarnMs: this.stallWarnMs,
+          memoryPercent: this.getMemPercent(now),
+        }),
+      );
+    }
+  }
+
+  start(): void {
+    if (this.started || this.stopped) return;
+    this.started = true;
+    this.lastHeartbeatAt = Date.now();
+    if (
+      this.interactive &&
+      this.stdin.isTTY &&
+      typeof this.stdin.setRawMode === "function"
+    ) {
+      try {
+        this.wasRaw = Boolean((this.stdin as { isRaw?: boolean }).isRaw);
+        this.stdin.setRawMode(true);
+        this.stdin.resume();
+        this.stdin.on("data", this.onKeyData);
+        this.keyListenerAttached = true;
+      } catch {
+        this.keyListenerAttached = false;
+      }
+    }
+    if (this.interactive) {
+      this.renderFooter();
+    }
+    const tickMs = this.interactive ? 1_000 : 5_000;
+    this.tickTimer = setInterval(() => this.onTick(), tickMs);
+    this.tickTimer.unref?.();
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this.keyListenerAttached) {
+      this.stdin.off("data", this.onKeyData);
+      try {
+        this.stdin.setRawMode(this.wasRaw);
+      } catch {
+        // ignore
+      }
+      this.stdin.pause();
+      this.keyListenerAttached = false;
+    }
+    if (this.interactive) {
+      this.clearFooter();
+    }
+  }
+}
+
 const dispatchToHarness = async (opts: {
   harness: SupportedHarness;
   cwd: string;
@@ -2716,9 +3799,18 @@ const dispatchToHarness = async (opts: {
   effort?: string;
   prompt: string;
   extraEnv?: Record<string, string | undefined>;
+  stallTimeoutMs?: number;
+  turnTimeoutMs?: number;
   onThreadId?: (id: string) => void;
+  onActivityLabel?: (label: string) => void;
+  onOutput?: () => void;
   onSpawn?: (controller: HarnessProcessController) => void;
-}): Promise<{ threadId?: string; stdout: string; interrupted: boolean }> => {
+}): Promise<{
+  threadId?: string;
+  stdout: string;
+  interrupted: boolean;
+  timeoutKind?: "stall" | "turn";
+}> => {
   const inv = buildHarnessInvocation(opts);
   let streamedThreadId: string | undefined;
   const res = await runHarnessProcess({
@@ -2727,18 +3819,28 @@ const dispatchToHarness = async (opts: {
     cwd: opts.cwd,
     stdin: inv.stdin,
     extraEnv: opts.extraEnv,
+    stallTimeoutMs: opts.stallTimeoutMs,
+    turnTimeoutMs: opts.turnTimeoutMs,
     onSpawn: opts.onSpawn,
+    onActivity: () => {
+      opts.onOutput?.();
+    },
     onStdoutLine: (line) => {
       const discovered = extractThreadIdFromLine(line);
       if (discovered && discovered !== streamedThreadId) {
         streamedThreadId = discovered;
         opts.onThreadId?.(discovered);
       }
+      const activity = extractHarnessActivityFromLine(opts.harness, line);
+      if (activity) {
+        opts.onActivityLabel?.(activity);
+      }
     },
   });
   const id = extractThreadId(res.stdout) ?? streamedThreadId ?? opts.threadId;
   if (res.interrupted) {
     const cleanSuccessBeforeSigint =
+      !res.timeoutKind &&
       res.exitCode === 0 &&
       isHarnessJsonSuccess(res.stdout) &&
       !isHarnessJsonInterrupted(res.stdout);
@@ -2753,6 +3855,7 @@ const dispatchToHarness = async (opts: {
       threadId: id || undefined,
       stdout: res.stdout,
       interrupted: true,
+      ...(res.timeoutKind ? { timeoutKind: res.timeoutKind } : {}),
     };
   }
   const jsonErr = detectHarnessJsonError(res.stdout);
@@ -2770,11 +3873,17 @@ const dispatchToCustomCmd = async (opts: {
   prompt: string;
   turnId?: string;
   model?: string;
-}): Promise<void> => {
-  await new Promise<void>((resolvePromise, rejectPromise) => {
+  turnTimeoutMs?: number;
+  onSpawn?: (controller: HarnessProcessController) => void;
+  onOutput?: () => void;
+  onLog?: (line: string) => void;
+}): Promise<{ interrupted: boolean; timeoutKind?: "stall" | "turn" }> => {
+  const useProcessGroup = process.platform !== "win32";
+  return await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn("sh", ["-lc", opts.cmd], {
       cwd: opts.cwd,
-      stdio: "inherit",
+      stdio: opts.onLog ? ["ignore", "pipe", "pipe"] : "inherit",
+      detached: useProcessGroup,
       env: {
         ...process.env,
         DECLARE_PROJECT: opts.projectId,
@@ -2784,11 +3893,96 @@ const dispatchToCustomCmd = async (opts: {
         ...(opts.model ? { DECLARE_MODEL: opts.model } : {}),
       },
     });
-    child.on("error", rejectPromise);
-    child.on("exit", (code) => {
-      if (code === 0) resolvePromise();
-      else rejectPromise(new Error(`Custom command exited with code ${code}`));
+    let interruptSent = false;
+    let timeoutKind: "stall" | "turn" | undefined;
+    let settled = false;
+    let termTimer: ReturnType<typeof setTimeout> | null = null;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let turnTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearAllTimers = () => {
+      if (termTimer) clearTimeout(termTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (turnTimer) clearTimeout(turnTimer);
+      termTimer = null;
+      killTimer = null;
+      turnTimer = null;
+    };
+
+    const controller: HarnessProcessController = {
+      interrupt: () => {
+        if (interruptSent || settled) return;
+        interruptSent = true;
+        if (turnTimer) {
+          clearTimeout(turnTimer);
+          turnTimer = null;
+        }
+        signalChildTree(child, "SIGINT");
+        termTimer = setTimeout(() => {
+          if (settled) return;
+          signalChildTree(child, "SIGTERM");
+          killTimer = setTimeout(() => {
+            if (settled) return;
+            signalChildTree(child, "SIGKILL");
+          }, 3_000);
+          killTimer.unref?.();
+        }, INTERRUPT_SIGKILL_GRACE_MS);
+        termTimer.unref?.();
+      },
+      wasInterrupted: () => interruptSent,
+    };
+
+    if ((opts.turnTimeoutMs ?? 0) > 0) {
+      turnTimer = setTimeout(() => {
+        if (settled || interruptSent) return;
+        timeoutKind = "turn";
+        controller.interrupt();
+      }, opts.turnTimeoutMs!);
+      turnTimer.unref?.();
+    }
+
+    const wireStream = (stream: NodeJS.ReadableStream | null) => {
+      if (!stream || !opts.onLog) return;
+      let buf = "";
+      stream.on("data", (chunk: Buffer | string) => {
+        opts.onOutput?.();
+        buf += String(chunk);
+        let nl = buf.indexOf("\n");
+        while (nl !== -1) {
+          const line = buf.slice(0, nl).replace(/\r$/, "");
+          buf = buf.slice(nl + 1);
+          if (line) opts.onLog!(line);
+          nl = buf.indexOf("\n");
+        }
+      });
+      stream.on("end", () => {
+        const trailing = buf.replace(/\r$/, "");
+        if (trailing) opts.onLog!(trailing);
+      });
+    };
+    wireStream(child.stdout);
+    wireStream(child.stderr);
+
+    child.on("error", (err) => {
+      settled = true;
+      clearAllTimers();
+      rejectPromise(err);
     });
+    child.on("close", (code) => {
+      settled = true;
+      clearAllTimers();
+      if (interruptSent) {
+        resolvePromise({
+          interrupted: true,
+          ...(timeoutKind ? { timeoutKind } : {}),
+        });
+      } else if (code === 0) {
+        resolvePromise({ interrupted: false });
+      } else {
+        rejectPromise(new Error(`Custom command exited with code ${code}`));
+      }
+    });
+    opts.onSpawn?.(controller);
   });
 };
 
@@ -2806,6 +4000,8 @@ interface WatchSingleProjectOpts {
   maxIdleMinutes: number;
   maxTurns: number;
   debounceMs: number;
+  stallTimeoutMs: number;
+  turnTimeoutMs: number;
   interruptEnabled: boolean;
   explicitThreadId?: string;
   resetThread: boolean;
@@ -2817,6 +4013,8 @@ interface WatchSingleProjectOpts {
   signal: AbortSignal;
   throwOnConflict: boolean;
   activeTurnPromises?: Set<Promise<void>>;
+  scheduler: WatchTurnScheduler;
+  log: (line: string) => void;
 }
 
 interface ActiveTurnState {
@@ -2826,6 +4024,7 @@ interface ActiveTurnState {
   threadId?: string;
   controller: HarnessProcessController | null;
   interruptRequested: boolean;
+  cancelKind: "none" | "human_interrupt" | "manual_cancel" | "shutdown";
   interruptTimer: ReturnType<typeof setTimeout> | null;
   interruptDueAt: number | null;
   waitThreadTimer: ReturnType<typeof setTimeout> | null;
@@ -2873,6 +4072,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     maxIdleMinutes,
     maxTurns,
     debounceMs,
+    stallTimeoutMs,
+    turnTimeoutMs,
     interruptEnabled,
     explicitThreadId,
     resetThread,
@@ -2883,10 +4084,13 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     signal,
     throwOnConflict,
     activeTurnPromises,
+    scheduler,
+    log,
   } = opts;
   let takeoverOnConnect = opts.takeoverOnConnect;
   let seenSkillRevision = 0;
   const prefix = `[dcl watch:${projectLabel}]`;
+  const isStreamingHarness = Boolean(!customCmd && harness && STREAMING_HARNESSES.has(harness));
 
   const projectState: WatchProjectState = stateMap[projectId] ?? {
     lastEventId: 0,
@@ -2909,6 +4113,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
   const wakeQueue = new WatchWakeQueue();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushDueAt: number | null = null;
+  let waitingForSlot = false;
   let flushing = false;
   let stopped = false;
   let consecutiveFailures = 0;
@@ -2932,12 +4137,15 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     if (stopped || signal.aborted) return;
     clearActiveTurnTimers(turn);
     turn.interruptRequested = true;
+    if (turn.cancelKind === "none") {
+      turn.cancelKind = "human_interrupt";
+    }
     if (!turn.controller || turn.controller.wasInterrupted()) return;
     const threadNote = turn.threadId
       ? ` on thread ${turn.threadId.slice(0, 8)}`
       : "";
-    process.stderr.write(
-      `${prefix} interrupting active ${turn.harness} turn${threadNote} for new human update...\n`,
+    log(
+      `${prefix} interrupting active ${turn.harness} turn${threadNote} for new human update...`,
     );
     turn.controller.interrupt();
   };
@@ -2973,6 +4181,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         return;
       }
       turn.interruptRequested = true;
+      turn.cancelKind = "human_interrupt";
       const remainingWaitMs = Math.max(
         0,
         INTERRUPT_THREAD_WAIT_MS - (Date.now() - turn.startedAt),
@@ -2997,9 +4206,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     projectState.threadId = discoveredThreadId;
     delete projectState.agyStepCursors;
     projectState.threadTurns = 0;
-    process.stderr.write(
-      `${prefix} bound -> ${harness} thread ${discoveredThreadId}\n`,
-    );
+    log(`${prefix} bound -> ${harness} thread ${discoveredThreadId}`);
     stateMap[projectId] = saveWatchProjectState(projectId, projectState);
   };
 
@@ -3011,6 +4218,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       flushTimer = null;
     }
     if (activeTurn) {
+      activeTurn.cancelKind = "shutdown";
       clearActiveTurnTimers(activeTurn);
       activeTurn.controller?.interrupt();
     }
@@ -3018,9 +4226,50 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
   signal.addEventListener("abort", stopLocal, { once: true });
 
   const flushBatch = async () => {
-    if (stopped || flushing || !wakeQueue.hasPending()) return;
+    if (stopped || flushing || waitingForSlot || !wakeQueue.hasPending()) return;
+
+    waitingForSlot = true;
+    const pendingPreview = wakeQueue.peekPending();
+    const priority: WatchTurnPriority = wakeQueue.hasInterruptingPending()
+      ? "high"
+      : "normal";
+    const reason = describeWakeReason(pendingPreview);
+
+    const slot = await scheduler.acquire({
+      projectId,
+      projectLabel,
+      priority,
+      reason,
+      streaming: isStreamingHarness,
+      signal,
+      onQueued: ({ position, totalQueued, runningLabels }) => {
+        const prioTag = priority === "high" ? ", human priority" : "";
+        const runningNote =
+          runningLabels.length > 0
+            ? ` — running: ${runningLabels.slice(0, 3).join(", ")}${
+                runningLabels.length > 3 ? ` +${runningLabels.length - 3}` : ""
+              }`
+            : scheduler.isPaused()
+              ? " — queue paused"
+              : "";
+        log(
+          `${prefix} queued (#${position}/${totalQueued}${prioTag}; waiting for slot${runningNote})`,
+        );
+      },
+    });
+    waitingForSlot = false;
+    if (!slot) return;
+
+    if (stopped || signal.aborted || !wakeQueue.hasPending()) {
+      slot.release();
+      return;
+    }
+
     const batch = wakeQueue.takeBatch(projectState.lastEventId);
-    if (batch.length === 0) return;
+    if (batch.length === 0) {
+      slot.release();
+      return;
+    }
     flushing = true;
     let resolveTurnDone: () => void = () => {};
     const turnDonePromise = new Promise<void>((res) => {
@@ -3052,8 +4301,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         maxIdleMinutes,
       });
       if (rotateReason) {
-        process.stderr.write(
-          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${rotateReason}); starting fresh\n`,
+        log(
+          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${rotateReason}); starting fresh`,
         );
         delete projectState.threadId;
         delete projectState.agyStepCursors;
@@ -3083,24 +4332,42 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       threadId: projectState.threadId,
       controller: null,
       interruptRequested: false,
+      cancelKind: "none",
       interruptTimer: null,
       interruptDueAt: null,
       waitThreadTimer: null,
     };
     activeTurn = currentTurn;
+    slot.setCancel(() => {
+      if (activeTurn !== currentTurn) return;
+      clearActiveTurnTimers(currentTurn);
+      currentTurn.cancelKind = "manual_cancel";
+      currentTurn.controller?.interrupt();
+    });
+
     try {
       const maxId = batch[batch.length - 1].id;
       const startedAt = currentTurn.startedAt;
       const turnId = `turn_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const wakeIssueNumbers = extractWakeIssueNumbers(batch);
-      process.stderr.write(
-        `${prefix} waking ${customCmd ? "custom cmd" : harness} with ${batch.length} event(s) (up to #${maxId})...\n`,
+      const waitedNote =
+        slot.waitedMs >= 1_000
+          ? ` after waiting ${formatWatchDuration(slot.waitedMs)}`
+          : "";
+      const snap = scheduler.snapshot();
+      const slotNote =
+        snap.maxConcurrent > 1 || snap.queued.length > 0
+          ? ` [${snap.running.length}/${snap.maxConcurrent}]`
+          : "";
+      log(
+        `${prefix} waking ${customCmd ? "custom cmd" : harness} with ${batch.length} event(s) (up to #${maxId})${waitedNote}${slotNote}...`,
       );
       let turnUsage: ExtractedTurnUsage | null = null;
       let rootContextTokens = 0;
       let resInterrupted = false;
+      let resTimeoutKind: "stall" | "turn" | undefined;
       if (customCmd) {
-        await dispatchToCustomCmd({
+        const customRes = await dispatchToCustomCmd({
           cmd: customCmd,
           cwd,
           projectId,
@@ -3108,7 +4375,19 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           prompt,
           turnId,
           model,
+          turnTimeoutMs,
+          onOutput: () => slot.markOutput(),
+          onLog: (line) => log(`${prefix} ${line}`),
+          onSpawn: (controller) => {
+            if (activeTurn !== currentTurn) return;
+            currentTurn.controller = controller;
+            if (stopped || signal.aborted || currentTurn.cancelKind === "manual_cancel") {
+              controller.interrupt();
+            }
+          },
         });
+        resInterrupted = customRes.interrupted;
+        resTimeoutKind = customRes.timeoutKind;
       } else if (harness) {
         const res = await dispatchToHarness({
           harness,
@@ -3123,15 +4402,24 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             DECLARE_HARNESS: harness,
             DECLARE_MODEL: model,
           },
+          stallTimeoutMs: isStreamingHarness ? stallTimeoutMs : 0,
+          turnTimeoutMs,
+          onOutput: () => slot.markOutput(),
+          onActivityLabel: (label) => slot.updateActivity(label),
           onSpawn: (controller) => {
             if (activeTurn !== currentTurn) return;
             currentTurn.controller = controller;
             if (
               stopped ||
               signal.aborted ||
+              currentTurn.cancelKind === "manual_cancel" ||
               (currentTurn.interruptRequested && currentTurn.threadId)
             ) {
-              if (stopped || signal.aborted) {
+              if (
+                stopped ||
+                signal.aborted ||
+                currentTurn.cancelKind === "manual_cancel"
+              ) {
                 controller.interrupt();
               } else {
                 executeActiveTurnInterrupt(currentTurn);
@@ -3148,6 +4436,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           },
         });
         resInterrupted = res.interrupted;
+        resTimeoutKind = res.timeoutKind;
         if (res.threadId) {
           bindProjectThread(res.threadId);
         }
@@ -3179,14 +4468,38 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       const usageThreadId = projectState.threadId ?? null;
 
       if (resInterrupted) {
-        consecutiveFailures = 0;
-        if (stopped || signal.aborted) {
+        if (stopped || signal.aborted || currentTurn.cancelKind === "shutdown") {
           wakeQueue.requeueBatch(batch, projectState.lastEventId);
           return;
         }
+        if (resTimeoutKind === "stall") {
+          consecutiveFailures += 1;
+          log(
+            `${prefix} turn stalled after ${elapsedSec}s (no output for ${formatWatchDuration(stallTimeoutMs)}) — killed and requeuing ${batch.length} event(s)`,
+          );
+          wakeQueue.requeueBatch(batch, projectState.lastEventId);
+          return;
+        }
+        if (resTimeoutKind === "turn") {
+          consecutiveFailures += 1;
+          log(
+            `${prefix} turn hit timeout (${formatWatchDuration(turnTimeoutMs)}) — killed and requeuing ${batch.length} event(s)`,
+          );
+          wakeQueue.requeueBatch(batch, projectState.lastEventId);
+          return;
+        }
+        if (currentTurn.cancelKind === "manual_cancel") {
+          consecutiveFailures += 1;
+          log(
+            `${prefix} turn cancelled by user after ${elapsedSec}s — requeuing ${batch.length} event(s)`,
+          );
+          wakeQueue.requeueBatch(batch, projectState.lastEventId);
+          return;
+        }
+        consecutiveFailures = 0;
         if (projectState.threadId && wakeQueue.hasPending()) {
-          process.stderr.write(
-            `${prefix} turn interrupted in ${elapsedSec}s on thread ${projectState.threadId.slice(0, 8)}; resuming with queued update(s)...\n`,
+          log(
+            `${prefix} turn interrupted in ${elapsedSec}s on thread ${projectState.threadId.slice(0, 8)}; resuming with queued update(s)...`,
           );
           pendingInterruptedEvents = mergeWakeEventsChronological(
             pendingInterruptedEvents,
@@ -3220,8 +4533,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           wasInterruptedForPending = true;
           return;
         }
-        process.stderr.write(
-          `${prefix} turn interrupted before thread bound; requeuing ${batch.length} event(s)...\n`,
+        log(
+          `${prefix} turn interrupted before thread bound; requeuing ${batch.length} event(s)...`,
         );
         wakeQueue.requeueBatch(batch, projectState.lastEventId);
         wasInterruptedForPending = true;
@@ -3237,8 +4550,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
               : ""
           }`
         : "";
-      process.stderr.write(
-        `${prefix} turn finished in ${elapsedSec}s (up to #${maxId})${usageNote}\n`,
+      log(
+        `${prefix} turn finished in ${elapsedSec}s (up to #${maxId})${usageNote}`,
       );
       if (!customCmd && projectState.threadId) {
         projectState.threadTurns = (projectState.threadTurns ?? 0) + 1;
@@ -3254,8 +4567,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           maxIdleMinutes: 0,
         });
         if (postRotateReason) {
-          process.stderr.write(
-            `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${postRotateReason}); next wake starts fresh\n`,
+          log(
+            `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${postRotateReason}); next wake starts fresh`,
           );
           delete projectState.threadId;
           delete projectState.agyStepCursors;
@@ -3294,8 +4607,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       ]);
     } catch (err) {
       consecutiveFailures += 1;
-      process.stderr.write(
-        `${prefix} dispatch failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      log(
+        `${prefix} dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       wakeQueue.requeueBatch(batch, projectState.lastEventId);
     } finally {
@@ -3303,6 +4616,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       if (activeTurn === currentTurn) {
         activeTurn = null;
       }
+      slot.setCancel(null);
+      slot.release();
       flushing = false;
       activeTurnPromises?.delete(turnDonePromise);
       resolveTurnDone();
@@ -3335,14 +4650,14 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     }, delayMs);
   };
 
-  process.stderr.write(
+  log(
     `${prefix} attached (${
       customCmd
         ? "custom cmd"
         : projectState.threadId
           ? `${harness}, thread ${projectState.threadId}`
           : `${harness}, auto-thread`
-    })\n`,
+    })`,
   );
 
   const watcherId = `${hostname()}-${projectId}`.slice(0, 120);
@@ -3405,8 +4720,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           const parsed = JSON.parse(raw) as Record<string, unknown>;
           if (evName === "evicted") {
             stopLocal();
-            process.stderr.write(
-              `${prefix} disconnected: ${String(parsed.reason ?? "another watcher took over")}\n`,
+            log(
+              `${prefix} disconnected: ${String(parsed.reason ?? "another watcher took over")}`,
             );
             return;
           }
@@ -3429,6 +4744,14 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
                     debounceMs,
                   ),
                 );
+              } else if (waitingForSlot) {
+                if (isInterruptingWake(wake)) {
+                  scheduler.promote(
+                    projectId,
+                    "high",
+                    describeWakeReason(wakeQueue.peekPending()),
+                  );
+                }
               } else if (!flushing) {
                 scheduleFlush(computeWakeDebounceMs([wake], debounceMs));
               }
@@ -3465,11 +4788,11 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         if (throwOnConflict) {
           throw new Error(cleanMsg);
         }
-        process.stderr.write(`${prefix} skipped: ${cleanMsg}\n`);
+        log(`${prefix} skipped: ${cleanMsg}`);
         return;
       }
-      process.stderr.write(
-        `${prefix} stream disconnected (${msg}), reconnecting in ${Math.round(retryMs / 1000)}s...\n`,
+      log(
+        `${prefix} stream disconnected (${msg}), reconnecting in ${Math.round(retryMs / 1000)}s...`,
       );
       await sleepWithAbort(retryMs, signal);
       retryMs = Math.min(30_000, Math.round(retryMs * 1.6));
@@ -3546,16 +4869,6 @@ export interface MenuOption<T> {
   selected?: boolean;
 }
 
-const ANSI = {
-  reset: "\x1b[0m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  cyan: "\x1b[36m",
-  green: "\x1b[32m",
-  yellow: "\x1b[33m",
-  hideCursor: "\x1b[?25l",
-  showCursor: "\x1b[?25h",
-};
 
 const isInteractiveTerminal = (): boolean =>
   Boolean(
@@ -4392,6 +5705,30 @@ const runWatchLoop = async (
     Number.isFinite(parsedMaxTurns) && parsedMaxTurns >= 0
       ? Math.floor(parsedMaxTurns)
       : DEFAULT_MAX_TURNS;
+  const { concurrency: maxConcurrent, source: concurrencySource } =
+    resolveWatchConcurrency({
+      flagValue: strFlag(flags, "concurrency", "max-parallel"),
+      envValue: process.env.DECLARE_CONCURRENCY,
+    });
+  const rawStallTimeout =
+    strFlag(flags, "stall-timeout") ?? process.env.DECLARE_STALL_TIMEOUT;
+  const parsedStallTimeout =
+    rawStallTimeout !== undefined
+      ? Number(rawStallTimeout)
+      : DEFAULT_STALL_TIMEOUT_MINUTES;
+  const stallTimeoutMs =
+    Number.isFinite(parsedStallTimeout) && parsedStallTimeout >= 0
+      ? Math.round(parsedStallTimeout * 60_000)
+      : DEFAULT_STALL_TIMEOUT_MINUTES * 60_000;
+  const rawTurnTimeout =
+    strFlag(flags, "turn-timeout") ?? process.env.DECLARE_TURN_TIMEOUT;
+  const parsedTurnTimeout =
+    rawTurnTimeout !== undefined ? Number(rawTurnTimeout) : 0;
+  const turnTimeoutMs =
+    Number.isFinite(parsedTurnTimeout) && parsedTurnTimeout > 0
+      ? Math.round(parsedTurnTimeout * 60_000)
+      : 0;
+  const showLiveStatus = interactive && !boolFlag(flags, "no-status");
   const noSkillSync =
     boolFlag(flags, "no-skill-sync") || process.env.DECLARE_NO_SKILL_SYNC === "1";
   const installedSkillPath = getInstalledSkillPath();
@@ -4400,6 +5737,15 @@ const runWatchLoop = async (
     lastCheckedAt: 0,
     etag: null,
     revision: 0,
+  };
+  let displayRef: WatchStatusDisplay | null = null;
+  const log = (line: string) => {
+    if (displayRef) {
+      displayRef.log(line);
+    } else {
+      const clean = line.endsWith("\n") ? line.slice(0, -1) : line;
+      process.stderr.write(`${clean}\n`);
+    }
   };
   const syncSkill = async (force = false) => {
     if (noSkillSync) return;
@@ -4411,9 +5757,7 @@ const runWatchLoop = async (
       force,
     });
     if (res.updated) {
-      process.stderr.write(
-        `[dcl watch] synced updated declare skill -> ${installedSkillPath}\n`,
-      );
+      log(`[dcl watch] synced updated declare skill -> ${installedSkillPath}`);
     }
   };
   await syncSkill(true);
@@ -4422,6 +5766,10 @@ const runWatchLoop = async (
   const rootController = new AbortController();
   const attachedWatcherIds = new Map<string, string>();
   const activeTurnPromises = new Set<Promise<void>>();
+  const activeWatchers = new Map<
+    string,
+    { label: string; controller: AbortController }
+  >();
   let shuttingDown = false;
   const disconnectAll = async () => {
     const entries = Array.from(attachedWatcherIds.entries());
@@ -4436,10 +5784,12 @@ const runWatchLoop = async (
   };
   const onStop = () => {
     if (shuttingDown) {
+      displayRef?.stop();
       process.stderr.write("\n[dcl watch] force quitting.\n");
       process.exit(130);
     }
     shuttingDown = true;
+    displayRef?.stop();
     const hasRunningTurns = activeTurnPromises.size > 0;
     process.stderr.write(
       hasRunningTurns
@@ -4472,55 +5822,84 @@ const runWatchLoop = async (
     : resolvedHarnessBin
       ? `${harness} (${resolvedHarnessBin})${modelSuffix}`
       : `${harness}${modelSuffix}`;
+  const shortHarnessLabel = customCmd
+    ? "custom cmd"
+    : model
+      ? `${harness} (${model})`
+      : String(harness ?? "agent");
+  const scheduler = new WatchTurnScheduler({
+    maxConcurrent,
+    onChange: () => displayRef?.onSchedulerChange(),
+  });
+  const display = new WatchStatusDisplay({
+    scheduler,
+    harnessLabel: shortHarnessLabel,
+    interactive: showLiveStatus,
+    getWatchedCount: () =>
+      explicitProjectId && !forceAllProjects ? 1 : activeWatchers.size,
+    stallWarnMs: DEFAULT_STALL_WARN_MS,
+    onStop,
+  });
+  displayRef = display;
 
   if (explicitProjectId && !forceAllProjects) {
     attachedWatcherIds.set(
       explicitProjectId,
       `${hostname()}-${explicitProjectId}`.slice(0, 120),
     );
-    process.stderr.write(
-      `[dcl watch] connecting to ${conn.url} (harness: ${harnessDisplay})\n`,
-    );
-    await watchSingleProject({
-      conn,
-      projectId: explicitProjectId,
-      projectLabel: explicitProjectId,
-      harness,
-      customCmd,
-      cwd,
-      worktree,
-      model,
-      effort,
-      maxContextTokens,
-      maxIdleMinutes,
-      maxTurns,
-      debounceMs,
-      interruptEnabled,
-      explicitThreadId,
-      resetThread,
-      takeoverOnConnect,
-      inlineSkill,
-      syncSkill,
-      skillSyncState,
-      stateMap,
-      signal: rootController.signal,
-      throwOnConflict: true,
-      activeTurnPromises,
-    });
+    display.start();
+    try {
+      log(
+        `[dcl watch] connecting to ${conn.url} (harness: ${harnessDisplay})`,
+      );
+      await watchSingleProject({
+        conn,
+        projectId: explicitProjectId,
+        projectLabel: explicitProjectId,
+        harness,
+        customCmd,
+        cwd,
+        worktree,
+        model,
+        effort,
+        maxContextTokens,
+        maxIdleMinutes,
+        maxTurns,
+        debounceMs,
+        stallTimeoutMs,
+        turnTimeoutMs,
+        interruptEnabled,
+        explicitThreadId,
+        resetThread,
+        takeoverOnConnect,
+        inlineSkill,
+        syncSkill,
+        skillSyncState,
+        stateMap,
+        signal: rootController.signal,
+        throwOnConflict: true,
+        activeTurnPromises,
+        scheduler,
+        log,
+      });
+    } finally {
+      display.stop();
+    }
     return;
   }
 
   const scopeLabel = selectedProjectIds
     ? `${selectedProjectIds.size} selected ${selectedProjectIds.size === 1 ? "project" : "projects"}`
     : "all active admin projects";
-  process.stderr.write(
-    `[dcl watch] watching ${scopeLabel} at ${conn.url} (harness: ${harnessDisplay})\n`,
+  const concurrencyNote =
+    concurrencySource === "auto"
+      ? `${maxConcurrent} auto`
+      : String(maxConcurrent);
+  display.start();
+  log(
+    `[dcl watch] watching ${scopeLabel} at ${conn.url} (harness: ${harnessDisplay}, concurrency: ${concurrencyNote})`,
   );
 
-  const activeWatchers = new Map<
-    string,
-    { label: string; controller: AbortController }
-  >();
   let warnedEmpty = false;
 
   const syncProjects = async () => {
@@ -4538,7 +5917,7 @@ const runWatchLoop = async (
 
       for (const [pid, entry] of activeWatchers.entries()) {
         if (!activeIds.has(pid)) {
-          process.stderr.write(`[dcl watch] detached ${entry.label} (${pid})\n`);
+          log(`[dcl watch] detached ${entry.label} (${pid})`);
           entry.controller.abort();
           activeWatchers.delete(pid);
           const wid = attachedWatcherIds.get(pid);
@@ -4574,6 +5953,8 @@ const runWatchLoop = async (
           maxIdleMinutes,
           maxTurns,
           debounceMs,
+          stallTimeoutMs,
+          turnTimeoutMs,
           interruptEnabled,
           explicitThreadId: undefined,
           resetThread,
@@ -4585,40 +5966,48 @@ const runWatchLoop = async (
           signal: controller.signal,
           throwOnConflict: false,
           activeTurnPromises,
+          scheduler,
+          log,
         }).finally(() => {
           const cur = activeWatchers.get(proj.id);
           if (cur?.controller === controller) {
             activeWatchers.delete(proj.id);
             attachedWatcherIds.delete(proj.id);
+            display.onSchedulerChange();
           }
         });
       }
+      display.onSchedulerChange();
 
       if (activeProjects.length === 0) {
         if (!warnedEmpty) {
           warnedEmpty = true;
-          process.stderr.write(
+          log(
             selectedProjectIds
-              ? "[dcl watch] none of the selected projects are active right now — polling every 30s...\n"
-              : "[dcl watch] no active admin projects found yet — polling every 30s for new projects...\n",
+              ? "[dcl watch] none of the selected projects are active right now — polling every 30s..."
+              : "[dcl watch] no active admin projects found yet — polling every 30s for new projects...",
           );
         }
       } else {
         warnedEmpty = false;
       }
     } catch (err) {
-      process.stderr.write(
-        `[dcl watch] could not refresh projects list: ${err instanceof Error ? err.message : String(err)}\n`,
+      log(
+        `[dcl watch] could not refresh projects list: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
 
-  await syncProjects();
-  while (!rootController.signal.aborted) {
-    await sleepWithAbort(30_000, rootController.signal);
-    if (!rootController.signal.aborted) {
-      await syncProjects();
+  try {
+    await syncProjects();
+    while (!rootController.signal.aborted) {
+      await sleepWithAbort(30_000, rootController.signal);
+      if (!rootController.signal.aborted) {
+        await syncProjects();
+      }
     }
+  } finally {
+    display.stop();
   }
 };
 
@@ -4712,7 +6101,7 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
-  dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--concurrency <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl skill install [--dir <path>]
   dcl --version
 `;

@@ -56,7 +56,12 @@ Common `dcl watch` flags:
 - `--model <model>` — override the harness's default model
 - `--effort <level>` — pass reasoning effort when supported by the harness
 - `--all` / `--projects <p1,p2>` / `--project <id>` — watch all active admin projects, a comma-separated list, or a single project
+- `--concurrency <N>` — cap parallel project turns (auto-sized to `1` on constrained VMs and `2` on larger hosts; human wakes jump ahead of background schedules/webhooks)
+- `--stall-timeout <min>` / `--turn-timeout <min>` — auto-kill and requeue wedged streaming turns after silent minutes (default `15`, `0` to disable) or cap total turn runtime
+- `--no-status` — disable the pinned interactive TTY status footer (non-TTY runs emit 30s status heartbeats automatically)
 - `--takeover` — transfer the active watcher lease from another machine
+
+In an interactive terminal, use `+`/`-` to adjust concurrency live, `p` to pause/resume draining queued turns, `k` to cancel a stuck turn, and `s` for a status snapshot.
 
 ---
 

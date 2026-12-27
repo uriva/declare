@@ -329,8 +329,8 @@ dcl movie material
 dcl movie save --file highlights.json
 dcl finish (--summary-file <path|-> | --summary '...') [--active-issues 3,7] [--allow-raw-body]
 
-# Single-threaded event watcher (interactive menu by default, or pass --project / --projects / --all; 1 persistent thread per project; auto-detects agy, claude, codex, gemini, opencode, or t3)
-dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<custom command>"]
+# Event watcher (interactive menu by default, or pass --project / --projects / --all; 1 persistent thread per project; auto-caps cross-project turn concurrency by host RAM/CPU with human-wake priority; live status footer + non-TTY heartbeats; auto-detects agy, claude, codex, gemini, opencode, or t3)
+dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--concurrency <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<custom command>"]
 ```
 
 ---

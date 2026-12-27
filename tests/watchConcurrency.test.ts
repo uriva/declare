@@ -1,0 +1,514 @@
+import { tmpdir } from "node:os";
+import { describe, expect, it } from "vitest";
+import {
+  computeDefaultWatchConcurrency,
+  describeWakeReason,
+  extractHarnessActivityFromLine,
+  formatWatchDuration,
+  formatWatchHeartbeatLine,
+  formatWatchStatusLines,
+  resolveWatchConcurrency,
+  runHarnessProcess,
+  truncateAnsiVisible,
+  WatchTurnScheduler,
+  type HarnessProcessController,
+  type WakeEventMsg,
+} from "../cli/declare";
+
+const mkWake = (
+  id: number,
+  kind = "schedule.due",
+  summary = `Event #${id}`,
+): WakeEventMsg => ({
+  id,
+  projectId: "prj_1",
+  kind,
+  actor: "system",
+  summary,
+  payload: null,
+  createdAt: id * 1000,
+});
+
+const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+
+describe("watch concurrency defaults and flag parsing", () => {
+  it("auto-sizes default concurrency conservatively for constrained VMs vs larger hosts", () => {
+    const GiB = 1024 ** 3;
+    expect(computeDefaultWatchConcurrency(2 * GiB, 2)).toBe(1);
+    expect(computeDefaultWatchConcurrency(3 * GiB, 4)).toBe(1);
+    expect(computeDefaultWatchConcurrency(8 * GiB, 1)).toBe(1);
+    expect(computeDefaultWatchConcurrency(4 * GiB, 2)).toBe(2);
+    expect(computeDefaultWatchConcurrency(16 * GiB, 8)).toBe(2);
+  });
+
+  it("resolves explicit flag/env overrides and rejects invalid concurrency values", () => {
+    const GiB = 1024 ** 3;
+    expect(
+      resolveWatchConcurrency({ totalMemBytes: 2 * GiB, cpuCount: 2 }),
+    ).toEqual({ concurrency: 1, source: "auto" });
+    expect(
+      resolveWatchConcurrency({ flagValue: "4", envValue: "2", totalMemBytes: 2 * GiB, cpuCount: 2 }),
+    ).toEqual({ concurrency: 4, source: "explicit" });
+    expect(
+      resolveWatchConcurrency({ envValue: "3", totalMemBytes: 2 * GiB, cpuCount: 2 }),
+    ).toEqual({ concurrency: 3, source: "explicit" });
+    expect(() => resolveWatchConcurrency({ flagValue: "0" })).toThrow(/Invalid --concurrency/);
+    expect(() => resolveWatchConcurrency({ flagValue: "-2" })).toThrow(/Invalid --concurrency/);
+    expect(() => resolveWatchConcurrency({ flagValue: "1.5" })).toThrow(/Invalid --concurrency/);
+    expect(() => resolveWatchConcurrency({ flagValue: "many" })).toThrow(/Invalid --concurrency/);
+  });
+});
+
+describe("WatchTurnScheduler", () => {
+  it("enforces maxConcurrent, reports queue position, and prioritizes human wakes", async () => {
+    const scheduler = new WatchTurnScheduler({ maxConcurrent: 1 });
+    const queuedNotices: Array<{ project: string; position: number; totalQueued: number; runningLabels: string[] }> = [];
+
+    const slotA = await scheduler.acquire({
+      projectId: "prj_a",
+      projectLabel: "alpha",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+    expect(slotA).not.toBeNull();
+    expect(scheduler.snapshot().running.map((r) => r.projectLabel)).toEqual(["alpha"]);
+
+    const order: string[] = [];
+    const pB = scheduler
+      .acquire({
+        projectId: "prj_b",
+        projectLabel: "beta",
+        priority: "normal",
+        reason: "webhook",
+        streaming: true,
+        onQueued: (info) => queuedNotices.push({ project: "beta", ...info }),
+      })
+      .then((s) => {
+        if (s) order.push("beta");
+        return s;
+      });
+    const pC = scheduler
+      .acquire({
+        projectId: "prj_c",
+        projectLabel: "gamma",
+        priority: "high",
+        reason: "human reply",
+        streaming: true,
+        onQueued: (info) => queuedNotices.push({ project: "gamma", ...info }),
+      })
+      .then((s) => {
+        if (s) order.push("gamma");
+        return s;
+      });
+
+    expect(queuedNotices).toEqual([
+      { project: "beta", position: 1, totalQueued: 1, runningLabels: ["alpha"] },
+      { project: "gamma", position: 1, totalQueued: 2, runningLabels: ["alpha"] },
+    ]);
+
+    slotA!.release();
+    const slotC = await pC;
+    expect(slotC?.projectId).toBe("prj_c");
+    expect(order).toEqual(["gamma"]);
+
+    slotC!.release();
+    const slotB = await pB;
+    expect(slotB?.projectId).toBe("prj_b");
+    expect(order).toEqual(["gamma", "beta"]);
+    slotB!.release();
+  });
+
+  it("promotes queued normal projects to high priority and preserves round-robin fairness", async () => {
+    const scheduler = new WatchTurnScheduler({ maxConcurrent: 1 });
+
+    // Run alpha once so it has a higher lastDispatchedSeq than beta
+    const s1 = await scheduler.acquire({
+      projectId: "prj_a",
+      projectLabel: "alpha",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+    s1!.release();
+
+    // Hold the single slot with gamma
+    const hold = await scheduler.acquire({
+      projectId: "prj_g",
+      projectLabel: "gamma",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+
+    const gotOrder: string[] = [];
+    const pA = scheduler
+      .acquire({
+        projectId: "prj_a",
+        projectLabel: "alpha",
+        priority: "normal",
+        reason: "webhook",
+        streaming: true,
+      })
+      .then((s) => {
+        if (s) gotOrder.push("alpha");
+        return s;
+      });
+    const pB = scheduler
+      .acquire({
+        projectId: "prj_b",
+        projectLabel: "beta",
+        priority: "normal",
+        reason: "webhook",
+        streaming: true,
+      })
+      .then((s) => {
+        if (s) gotOrder.push("beta");
+        return s;
+      });
+
+    // Without promotion, beta runs before alpha (round-robin fairness)
+    expect(scheduler.snapshot().queued.map((q) => q.projectLabel)).toEqual(["beta", "alpha"]);
+
+    // Promote alpha due to a human reply -> alpha jumps ahead of beta
+    expect(scheduler.promote("prj_a", "high", "human reply")).toBe(true);
+    expect(scheduler.snapshot().queued.map((q) => q.projectLabel)).toEqual(["alpha", "beta"]);
+
+    hold!.release();
+    const slotA = await pA;
+    slotA!.release();
+    const slotB = await pB;
+    slotB!.release();
+    expect(gotOrder).toEqual(["alpha", "beta"]);
+  });
+
+  it("supports live concurrency resizing, pause/resume, aborting queued items, and cancelling active turns", async () => {
+    const scheduler = new WatchTurnScheduler({ maxConcurrent: 1 });
+    const s1 = await scheduler.acquire({
+      projectId: "prj_1",
+      projectLabel: "one",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+    let cancelCalled = false;
+    s1!.setCancel(() => {
+      cancelCalled = true;
+    });
+
+    const ac = new AbortController();
+    const pAborted = scheduler.acquire({
+      projectId: "prj_abort",
+      projectLabel: "aborted",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+      signal: ac.signal,
+    });
+    ac.abort();
+    expect(await pAborted).toBeNull();
+
+    // Pause prevents draining even when concurrency increases
+    scheduler.setPaused(true);
+    const p2 = scheduler.acquire({
+      projectId: "prj_2",
+      projectLabel: "two",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+    scheduler.setMaxConcurrent(2);
+    expect(scheduler.snapshot().running.length).toBe(1);
+    expect(scheduler.snapshot().queued.length).toBe(1);
+
+    // Resuming immediately dispatches into the 2nd slot
+    scheduler.setPaused(false);
+    const s2 = await p2;
+    expect(s2?.projectId).toBe("prj_2");
+    expect(scheduler.snapshot().running.length).toBe(2);
+
+    expect(scheduler.cancelRunning("prj_1")).toBe(true);
+    expect(cancelCalled).toBe(true);
+
+    s1!.release();
+    s2!.release();
+    expect(scheduler.snapshot().running.length).toBe(0);
+  });
+});
+
+describe("extractHarnessActivityFromLine", () => {
+  it("extracts concise tool/step labels for claude, agy, codex, and opencode", () => {
+    expect(
+      extractHarnessActivityFromLine(
+        "claude",
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            content: [{ type: "tool_use", name: "Bash", input: { command: "bun run test" } }],
+          },
+        }),
+      ),
+    ).toBe("Bash: bun run test");
+
+    expect(
+      extractHarnessActivityFromLine(
+        "claude",
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            content: [{ type: "tool_use", name: "Read", input: { file_path: "/repo/cli/declare.ts" } }],
+          },
+        }),
+      ),
+    ).toBe("Read declare.ts");
+
+    expect(
+      extractHarnessActivityFromLine(
+        "claude",
+        JSON.stringify({
+          type: "assistant",
+          message: { content: [{ type: "thinking", thinking: "..." }] },
+        }),
+      ),
+    ).toBe("thinking");
+
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        JSON.stringify({
+          event: "step_update",
+          step_update: { step_type: "tool", tool_action: "Running unit tests" },
+        }),
+      ),
+    ).toBe("Running unit tests");
+
+    expect(
+      extractHarnessActivityFromLine(
+        "codex",
+        JSON.stringify({
+          type: "item.started",
+          item: { type: "command_execution", command: "git status -sb" },
+        }),
+      ),
+    ).toBe("cmd: git status -sb");
+
+    expect(
+      extractHarnessActivityFromLine(
+        "opencode",
+        JSON.stringify({
+          part: { type: "tool", tool: "grep", input: { pattern: "WatchTurnScheduler" } },
+        }),
+      ),
+    ).toBe("grep: WatchTurnScheduler");
+
+    expect(extractHarnessActivityFromLine("claude", "not json")).toBeNull();
+  });
+});
+
+describe("watch status footer and non-TTY heartbeat formatting", () => {
+  it("formats durations, wake reasons, TTY footer, cancel picker, and non-TTY heartbeat cleanly", () => {
+    expect(formatWatchDuration(4_500)).toBe("4s");
+    expect(formatWatchDuration(74_000)).toBe("1m14s");
+    expect(formatWatchDuration(3_720_000)).toBe("1h02m");
+
+    expect(describeWakeReason([mkWake(1, "webhook.received"), mkWake(2, "issue.human_replied")])).toBe(
+      "human reply",
+    );
+    expect(describeWakeReason([mkWake(1, "schedule.due")])).toBe("schedule");
+
+    const now = 1_700_000_600_000;
+    const snapshot = {
+      maxConcurrent: 2,
+      paused: false,
+      running: [
+        {
+          projectId: "prj_1",
+          projectLabel: "declare",
+          priority: "high" as const,
+          reason: "human reply",
+          startedAt: now - 74_000,
+          lastOutputAt: now - 3_000,
+          activity: "Bash: bun test",
+          streaming: true,
+          stallWarned: false,
+        },
+        {
+          projectId: "prj_2",
+          projectLabel: "retype",
+          priority: "normal" as const,
+          reason: "schedule",
+          startedAt: now - 260_000,
+          lastOutputAt: now - 200_000,
+          activity: "thinking",
+          streaming: true,
+          stallWarned: true,
+        },
+      ],
+      queued: [
+        {
+          projectId: "prj_3",
+          projectLabel: "agentmail",
+          priority: "high" as const,
+          reason: "human reply",
+          enqueuedAt: now - 12_000,
+        },
+      ],
+    };
+
+    const ttyLines = formatWatchStatusLines({
+      snapshot,
+      harnessLabel: "claude (opus)",
+      watchedCount: 6,
+      now,
+      spinnerIdx: 0,
+      stallWarnMs: 180_000,
+      memoryPercent: 64,
+      width: 110,
+    }).map(stripAnsi);
+    expect(ttyLines[0]).toContain("2/2 running · 1 queued · 3 idle · RAM 64%");
+    expect(ttyLines[1]).toContain("declare");
+    expect(ttyLines[1]).toContain("1m14s");
+    expect(ttyLines[1]).toContain("Bash: bun test (3s ago)");
+    expect(ttyLines[2]).toContain("⚠");
+    expect(ttyLines[2]).toContain("quiet 3m20s — may be stalled");
+    expect(ttyLines[3]).toContain("queued (1): agentmail [human]");
+    expect(ttyLines[4]).toContain("+/- concurrency (2)");
+
+    const pickerLines = formatWatchStatusLines({
+      snapshot,
+      harnessLabel: "claude (opus)",
+      watchedCount: 6,
+      now,
+      spinnerIdx: 0,
+      stallWarnMs: 180_000,
+      cancelPickerActive: true,
+      width: 110,
+    }).map(stripAnsi);
+    expect(pickerLines[pickerLines.length - 1]).toContain("[1] declare  [2] retype  [Esc] abort");
+
+    const hb = formatWatchHeartbeatLine({
+      snapshot,
+      now,
+      stallWarnMs: 180_000,
+      memoryPercent: 64,
+    });
+    expect(hb).toContain("2/2 running");
+    expect(hb).toContain("declare: 1m14s (Bash: bun test, active 3s ago)");
+    expect(hb).toContain("retype: 4m20s (thinking, STALLED? quiet 3m20s)");
+    expect(hb).toContain("queued: 1 (agentmail[human])");
+    expect(hb).toContain("RAM 64%");
+
+    // ANSI-safe truncation preserves visible width cap
+    const truncated = truncateAnsiVisible("\x1b[1mhello world from declare\x1b[0m", 10);
+    expect(stripAnsi(truncated).length).toBe(10);
+    expect(stripAnsi(truncated)).toBe("hello wor…");
+  });
+});
+
+describe("runHarnessProcess stall timeout, turn timeout, and process-group cleanup", () => {
+  it("interrupts a silent process on stallTimeoutMs with timeoutKind=stall", async () => {
+    const script = 'setTimeout(() => process.exit(0), 10000);';
+    const res = await runHarnessProcess({
+      bin: process.execPath,
+      args: ["-e", script],
+      cwd: tmpdir(),
+      stallTimeoutMs: 150,
+      interruptGraceMs: 100,
+    });
+    expect(res.interrupted).toBe(true);
+    expect(res.timeoutKind).toBe("stall");
+  });
+
+  it("resets stall timer on output and finishes cleanly", async () => {
+    const script = [
+      "let count = 0;",
+      "const t = setInterval(() => {",
+      "  count += 1;",
+      "  console.log(JSON.stringify({ step: count }));",
+      "  if (count >= 4) { clearInterval(t); process.exit(0); }",
+      "}, 60);",
+    ].join(" ");
+    let activityTicks = 0;
+    const res = await runHarnessProcess({
+      bin: process.execPath,
+      args: ["-e", script],
+      cwd: tmpdir(),
+      stallTimeoutMs: 220,
+      onActivity: () => {
+        activityTicks += 1;
+      },
+    });
+    expect(res.interrupted).toBe(false);
+    expect(res.timeoutKind).toBeUndefined();
+    expect(activityTicks).toBeGreaterThanOrEqual(4);
+  });
+
+  it("interrupts an active process on turnTimeoutMs with timeoutKind=turn", async () => {
+    const script = 'setInterval(() => console.log("tick"), 40);';
+    const res = await runHarnessProcess({
+      bin: process.execPath,
+      args: ["-e", script],
+      cwd: tmpdir(),
+      stallTimeoutMs: 1000,
+      turnTimeoutMs: 180,
+      interruptGraceMs: 100,
+    });
+    expect(res.interrupted).toBe(true);
+    expect(res.timeoutKind).toBe("turn");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "terminates spawned child subprocesses in the same process group on interrupt",
+    async () => {
+      const parentScript = [
+        'const { spawn } = require("node:child_process");',
+        'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });',
+        'console.log(JSON.stringify({ childPid: child.pid }));',
+        'setTimeout(() => {}, 30000);',
+      ].join(" ");
+
+      let childPid: number | null = null;
+      let ctrlRef: HarnessProcessController | null = null;
+      const res = await runHarnessProcess({
+        bin: process.execPath,
+        args: ["-e", parentScript],
+        cwd: tmpdir(),
+        interruptGraceMs: 120,
+        onSpawn: (ctrl) => {
+          ctrlRef = ctrl;
+        },
+        onStdoutLine: (line) => {
+          try {
+            const parsed = JSON.parse(line) as { childPid?: number };
+            if (parsed.childPid) {
+              childPid = parsed.childPid;
+              ctrlRef?.interrupt();
+            }
+          } catch {
+            // ignore
+          }
+        },
+      });
+      expect(res.interrupted).toBe(true);
+      expect(childPid).toBeGreaterThan(0);
+
+      // Give kernel a brief moment to reap the grandchild process
+      await new Promise((r) => setTimeout(r, 100));
+      let alive = true;
+      try {
+        process.kill(childPid!, 0);
+      } catch {
+        alive = false;
+      }
+      if (alive) {
+        // Clean up just in case before asserting
+        try {
+          process.kill(childPid!, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      expect(alive).toBe(false);
+    },
+  );
+});
