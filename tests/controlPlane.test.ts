@@ -1084,7 +1084,7 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     expect(prompt).toContain("dcl webhook update");
   });
 
-  it("instructs Claire on usage inspection, pace expectations, prioritization, and self-timing in wake prompt and SKILL.md", () => {
+  it("instructs Claire on formula-based numeric uncached token budgets, prioritization, and self-timing in wake prompt and SKILL.md", () => {
     const prompt = buildWakePrompt("prj_1", [
       {
         id: 10,
@@ -1098,22 +1098,34 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     ]);
     expect(prompt).toContain("dcl usage --project prj_1");
     expect(prompt).toContain("most important, highest-impact items first");
-    expect(prompt).toContain("expected work pace");
-    expect(prompt).toContain("uncached token burn");
+    expect(prompt).toContain("numeric daily uncached token budget");
+    expect(prompt).toContain("uncachedTokens = inputTokens + outputTokens");
+    expect(prompt).toContain("never Low/Medium/High or Light/Steady/Fast labels");
+    expect(prompt).toContain("last24h.uncachedTokens");
+    expect(prompt).toContain("last7d.uncachedTokensPerDay");
     expect(prompt).toContain("--wait-hours");
     expect(prompt).toContain("dcl schedule create --in-hours");
+    expect(prompt).not.toContain("expected work pace");
 
     const skillMd = readFileSync(
       resolve(process.cwd(), "skills/declare/SKILL.md"),
       "utf8",
     );
     expect(skillMd).toContain("dcl usage");
+    expect(skillMd).toContain("uncachedTokens = inputTokens + outputTokens");
+    expect(skillMd).toContain("cachedTokens = cacheReadTokens + cacheWriteTokens");
     expect(skillMd).toContain("uncachedTokensPerHour");
-    expect(skillMd).toContain("Set pace expectations with the owner");
+    expect(skillMd).toContain("uncachedTokensPerDay");
+    expect(skillMd).toContain("avgUncachedTokensPerTurn");
+    expect(skillMd).toContain("Set a numeric uncached token budget with the owner");
+    expect(skillMd).toContain("Low / Medium / High");
+    expect(skillMd).toContain("Light / Steady / Fast");
     expect(skillMd).toContain("Do the most important things first");
-    expect(skillMd).toContain("Time yourself into the future if uncached token burn is too high");
+    expect(skillMd).toContain("Time yourself into the future if uncached token burn exceeds budget");
     expect(skillMd).toContain("--wait-hours");
     expect(skillMd).toContain("--in-hours");
+    expect(skillMd).not.toContain("Fast pace, Steady pace, Light pace");
+    expect(skillMd).not.toContain("Set pace expectations with the owner");
   });
 
   it("instructs Claire not to write relative-time prose in living docs via wake prompt and SKILL.md", () => {
