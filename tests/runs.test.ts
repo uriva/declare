@@ -18,11 +18,15 @@ import {
   getActiveIssueLock,
   getActiveIssueRun,
   getActiveIssueWork,
+  hasLiveAgentActivity,
   isRunActive,
   parseIssueNumberFromLockScope,
   WORKER_RUN_STALE_MS,
 } from "../src/lib/runs";
-import { reconcileWorkerRunsOnFinishCycle } from "../worker/lib/store";
+import {
+  reconcileWorkerRunsOnFinishCycle,
+  updateClaireRunStep,
+} from "../worker/lib/store";
 
 const makeRun = (overrides: Partial<AgentRun> = {}): AgentRun => ({
   id: "run_1",
@@ -237,9 +241,10 @@ describe("per-issue run liveness", () => {
       },
     ];
 
+    const now = Date.now();
     const runningWorkers = [
-      { id: "run_18", issue_id: "iss_18", status: "running" },
-      { id: "run_21", issue_id: "iss_21", status: "running" },
+      { id: "run_18", issue_id: "iss_18", status: "running", started_at: now - 10_000, updated_at: now - 5_000 },
+      { id: "run_21", issue_id: "iss_21", status: "running", started_at: now - 10_000, updated_at: now - 5_000 },
     ];
     const finishedRunIds: string[] = [];
     const touchedRunIds: string[] = [];
@@ -259,7 +264,7 @@ describe("per-issue run liveness", () => {
                 return { results: [] };
               },
               async first() {
-                if (sql.includes("SELECT id FROM agent_runs")) {
+                if (sql.includes("FROM agent_runs") && sql.includes("role = 'worker'")) {
                   const issueId = String(args[1]);
                   return runningWorkers.find((w) => w.issue_id === issueId) ?? null;
                 }
@@ -392,5 +397,92 @@ describe("per-issue run liveness", () => {
       detail: "Fixing webhook retry",
       issueNumber: 18,
     });
+  });
+
+  it("gates live working activity on having a connected watcher", () => {
+    const now = 5_000_000;
+    const activeRun = makeRun({
+      role: "claire",
+      issueId: null,
+      issueNumber: null,
+      startedAt: now - 30_000,
+      updatedAt: now - 5_000,
+    });
+    const unexpiredLock = makeLock({
+      scope: "repo:safeapp-telemetry-ci",
+      acquiredAt: now - 600_000,
+      updatedAt: now - 600_000,
+      expiresAt: now + 1_200_000,
+    });
+
+    // When no watcher is connected, lingering locks or runs must never report live activity
+    expect(hasLiveAgentActivity([activeRun], [unexpiredLock], false, now)).toBe(false);
+    expect(hasLiveAgentActivity([], [unexpiredLock], false, now)).toBe(false);
+    expect(hasLiveAgentActivity([activeRun], [], false, now)).toBe(false);
+
+    // When a watcher IS connected, active runs or unexpired locks report live activity
+    expect(hasLiveAgentActivity([activeRun], [], true, now)).toBe(true);
+    expect(hasLiveAgentActivity([], [unexpiredLock], true, now)).toBe(true);
+    expect(hasLiveAgentActivity([], [], true, now)).toBe(false);
+  });
+
+  it("retires stale running Claire runs instead of reviving them with ancient startedAt", async () => {
+    const now = 10_000_000;
+    const staleRow = {
+      id: "run_stale",
+      project_id: "prj_1",
+      agent_name: "claire",
+      role: "claire",
+      issue_id: null,
+      issue_number: null,
+      status: "running",
+      current_step: "Old step",
+      conversations_link: null,
+      started_at: now - 48 * 3600 * 1000,
+      updated_at: now - CLAIRE_RUN_STALE_MS - 60_000,
+      finished_at: null,
+    };
+
+    let retiredStale = false;
+    let insertedRun = false;
+
+    const db = {
+      prepare(sql: string) {
+        return {
+          bind(..._args: unknown[]) {
+            return {
+              async first() {
+                if (sql.includes("SELECT * FROM agent_runs")) {
+                  return staleRow;
+                }
+                return null;
+              },
+              async run() {
+                if (sql.includes("SET status = 'done'")) {
+                  retiredStale = true;
+                }
+                if (sql.includes("INSERT INTO agent_runs")) {
+                  insertedRun = true;
+                }
+                return { success: true };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const nextRun = await updateClaireRunStep(
+      db,
+      "prj_1",
+      "Reading document & project state",
+      null,
+      "claire",
+      now,
+    );
+    expect(retiredStale).toBe(true);
+    expect(insertedRun).toBe(true);
+    expect(nextRun.id).not.toBe("run_stale");
+    expect(nextRun.startedAt).toBeGreaterThanOrEqual(now - 5_000);
   });
 });

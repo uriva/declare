@@ -69,6 +69,7 @@ import {
   buildHumanLlmsTxt,
   buildIntegrationsLlmsTxt,
   buildLlmsTxt,
+  clearProjectWatcher,
   getLatestWakeEventId,
   isAllowedForHumanToken,
   listActiveProjectLocks,
@@ -187,6 +188,7 @@ import {
   getUserBillingByStripeSubscription,
   upsertUserBillingFromStripe,
   finishAgentRun,
+  finishAllRunningAgentRuns,
   getDocVersionByNumber,
   getDocVersions,
   getIssuesWithComments,
@@ -2741,11 +2743,19 @@ app.patch("/api/projects/:id/settings", async (c) => {
     .run();
 
   if (project.status === "active" && nextStatus === "paused") {
-    await c.env.DB
-      .prepare("DELETE FROM agent_watchers WHERE project_id = ?")
-      .bind(project.id)
-      .run()
-      .catch(() => {});
+    await Promise.all([
+      clearProjectWatcher(c.env.DB, project.id).catch(() => {}),
+      finishAllRunningAgentRuns(
+        c.env.DB,
+        project.id,
+        "Project paused",
+      ).catch(() => {}),
+      c.env.DB
+        .prepare("DELETE FROM agent_watchers WHERE project_id = ?")
+        .bind(project.id)
+        .run()
+        .catch(() => {}),
+    ]);
   }
 
   const action =

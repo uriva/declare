@@ -24,6 +24,19 @@ export const isRunActive = (
   return now - lastActivityAt < maxAge;
 };
 
+export const hasLiveAgentActivity = (
+  runs: readonly Pick<AgentRun, "status" | "role" | "startedAt" | "updatedAt">[],
+  locks: readonly Pick<ProjectLock, "expiresAt">[],
+  hasConnectedWatcher: boolean,
+  now: number = Date.now(),
+): boolean => {
+  if (!hasConnectedWatcher) return false;
+  return (
+    runs.some((r) => isRunActive(r, now)) ||
+    locks.some((l) => l.expiresAt > now)
+  );
+};
+
 export const getActiveIssueRun = (
   runs: AgentRun[],
   issue: Pick<Issue, "id" | "status" | "assigneeType" | "nextWakeAt">,

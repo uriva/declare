@@ -1429,16 +1429,31 @@ export const releaseProjectWatcher = async (
   db: D1Database,
   projectId: string,
   watcherId: string,
-): Promise<void> => {
+): Promise<boolean> => {
   const cleanId = watcherId.trim().slice(0, 120);
-  if (!cleanId) return;
-  await db
+  if (!cleanId) return false;
+  const res = await db
     .prepare(
       `UPDATE project_agent_state
        SET active_watcher_id = NULL, active_watcher_label = NULL, connected_at = NULL, last_seen_at = NULL
        WHERE project_id = ? AND active_watcher_id = ?`,
     )
     .bind(projectId, cleanId)
+    .run();
+  return (res.meta?.changes ?? 0) > 0;
+};
+
+export const clearProjectWatcher = async (
+  db: D1Database,
+  projectId: string,
+): Promise<void> => {
+  await db
+    .prepare(
+      `UPDATE project_agent_state
+       SET active_watcher_id = NULL, active_watcher_label = NULL, connected_at = NULL, last_seen_at = NULL
+       WHERE project_id = ?`,
+    )
+    .bind(projectId)
     .run();
 };
 

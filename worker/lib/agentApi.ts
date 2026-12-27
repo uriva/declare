@@ -38,6 +38,7 @@ import {
   heartbeatProjectWatcher,
   listActiveProjectLocks,
   listApiTokens,
+  listConnectedAgentWatchers,
   listProjectSchedules,
   listProjectWebhooks,
   listRecentWakeEvents,
@@ -73,6 +74,7 @@ import {
   commitDocVersion,
   createProjectHighlight,
   finishAgentRun,
+  finishAllRunningAgentRuns,
   getDocVersionByNumber,
   getDocVersions,
   getIssueById,
@@ -212,13 +214,16 @@ export const handleAgentAction = async (
 
   try {
     if (actionName === "read_project_state") {
-      await updateClaireRunStep(
-        c.env.DB,
-        project.id,
-        "Reading document & project state",
-        null,
-        agentName,
-      );
+      const watchers = await listConnectedAgentWatchers(c.env.DB, project.id);
+      if (watchers.length > 0) {
+        await updateClaireRunStep(
+          c.env.DB,
+          project.id,
+          "Reading document & project state",
+          null,
+          agentName,
+        );
+      }
       const parsedEventsLimit =
         params.eventsLimit !== undefined &&
         params.eventsLimit !== null &&
@@ -1634,7 +1639,14 @@ export const registerControlPlaneRoutes = (
     if (!watcherId) {
       return c.json({ error: "watcherId is required" }, 400);
     }
-    await releaseProjectWatcher(c.env.DB, projectId, watcherId);
+    const released = await releaseProjectWatcher(c.env.DB, projectId, watcherId);
+    if (released) {
+      await finishAllRunningAgentRuns(
+        c.env.DB,
+        projectId,
+        "Agent disconnected",
+      ).catch(() => {});
+    }
     return c.json({ ok: true });
   });
 

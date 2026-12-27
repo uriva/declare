@@ -63,7 +63,7 @@ import {
   type PendingIssueAcknowledge,
   type PendingIssueSnooze,
 } from "./lib/issues";
-import { formatRelativeAge, isRunActive } from "./lib/runs";
+import { formatRelativeAge, hasLiveAgentActivity, isRunActive } from "./lib/runs";
 import {
   DEFAULT_PREFETCH_TTL_MS,
   getUsableCachedDetail,
@@ -847,10 +847,15 @@ export const App = () => {
     return () => clearInterval(t);
   }, []);
 
-  const hasRunningAgents =
-    (detail?.runs.some((r) => isRunActive(r, clockNow)) ||
-      detail?.locks?.some((l) => l.expiresAt > clockNow)) ??
-    false;
+  const hasConnectedWatcher =
+    detail?.project.status === "active" &&
+    (detail.connectedWatchers?.length ?? 0) > 0;
+  const hasRunningAgents = hasLiveAgentActivity(
+    detail?.runs ?? [],
+    detail?.locks ?? [],
+    hasConnectedWatcher,
+    clockNow,
+  );
 
   const latestDetailEventId = detail?.events[0]?.id ?? null;
   const detailProjectId = detail?.project.id ?? null;
@@ -1879,6 +1884,13 @@ export const App = () => {
     !isCrossProjectView && detail && selectedId && detail.project.id === selectedId
       ? detail
       : null;
+  const hasActiveConnectedWatcher =
+    activeDetail?.project.status === "active" &&
+    (activeDetail.connectedWatchers?.length ?? 0) > 0;
+  const liveActiveRuns = hasActiveConnectedWatcher ? activeDetail.runs : [];
+  const liveActiveLocks = hasActiveConnectedWatcher
+    ? (activeDetail.locks ?? [])
+    : [];
   const isProjectAdmin = activeDetail?.viewerRole === "admin";
   const projectFeedItems = useMemo(
     () =>
@@ -3708,8 +3720,8 @@ export const App = () => {
               {project.status === "active" ? (
                 <div className="hidden sm:flex items-center gap-2 shrink-0">
                   <LiveActivityBadge
-                    runs={activeDetail.runs}
-                    locks={activeDetail.locks ?? []}
+                    runs={liveActiveRuns}
+                    locks={liveActiveLocks}
                     events={activeDetail.events}
                     onOpenIssueNumber={(num) => {
                       setActiveTab("issues");
@@ -3829,7 +3841,7 @@ export const App = () => {
                   />
                 </div>
                 <DocumentSideHighlights
-                  runs={activeDetail.runs}
+                  runs={liveActiveRuns}
                   items={projectFeedItems}
                   projectStatus={project.status}
                   nextWakeup={upcomingWakeups[0] ?? null}
@@ -3852,8 +3864,8 @@ export const App = () => {
                 versions={activeDetail.versions}
                 issues={activeDetail.issues}
                 secrets={activeDetail.secrets}
-                runs={activeDetail.runs}
-                locks={activeDetail.locks}
+                runs={liveActiveRuns}
+                locks={liveActiveLocks}
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
                 scrollToBottomTarget={scrollIssueToBottomTarget}
@@ -4128,7 +4140,7 @@ export const App = () => {
               <EventLogTab
                 projectSlug={project.slug}
                 events={activeDetail.events}
-                runs={activeDetail.runs}
+                runs={liveActiveRuns}
                 highlights={activeDetail.highlights}
                 movieHighlights={activeDetail.movieHighlights}
                 usage={activeDetail.usage}
@@ -4325,7 +4337,7 @@ export const App = () => {
           assignedIssuesCount={mergedAssignedIssues.length}
           unreadAssignedCount={totalUnreadAssignedCount}
           activeRun={
-            isCrossProjectView
+            isCrossProjectView || !hasConnectedWatcher
               ? null
               : (detail?.runs.find((r) => isRunActive(r)) ?? null)
           }
@@ -4433,11 +4445,14 @@ export const App = () => {
           highlights={detail.highlights}
           events={detail.events}
           movieHighlights={detail.movieHighlights}
-          isEditingHighlights={detail.runs.some(
-            (r) =>
-              isRunActive(r) &&
-              /movie highlight/i.test(r.currentStep),
-          )}
+          isEditingHighlights={
+            hasConnectedWatcher &&
+            detail.runs.some(
+              (r) =>
+                isRunActive(r) &&
+                /movie highlight/i.test(r.currentStep),
+            )
+          }
           onGenerateHighlights={
             project.status === "active"
               ? async () => {

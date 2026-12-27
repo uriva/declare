@@ -28,6 +28,7 @@ import type {
   VaultSecretOAuthInfo,
 } from "../../src/types";
 import { computeIssueUnread } from "../../src/lib/unread";
+import { CLAIRE_RUN_STALE_MS, WORKER_RUN_STALE_MS } from "../../src/lib/runs";
 import { formatUserHandle, isAgentAuthor } from "../../src/lib/format";
 import {
   clampTweetText,
@@ -3032,8 +3033,8 @@ export const updateClaireRunStep = async (
   currentStep: string,
   conversationsLink?: string | null,
   agentName = "claire",
+  now = Date.now(),
 ): Promise<AgentRun> => {
-  const now = Date.now();
   const active = (await db
     .prepare(
       "SELECT * FROM agent_runs WHERE project_id = ? AND role = 'claire' AND status = 'running' ORDER BY updated_at DESC LIMIT 1",
@@ -3042,22 +3043,37 @@ export const updateClaireRunStep = async (
     .first()) as Row | null;
 
   if (active) {
+    const lastActivityAt = Math.max(
+      Number(active.updated_at || 0),
+      Number(active.started_at || 0),
+    );
+    if (lastActivityAt > 0 && now - lastActivityAt < CLAIRE_RUN_STALE_MS) {
+      await db
+        .prepare(
+          `UPDATE agent_runs
+           SET agent_name = ?, current_step = ?, conversations_link = COALESCE(?, conversations_link), updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(agentName, currentStep, conversationsLink ?? null, now, String(active.id))
+        .run();
+      return mapAgentRun({
+        ...active,
+        agent_name: agentName,
+        current_step: currentStep,
+        conversations_link: conversationsLink ?? active.conversations_link ?? null,
+        status: "running",
+        updated_at: now,
+      });
+    }
+
     await db
       .prepare(
         `UPDATE agent_runs
-         SET agent_name = ?, current_step = ?, conversations_link = COALESCE(?, conversations_link), updated_at = ?
-         WHERE id = ?`,
+         SET status = 'done', finished_at = COALESCE(finished_at, updated_at, ?)
+         WHERE project_id = ? AND role = 'claire' AND status = 'running'`,
       )
-      .bind(agentName, currentStep, conversationsLink ?? null, now, String(active.id))
+      .bind(now, projectId)
       .run();
-    return mapAgentRun({
-      ...active,
-      agent_name: agentName,
-      current_step: currentStep,
-      conversations_link: conversationsLink ?? active.conversations_link ?? null,
-      status: "running",
-      updated_at: now,
-    });
   }
   return await startAgentRun(db, {
     projectId,
@@ -3066,6 +3082,23 @@ export const updateClaireRunStep = async (
     currentStep,
     conversationsLink: conversationsLink ?? null,
   });
+};
+
+export const finishAllRunningAgentRuns = async (
+  db: D1Database,
+  projectId: string,
+  summary: string,
+  status: "done" | "failed" = "done",
+  now = Date.now(),
+): Promise<void> => {
+  await db
+    .prepare(
+      `UPDATE agent_runs
+       SET status = ?, current_step = ?, finished_at = ?, updated_at = ?
+       WHERE project_id = ? AND status = 'running'`,
+    )
+    .bind(status, summary, now, now, projectId)
+    .run();
 };
 
 export const finishAgentRun = async (
@@ -3115,14 +3148,18 @@ export const touchIssueWorkerRun = async (
   const agentName = input.agentName?.trim() || "claire";
   const active = (await db
     .prepare(
-      `SELECT id FROM agent_runs
+      `SELECT id, started_at, updated_at FROM agent_runs
        WHERE project_id = ? AND role = 'worker' AND issue_id = ? AND status = 'running'
        ORDER BY updated_at DESC LIMIT 1`,
     )
     .bind(input.projectId, input.issueId)
     .first()) as Row | null;
 
-  if (active) {
+  const activeLastActivity = active
+    ? Math.max(Number(active.updated_at || 0), Number(active.started_at || 0))
+    : 0;
+
+  if (active && activeLastActivity > 0 && now - activeLastActivity < WORKER_RUN_STALE_MS) {
     await db
       .prepare(
         `UPDATE agent_runs
@@ -3139,6 +3176,16 @@ export const touchIssueWorkerRun = async (
       )
       .run();
   } else {
+    if (active) {
+      await db
+        .prepare(
+          `UPDATE agent_runs
+           SET status = 'done', finished_at = COALESCE(finished_at, updated_at, ?)
+           WHERE project_id = ? AND role = 'worker' AND issue_id = ? AND status = 'running'`,
+        )
+        .bind(now, input.projectId, input.issueId)
+        .run();
+    }
     await startAgentRun(db, {
       projectId: input.projectId,
       agentName,

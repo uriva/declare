@@ -795,7 +795,9 @@ describe("single-agent project lease & server-side event cursor", () => {
     expect(await listConnectedAgentWatchers(db, "prj_1", t0 + 120_000)).toHaveLength(0);
 
     // Release clears active watcher while keeping ackedEventId intact
-    await releaseProjectWatcher(db, "prj_1", "machine-b");
+    expect(await releaseProjectWatcher(db, "prj_1", "machine-a")).toBe(false);
+    expect(await releaseProjectWatcher(db, "prj_1", "machine-b")).toBe(true);
+    expect(await releaseProjectWatcher(db, "prj_1", "machine-b")).toBe(false);
     expect(await listConnectedAgentWatchers(db, "prj_1", t0 + 30_000)).toHaveLength(0);
     expect((await getProjectAgentState(db, "prj_1")).ackedEventId).toBe(12);
   });
