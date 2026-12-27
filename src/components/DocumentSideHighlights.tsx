@@ -61,14 +61,9 @@ export const DocumentSideHighlights = ({
       className="hidden xl:flex flex-col w-[320px] 2xl:w-[360px] shrink-0 border-l border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] min-h-0"
     >
       <div className="min-h-[52px] px-5 py-2.5 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
-          {running.length > 0 && (
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-          )}
-          <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-            Highlights
-          </span>
-        </div>
+        <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
+          Highlights
+        </span>
 
         <span className="text-xs font-mono tabular-nums text-neutral-400 dark:text-neutral-500">
           {items.length}

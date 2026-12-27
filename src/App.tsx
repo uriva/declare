@@ -1999,8 +1999,6 @@ export const App = () => {
   const myOpenIssuesCount = openIssues.filter((i) =>
     isInUserQueue(i, userEmail),
   ).length;
-  const activeClaireRun =
-    activeDetail?.runs.find((r) => isRunActive(r, clockNow)) ?? null;
   const latestLogEvent = activeDetail?.events[0] ?? null;
   const seenLogEventId = project ? seenLogEventIdByProject[project.id] : undefined;
   const hasNewLogEvents = Boolean(
@@ -3628,7 +3626,6 @@ export const App = () => {
                       badge: null as string | null,
                       emphasizeBadge: false,
                       hasNotificationDot: false,
-                      hasActiveDot: false,
                       title: undefined as string | undefined,
                     },
                     {
@@ -3640,7 +3637,6 @@ export const App = () => {
                           : String(openIssues.length),
                       emphasizeBadge: myOpenIssuesCount > 0,
                       hasNotificationDot: unreadOpenIssuesCount > 0,
-                      hasActiveDot: false,
                       title:
                         unreadOpenIssuesCount > 0
                           ? `${unreadOpenIssuesCount} unread · ${myOpenIssuesCount} assigned to you (${openIssues.length} open)`
@@ -3654,7 +3650,6 @@ export const App = () => {
                       badge: String(activeDetail.secrets.length),
                       emphasizeBadge: false,
                       hasNotificationDot: false,
-                      hasActiveDot: false,
                       title: undefined as string | undefined,
                     },
                     {
@@ -3663,10 +3658,8 @@ export const App = () => {
                       badge: String(activeDetail.events.length),
                       emphasizeBadge: false,
                       hasNotificationDot: !hasRunningAgents && hasNewLogEvents,
-                      hasActiveDot: hasRunningAgents,
-                      title: hasRunningAgents
-                        ? (activeClaireRun?.currentStep ?? "Agent is active")
-                        : hasNewLogEvents && latestLogEvent
+                      title:
+                        !hasRunningAgents && hasNewLogEvents && latestLogEvent
                           ? `New: ${latestLogEvent.summary} (${formatRelativeAge(latestLogEvent.timestamp, clockNow)})`
                           : undefined,
                     },
@@ -3689,12 +3682,6 @@ export const App = () => {
                         <span
                           aria-hidden="true"
                           className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
-                        />
-                      )}
-                      {t.hasActiveDot && (
-                        <Loader2
-                          aria-hidden="true"
-                          className="w-3 h-3 animate-spin text-emerald-500 shrink-0"
                         />
                       )}
                       {t.label}

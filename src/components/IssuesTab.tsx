@@ -310,7 +310,7 @@ const AssigneeBadge = ({
         {activeWork && (
           <span
             title={workTitle}
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300"
           >
             <span
               aria-hidden="true"
@@ -327,7 +327,7 @@ const AssigneeBadge = ({
     return (
       <span
         title={workTitle}
-        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200"
       >
         <span
           aria-hidden="true"
@@ -1575,7 +1575,6 @@ export const IssuesTab = ({
                   <AssigneeBadge
                     issue={selectedIssue}
                     viewerEmail={viewerEmail}
-                    activeWork={selectedActiveWork}
                   />
                 </div>
 
@@ -1593,14 +1592,14 @@ export const IssuesTab = ({
                     aria-hidden="true"
                     className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0 mt-[6px]"
                   />
-                  <p className="min-w-0 text-emerald-700 dark:text-emerald-400">
+                  <p className="min-w-0 text-neutral-700 dark:text-neutral-200">
                     <span className="font-mono">
                       {selectedActiveWork.agentName} is working on this
                     </span>
                     {selectedActiveWork.note && (
                       <span
                         dir="auto"
-                        className="text-neutral-500 dark:text-neutral-400"
+                        className="text-neutral-400 dark:text-neutral-500"
                       >
                         {" "}
                         — {selectedActiveWork.note}

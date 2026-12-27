@@ -87,11 +87,11 @@ export const LiveActivityBadge = ({
         aria-expanded={open}
         aria-haspopup="dialog"
         title={tooltip}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs whitespace-nowrap text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/30 transition-colors cursor-pointer shrink-0"
+        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs whitespace-nowrap text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
       >
         <Loader2
           aria-hidden="true"
-          className="w-3.5 h-3.5 shrink-0 animate-spin"
+          className="w-3.5 h-3.5 shrink-0 animate-spin text-emerald-500"
         />
         <span className="font-mono tabular-nums">
           Working · {formatElapsedCompact(elapsedMs)}
