@@ -6,6 +6,7 @@ import {
   buildIssueCommentUrl,
   buildIssuePath,
   buildIssueUrl,
+  buildLogEventUrl,
   buildProjectPath,
   buildPublicMovieUrl,
   HIGHLIGHTS_FEED_PATH,
@@ -178,6 +179,9 @@ describe("project, tab, and issue deep-link URLs", () => {
     ).toBe(
       "https://declare.example.com/projects/acme-app/issues/3#comment-cmt_abc123",
     );
+    expect(
+      buildLogEventUrl("https://declare.example.com/", "acme-app", "evt_abc123"),
+    ).toBe("https://declare.example.com/projects/acme-app/log?event=evt_abc123");
   });
 
   it("parses query-string fallback links and ignores invalid numbers", () => {

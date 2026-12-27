@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Link2, Sparkles } from "lucide-react";
 import type {
   AgentRun,
   LedgerEvent,
@@ -17,17 +17,35 @@ import {
   mapEventsToHighlights,
 } from "../lib/logHighlights";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
+import { buildLogEventUrl } from "../lib/urls";
 import { TokenUsageGraph } from "./TokenUsageGraph";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 
 interface EventLogTabProps {
+  projectSlug: string;
   events: LedgerEvent[];
   runs?: AgentRun[];
   highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
   usage?: ProjectUsageSummary | null;
   focusEventId?: string | null;
+  onCopyEventLink?: (eventId: string) => void;
 }
+
+const copyText = async (text: string): Promise<void> => {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  document.body.removeChild(textarea);
+};
 
 const formatElapsed = (ms: number) => {
   const secs = Math.max(0, Math.floor(ms / 1000));
@@ -37,18 +55,48 @@ const formatElapsed = (ms: number) => {
 };
 
 export const EventLogTab = ({
+  projectSlug,
   events,
   runs = [],
   highlights = [],
   movieHighlights = [],
   usage = null,
   focusEventId = null,
+  onCopyEventLink,
 }: EventLogTabProps) => {
   const [query, setQuery] = useState("");
   const [onlyHighlights, setOnlyHighlights] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [copiedEventId, setCopiedEventId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
+  const copyTimerRef = useRef<number | null>(null);
+  const lastFocusedEventIdRef = useRef<string | null>(null);
   const running = runs.filter((r) => isRunActive(r, now));
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyEventLink = async (eventId: string) => {
+    const url = buildLogEventUrl(window.location.origin, projectSlug, eventId);
+    try {
+      await copyText(url);
+      setCopiedEventId(eventId);
+      onCopyEventLink?.(eventId);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedEventId(null);
+      }, 1800);
+    } catch {
+      // Ignore clipboard failures (e.g. blocked permissions).
+    }
+  };
 
   useEffect(() => {
     if (running.length === 0) return;
@@ -69,8 +117,13 @@ export const EventLogTab = ({
   }, [highlightedCount, onlyHighlights]);
 
   useEffect(() => {
-    if (!focusEventId) return;
+    if (!focusEventId) {
+      lastFocusedEventIdRef.current = null;
+      return;
+    }
+    if (lastFocusedEventIdRef.current === focusEventId) return;
     if (!events.some((e) => e.id === focusEventId)) return;
+    lastFocusedEventIdRef.current = focusEventId;
     setQuery("");
     setOnlyHighlights(false);
     setExpandedId(focusEventId);
@@ -204,11 +257,20 @@ export const EventLogTab = ({
             const primaryBeat = beats?.[0] ?? null;
 
             return (
-              <button
+              <div
                 key={evt.id}
-                type="button"
+                role="button"
+                tabIndex={0}
+                aria-expanded={isOpen}
                 data-event-id={evt.id}
                 onClick={() => setExpandedId(isOpen ? null : evt.id)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setExpandedId(isOpen ? null : evt.id);
+                  }
+                }}
                 className={`block w-full min-w-0 max-w-full text-left py-3.5 transition-colors cursor-pointer ${
                   primaryBeat
                     ? "pl-3 sm:pl-[22px] pr-3.5 sm:pr-6 border-l-2 border-amber-400 dark:border-amber-400/80 bg-amber-50/50 hover:bg-amber-50/85 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/[0.1]"
@@ -241,15 +303,38 @@ export const EventLogTab = ({
                     {evt.action}
                   </span>
                 </div>
-                {primaryBeat && (
-                  <span
-                    title={`Movie highlight: ${primaryBeat.headline}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300 shrink-0"
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {primaryBeat && (
+                    <span
+                      title={`Movie highlight: ${primaryBeat.headline}`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300 shrink-0"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      {formatHighlightBadge(primaryBeat)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleCopyEventLink(evt.id);
+                    }}
+                    title="Copy link to log event"
+                    aria-label="Copy link to log event"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 -mr-1 rounded-md text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:text-neutral-500 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
                   >
-                    <Sparkles className="w-3 h-3" />
-                    {formatHighlightBadge(primaryBeat)}
-                  </span>
-                )}
+                    {copiedEventId === evt.id ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-neutral-900 dark:text-white" />
+                        <span className="text-[11px] font-sans text-neutral-900 dark:text-white">
+                          Copied
+                        </span>
+                      </>
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
 
               <p className="text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed [overflow-wrap:anywhere]">
@@ -309,7 +394,7 @@ export const EventLogTab = ({
                   )}
                 </pre>
               )}
-              </button>
+              </div>
             );
           })}
         </div>

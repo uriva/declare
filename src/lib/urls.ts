@@ -193,3 +193,10 @@ export const buildIssueCommentUrl = (
   commentId: string,
 ): string =>
   `${buildIssueUrl(origin, projectSlug, issueNumber)}${buildCommentHash(commentId)}`;
+
+export const buildLogEventUrl = (
+  origin: string,
+  projectSlug: string,
+  eventId: string,
+): string =>
+  `${origin.replace(/\/+$/, "")}${buildProjectPath(projectSlug, "events", { eventId })}`;

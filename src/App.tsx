@@ -4126,12 +4126,14 @@ export const App = () => {
 
             {activeTab === "events" && (
               <EventLogTab
+                projectSlug={project.slug}
                 events={activeDetail.events}
                 runs={activeDetail.runs}
                 highlights={activeDetail.highlights}
                 movieHighlights={activeDetail.movieHighlights}
                 usage={activeDetail.usage}
                 focusEventId={selectedEventId}
+                onCopyEventLink={() => flash("Copied link to log event")}
               />
             )}
           </main>
