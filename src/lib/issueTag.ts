@@ -113,25 +113,25 @@ export const resolveIssueTag = (
 };
 
 const BADGE_CLASSES: Record<IssueTagColorName, string> = {
-  red: "bg-red-500/12 text-red-600 dark:bg-red-500/15 dark:text-red-400",
+  red: "bg-red-500/12 text-red-600 dark:bg-red-500/20 dark:text-red-300",
   orange:
-    "bg-orange-500/12 text-orange-700 dark:bg-orange-500/15 dark:text-orange-400",
+    "bg-orange-500/12 text-orange-700 dark:bg-orange-500/20 dark:text-orange-300",
   amber:
-    "bg-amber-500/15 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300",
+    "bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300",
   yellow:
-    "bg-yellow-500/15 text-yellow-800 dark:bg-yellow-500/15 dark:text-yellow-300",
+    "bg-yellow-500/15 text-yellow-800 dark:bg-yellow-500/20 dark:text-yellow-300",
   emerald:
-    "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400",
-  teal: "bg-teal-500/12 text-teal-700 dark:bg-teal-500/15 dark:text-teal-400",
-  cyan: "bg-cyan-500/12 text-cyan-700 dark:bg-cyan-500/15 dark:text-cyan-400",
-  blue: "bg-blue-500/12 text-blue-700 dark:bg-blue-500/15 dark:text-blue-400",
+    "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
+  teal: "bg-teal-500/12 text-teal-700 dark:bg-teal-500/20 dark:text-teal-300",
+  cyan: "bg-cyan-500/12 text-cyan-700 dark:bg-cyan-500/20 dark:text-cyan-300",
+  blue: "bg-blue-500/12 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300",
   indigo:
-    "bg-indigo-500/12 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-400",
+    "bg-indigo-500/12 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300",
   violet:
-    "bg-violet-500/12 text-violet-700 dark:bg-violet-500/15 dark:text-violet-400",
-  pink: "bg-pink-500/12 text-pink-700 dark:bg-pink-500/15 dark:text-pink-400",
+    "bg-violet-500/12 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300",
+  pink: "bg-pink-500/12 text-pink-700 dark:bg-pink-500/20 dark:text-pink-300",
   neutral:
-    "bg-neutral-200/75 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300",
+    "bg-neutral-200/75 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200",
 };
 
 const DOC_PILL_CLASSES: Record<IssueTagColorName, string> = {

@@ -147,8 +147,8 @@ export const Markdown = memo(({
           dir={detectNodeDirection(children)}
           className={
             ctxRef.current.isDoc
-              ? "text-xs font-mono uppercase tracking-widest text-neutral-400 dark:text-neutral-500 pt-3 first:pt-0 text-start"
-              : "text-xs font-mono uppercase tracking-wider text-neutral-500 pt-2 first:pt-0 text-start"
+              ? "text-xs font-mono uppercase tracking-widest text-neutral-400 dark:text-neutral-400 pt-3 first:pt-0 text-start"
+              : "text-xs font-mono uppercase tracking-wider text-neutral-500 dark:text-neutral-300 pt-2 first:pt-0 text-start"
           }
         >
           {children}
@@ -265,7 +265,7 @@ export const Markdown = memo(({
             return (
               <span
                 title={`Page not found: ${target}`}
-                className="text-neutral-500 dark:text-neutral-400 underline underline-offset-4 decoration-dotted decoration-neutral-300 dark:decoration-neutral-700"
+                className="text-neutral-500 dark:text-neutral-300 underline underline-offset-4 decoration-dotted decoration-neutral-300 dark:decoration-neutral-600"
               >
                 {children}
               </span>
@@ -299,7 +299,7 @@ export const Markdown = memo(({
       blockquote: ({ children }) => (
         <blockquote
           dir={detectNodeDirection(children)}
-          className={`border-s-2 border-neutral-300 dark:border-neutral-700 ps-3.5 text-start text-neutral-600 dark:text-neutral-400 italic ${
+          className={`border-s-2 border-neutral-300 dark:border-neutral-600 ps-3.5 text-start text-neutral-600 dark:text-neutral-300 italic ${
             ctxRef.current.isDoc ? "space-y-3" : "space-y-2"
           }`}
         >
@@ -309,11 +309,11 @@ export const Markdown = memo(({
       code: ({ className, children }) => {
         const isBlock = Boolean(className);
         return isBlock ? (
-          <code className="block font-mono text-xs leading-6 text-neutral-800 dark:text-neutral-200">
+          <code className="block font-mono text-xs leading-6 text-neutral-800 dark:text-neutral-100">
             {children}
           </code>
         ) : (
-          <code className="px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-[#1c1c1c] font-mono text-[0.88em] text-neutral-900 dark:text-neutral-100 [overflow-wrap:anywhere]">
+          <code className="px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-[#222222] font-mono text-[0.88em] text-neutral-900 dark:text-white [overflow-wrap:anywhere]">
             {children}
           </code>
         );
@@ -413,7 +413,7 @@ export const Markdown = memo(({
       className={
         isDoc
           ? "min-w-0 max-w-full [overflow-wrap:break-word] text-base leading-7 text-neutral-800 dark:text-neutral-200 space-y-5"
-          : "min-w-0 max-w-full [overflow-wrap:break-word] text-sm leading-relaxed text-neutral-700 dark:text-neutral-300 space-y-3.5"
+          : "min-w-0 max-w-full [overflow-wrap:break-word] text-sm leading-relaxed text-neutral-700 dark:text-neutral-100 space-y-3.5"
       }
     >
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>

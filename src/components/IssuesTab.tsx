@@ -207,7 +207,7 @@ const ProposedDocDiff = memo(
     <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0e0e0e] overflow-hidden">
       <div className="px-3.5 py-2.5 border-b border-neutral-200/80 dark:border-neutral-800 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 text-xs font-mono">
-          <span className="text-neutral-600 dark:text-neutral-300">
+          <span className="text-neutral-600 dark:text-neutral-200">
             Proposed document change
           </span>
           {additions > 0 && (
@@ -222,7 +222,7 @@ const ProposedDocDiff = memo(
           )}
         </div>
         {isLatestActive && diffItems.length > 0 && (
-          <span className="text-xs text-neutral-400 dark:text-neutral-500 shrink-0">
+          <span className="text-xs text-neutral-400 dark:text-neutral-400 shrink-0">
             Reply to approve · agent merges
           </span>
         )}
@@ -273,7 +273,7 @@ const AssigneeBadge = ({
             ? "Force-closed manually without waiting for agent"
             : undefined
         }
-        className="text-xs font-mono text-neutral-400 dark:text-neutral-500"
+        className="text-xs font-mono text-neutral-400 dark:text-neutral-400"
       >
         {issue.status}
       </span>
@@ -310,7 +310,7 @@ const AssigneeBadge = ({
         {activeWork && (
           <span
             title={workTitle}
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300"
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-200"
           >
             <span
               aria-hidden="true"
@@ -327,7 +327,7 @@ const AssigneeBadge = ({
     return (
       <span
         title={workTitle}
-        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200"
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200"
       >
         <span
           aria-hidden="true"
@@ -341,7 +341,7 @@ const AssigneeBadge = ({
   return (
     <span
       title={assigneeTitle}
-      className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400"
+      className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-500 dark:text-neutral-300"
     >
       assignee: {label}
     </span>
@@ -1251,7 +1251,7 @@ export const IssuesTab = ({
                   title={selectedIssue.title}
                   className="flex-1 text-left flex items-center gap-1.5 min-w-0 min-h-[44px] cursor-pointer"
                 >
-                  <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                  <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400 shrink-0">
                     #{selectedIssue.number}
                   </span>
                   <span
@@ -1403,7 +1403,7 @@ export const IssuesTab = ({
             <button
               type="button"
               onClick={() => onSelectIssueNumber(null)}
-              className="inline-flex items-center gap-1.5 text-sm text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 text-sm text-neutral-500 hover:text-black dark:text-neutral-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
               Issues
@@ -1437,7 +1437,7 @@ export const IssuesTab = ({
                     className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
                       isSnoozedForViewer(selectedIssue, now)
                         ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15"
-                        : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                        : "border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800"
                     }`}
                   >
                     <Clock className="w-3.5 h-3.5" />
@@ -1455,7 +1455,7 @@ export const IssuesTab = ({
                     onMarkUnread(selectedIssue.id);
                     onSelectIssueNumber(null);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
                 >
                   <span
                     aria-hidden="true"
@@ -1468,7 +1468,7 @@ export const IssuesTab = ({
               <button
                 type="button"
                 onClick={() => void handleCopyLink(selectedIssue.number)}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
               >
                 {copiedNumber === selectedIssue.number ? (
                   <>
@@ -1515,7 +1515,7 @@ export const IssuesTab = ({
                     title={selectedIssue.title}
                     className="flex-1 text-left flex items-center gap-2 min-w-0 group cursor-pointer"
                   >
-                    <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                    <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400 shrink-0">
                       #{selectedIssue.number}
                     </span>
                     <span
@@ -1535,7 +1535,7 @@ export const IssuesTab = ({
             >
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-2.5 flex-wrap text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                  <div className="flex items-center gap-2.5 flex-wrap text-xs font-mono text-neutral-400 dark:text-neutral-400">
                     <span>#{selectedIssue.number}</span>
                     {issueTag && <IssueTagBadge tag={issueTag} />}
                     {parent && (
@@ -1564,7 +1564,7 @@ export const IssuesTab = ({
                     {isSnoozedForViewer(selectedIssue, now) && (
                       <span
                         title={`Snoozed until ${formatFullTimestamp(selectedIssue.snoozedUntil!)}`}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300"
                       >
                         <Clock className="w-3 h-3" />
                         snoozed until {formatSnoozeUntil(selectedIssue.snoozedUntil!, now)}
@@ -1599,7 +1599,7 @@ export const IssuesTab = ({
                     {selectedActiveWork.note && (
                       <span
                         dir="auto"
-                        className="text-neutral-400 dark:text-neutral-500"
+                        className="text-neutral-400 dark:text-neutral-300"
                       >
                         {" "}
                         — {selectedActiveWork.note}
@@ -1612,7 +1612,7 @@ export const IssuesTab = ({
               {selectedIssue.docExcerpt && (
                 <div
                   dir={detectTextDirection(selectedIssue.docExcerpt) ?? "auto"}
-                  className="ps-3.5 border-s-2 border-neutral-200 dark:border-neutral-800 text-xs font-mono text-neutral-500 dark:text-neutral-400 text-start"
+                  className="ps-3.5 border-s-2 border-neutral-200 dark:border-neutral-700 text-xs font-mono text-neutral-500 dark:text-neutral-300 text-start"
                 >
                   &ldquo;{selectedIssue.docExcerpt}&rdquo;
                 </div>
@@ -1627,7 +1627,7 @@ export const IssuesTab = ({
               if (subIssues.length === 0) return null;
               return (
                 <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2">
-                  <div className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                  <div className="text-xs font-mono text-neutral-400 dark:text-neutral-400">
                     Sub-issues
                   </div>
                   <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden bg-neutral-50/40 dark:bg-[#0d0d0d]">
@@ -1649,7 +1649,7 @@ export const IssuesTab = ({
                                 className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
                               />
                             )}
-                            <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
+                            <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400 shrink-0">
                               #{child.number}
                             </span>
                             {childTag && (
@@ -1660,10 +1660,10 @@ export const IssuesTab = ({
                             <span
                               className={`text-sm truncate min-w-0 ${
                                 childClosed
-                                  ? "text-neutral-400 dark:text-neutral-500 line-through"
+                                  ? "text-neutral-400 dark:text-neutral-400 line-through"
                                   : child.isUnread
                                     ? "font-medium text-neutral-950 dark:text-white"
-                                    : "text-neutral-700 dark:text-neutral-300"
+                                    : "text-neutral-700 dark:text-neutral-200"
                               }`}
                             >
                               {child.title}
@@ -1727,7 +1727,7 @@ export const IssuesTab = ({
                           aria-hidden="true"
                           className="absolute inset-x-0 top-1/2 border-t border-blue-500/30"
                         />
-                        <span className="relative inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white dark:bg-[#0a0a0a] text-blue-600 dark:text-blue-400">
+                        <span className="relative inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-white dark:bg-[#0a0a0a] text-blue-600 dark:text-blue-300">
                           <span
                             aria-hidden="true"
                             className="w-1.5 h-1.5 rounded-full bg-blue-500"
@@ -1748,20 +1748,20 @@ export const IssuesTab = ({
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             title={entry.author}
-                            className="text-neutral-900 dark:text-neutral-100 shrink-0"
+                            className="text-neutral-900 dark:text-white shrink-0"
                           >
                             {formatUserHandle(entry.author)}
                           </span>
                           {entry.model && isAgentAuthor(entry.author) && (
                             <span
                               title={formatCommentModelTitle(entry.model, entry.turnUsage)}
-                              className="text-neutral-400 dark:text-neutral-500 truncate"
+                              className="text-neutral-400 dark:text-neutral-400 truncate"
                             >
                               · {formatModelShort(entry.model)}
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-2 text-neutral-400 dark:text-neutral-500 shrink-0">
+                        <div className="flex items-center gap-2 text-neutral-400 dark:text-neutral-400 shrink-0">
                           <span title={formatFullTimestamp(entry.createdAt)}>
                             {formatTimestamp(entry.createdAt)}
                           </span>
@@ -1783,7 +1783,7 @@ export const IssuesTab = ({
                               }
                               title="Copy link to comment"
                               aria-label="Copy link to comment"
-                              className="inline-flex items-center gap-1 text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 text-neutral-400 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
                             >
                               {isCopied ? (
                                 <Check className="w-3.5 h-3.5" />
@@ -1863,14 +1863,14 @@ export const IssuesTab = ({
                       onClick={() =>
                         handleExpandEarlierComments(tail[0]?.id ?? null)
                       }
-                      className="relative inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer"
+                      className="relative inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-mono bg-white dark:bg-[#0a0a0a] border border-neutral-200 dark:border-neutral-700 text-neutral-500 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:border-neutral-400 dark:hover:border-neutral-500 transition-colors cursor-pointer"
                     >
                       <span>
                         Show {hidden.length} earlier{" "}
                         {hidden.length === 1 ? "comment" : "comments"}
                       </span>
                       {hiddenNewCount > 0 && (
-                        <span className="text-blue-600 dark:text-blue-400">
+                        <span className="text-blue-600 dark:text-blue-300">
                           · {hiddenNewCount} new
                         </span>
                       )}
@@ -1945,7 +1945,7 @@ export const IssuesTab = ({
                     block: "start",
                   });
                 }}
-                className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-mono bg-white/95 dark:bg-[#141414]/95 backdrop-blur-sm border border-blue-500/35 text-blue-600 dark:text-blue-400 shadow-md shadow-black/10 dark:shadow-black/40 hover:border-blue-500/60 hover:bg-white dark:hover:bg-[#1b1b1b] transition-colors cursor-pointer"
+                className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-mono bg-white/95 dark:bg-[#141414]/95 backdrop-blur-sm border border-blue-500/35 text-blue-600 dark:text-blue-300 shadow-md shadow-black/10 dark:shadow-black/40 hover:border-blue-500/60 hover:bg-white dark:hover:bg-[#1b1b1b] transition-colors cursor-pointer"
               >
                 <span
                   aria-hidden="true"
@@ -2025,7 +2025,7 @@ export const IssuesTab = ({
                   className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-full text-[13px] sm:text-xs font-medium active:scale-95 transition-[colors,transform] cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                     active
                       ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                      : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                      : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:hover:text-white dark:hover:bg-neutral-900"
                   }`}
                 >
                   {tab.hasUnread && (
@@ -2048,7 +2048,7 @@ export const IssuesTab = ({
             <button
               type="button"
               onClick={() => onMarkAllRead(visibleUnreadIds)}
-              className="min-h-[36px] sm:min-h-0 px-2 sm:px-0 text-xs text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white active:opacity-60 transition-colors cursor-pointer shrink-0"
+              className="min-h-[36px] sm:min-h-0 px-2 sm:px-0 text-xs text-neutral-400 hover:text-black dark:text-neutral-400 dark:hover:text-white active:opacity-60 transition-colors cursor-pointer shrink-0"
             >
               Mark all read
             </button>
@@ -2059,7 +2059,7 @@ export const IssuesTab = ({
       <div ref={issuesListScrollRef} className="flex-1 overflow-y-auto overscroll-y-contain">
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3.5 sm:py-6 space-y-3">
           {visible.length === 0 ? (
-            <div className="text-center py-16 px-4 space-y-2.5 text-sm text-neutral-400 dark:text-neutral-500">
+            <div className="text-center py-16 px-4 space-y-2.5 text-sm text-neutral-400 dark:text-neutral-400">
               <p>
                 {filter === "mine"
                   ? "Nothing assigned to you."
@@ -2069,7 +2069,7 @@ export const IssuesTab = ({
                 <button
                   type="button"
                   onClick={() => setFilter("open")}
-                  className="text-xs font-medium text-neutral-700 dark:text-neutral-300 underline underline-offset-4 hover:text-black dark:hover:text-white cursor-pointer"
+                  className="text-xs font-medium text-neutral-700 dark:text-neutral-200 underline underline-offset-4 hover:text-black dark:hover:text-white cursor-pointer"
                 >
                   View {openCount} open with agent
                 </button>
@@ -2117,7 +2117,7 @@ export const IssuesTab = ({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-                        <div className="flex items-center gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                        <div className="flex items-center gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-400">
                           {unread && (
                             <span
                               title="Unread"
@@ -2128,7 +2128,7 @@ export const IssuesTab = ({
                           <span
                             className={
                               unread
-                                ? "text-neutral-700 dark:text-neutral-300 font-medium"
+                                ? "text-neutral-700 dark:text-neutral-200 font-medium"
                                 : undefined
                             }
                           >
@@ -2142,7 +2142,7 @@ export const IssuesTab = ({
                             }}
                             title={`Copy link to #${issue.number}`}
                             aria-label={`Copy link to issue #${issue.number}`}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 -mx-0.5 rounded-md text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:text-neutral-500 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 -mx-0.5 rounded-md text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
                           >
                             {copiedNumber === issue.number ? (
                               <>
@@ -2157,14 +2157,14 @@ export const IssuesTab = ({
                           </button>
                           {issueTag && <IssueTagBadge tag={issueTag} />}
                           {notifiedToMe && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-blue-500/12 dark:bg-blue-500/20 text-blue-600 dark:text-blue-300">
                               notified
                             </span>
                           )}
                           {isSnoozedForViewer(issue, now) && (
                             <span
                               title={`Snoozed until ${formatFullTimestamp(issue.snoozedUntil!)}`}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-amber-500/12 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300"
                             >
                               <Clock className="w-3 h-3" />
                               {formatSnoozeUntil(issue.snoozedUntil!, now)}
@@ -2206,7 +2206,7 @@ export const IssuesTab = ({
                                 ? `Opened ${formatFullTimestamp(issue.createdAt)} · Closed ${formatFullTimestamp(issue.closedAt)}`
                                 : `Opened ${formatFullTimestamp(issue.createdAt)} · Updated ${formatFullTimestamp(issue.updatedAt)}`
                             }
-                            className="text-xs font-mono text-neutral-400 dark:text-neutral-500"
+                            className="text-xs font-mono text-neutral-400 dark:text-neutral-400"
                           >
                             {formatTimestamp(issue.closedAt ?? issue.updatedAt)}
                           </span>
@@ -2223,7 +2223,7 @@ export const IssuesTab = ({
                         className={`${isNested ? "text-sm" : "text-[15px]"} leading-snug text-start ${
                           unread
                             ? "font-semibold text-neutral-950 dark:text-white"
-                            : "font-normal text-neutral-600 dark:text-neutral-400"
+                            : "font-normal text-neutral-600 dark:text-neutral-200"
                         }`}
                       >
                         {issue.title}
@@ -2232,7 +2232,7 @@ export const IssuesTab = ({
                       {issue.docExcerpt && (
                         <p
                           dir={detectTextDirection(issue.docExcerpt) ?? "auto"}
-                          className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate text-start"
+                          className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-400 truncate text-start"
                         >
                           &ldquo;{issue.docExcerpt}&rdquo;
                         </p>

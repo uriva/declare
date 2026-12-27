@@ -16,7 +16,7 @@ const renderRow = (row: WordDiffRow, idx: number) => {
     return (
       <div
         key={idx}
-        className="px-2 py-0.5 text-[11px] text-neutral-400 dark:text-neutral-500 select-none"
+        className="px-2 py-0.5 text-[11px] text-neutral-400 dark:text-neutral-400 select-none"
       >
         ··· {row.count} unchanged {row.count === 1 ? "line" : "lines"} ···
       </div>
@@ -31,7 +31,7 @@ const renderRow = (row: WordDiffRow, idx: number) => {
       >
         <span
           aria-hidden="true"
-          className="select-none text-neutral-400 dark:text-neutral-500"
+          className="select-none text-neutral-400 dark:text-neutral-400"
         >
           {"~ "}
         </span>
@@ -83,7 +83,7 @@ const renderRow = (row: WordDiffRow, idx: number) => {
   return (
     <div
       key={idx}
-      className="px-2 rounded whitespace-pre-wrap break-words text-neutral-500 dark:text-neutral-400"
+      className="px-2 rounded whitespace-pre-wrap break-words text-neutral-500 dark:text-neutral-300"
     >
       {`  ${row.text}`}
     </div>

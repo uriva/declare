@@ -267,7 +267,7 @@ export const IssueVaultRequestCard = ({
     <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0e0e0e] overflow-hidden">
       <div className="px-3.5 py-2.5 border-b border-neutral-200/80 dark:border-neutral-800 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs font-mono text-neutral-700 dark:text-neutral-200">
-          <KeyRound className="w-3.5 h-3.5 text-neutral-500" />
+          <KeyRound className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400" />
           <span>
             {oauthReqs.length > 0 && secretReqs.length === 0 && hostReqs.length === 0
               ? "OAuth connection"
@@ -305,12 +305,12 @@ export const IssueVaultRequestCard = ({
                     {req.name}
                   </span>
                   {existing && (
-                    <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-500">
+                    <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-400">
                       {existing.hint}
                     </span>
                   )}
                   {req.optional && (
-                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                    <span className="text-[11px] text-neutral-400 dark:text-neutral-400">
                       optional
                     </span>
                   )}
@@ -330,7 +330,7 @@ export const IssueVaultRequestCard = ({
                             [req.name]: !prev[req.name],
                           }))
                         }
-                        className="text-[11px] text-neutral-500 hover:text-black dark:hover:text-white underline cursor-pointer"
+                        className="text-[11px] text-neutral-500 dark:text-neutral-300 hover:text-black dark:hover:text-white underline cursor-pointer"
                       >
                         {editingSatisfied[req.name] ? "Cancel" : "Update"}
                       </button>
@@ -340,7 +340,7 @@ export const IssueVaultRequestCard = ({
               </div>
 
               {req.description && (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                <p className="text-xs text-neutral-500 dark:text-neutral-300">
                   {req.description}
                 </p>
               )}
@@ -380,7 +380,7 @@ export const IssueVaultRequestCard = ({
                     data-lpignore="true"
                     data-bwignore="true"
                     data-form-type="other"
-                    className="vault-secret-mask w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
+                    className="vault-secret-mask w-full px-3 py-1.5 text-xs font-mono bg-transparent text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
                   />
                   <input
                     type="text"
@@ -401,13 +401,13 @@ export const IssueVaultRequestCard = ({
                     autoCorrect="off"
                     autoCapitalize="off"
                     spellCheck={false}
-                    className="w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
+                    className="w-full px-3 py-1.5 text-xs font-mono bg-transparent text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
                   />
                 </div>
               ) : (
                 existing &&
                 existing.hosts.length > 0 && (
-                  <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
+                  <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-400">
                     Allowed hosts: {existing.hosts.join(", ")}
                   </div>
                 )
@@ -425,7 +425,7 @@ export const IssueVaultRequestCard = ({
             <div key={`hosts-${req.secretName}`} className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
                   <span className="font-mono text-xs font-medium text-neutral-900 dark:text-neutral-100">
                     {req.secretName}
                   </span>
@@ -439,7 +439,7 @@ export const IssueVaultRequestCard = ({
               </div>
 
               {req.description && (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                <p className="text-xs text-neutral-500 dark:text-neutral-300">
                   {req.description}
                 </p>
               )}
@@ -448,7 +448,7 @@ export const IssueVaultRequestCard = ({
                 {existing?.hosts.map((h) => (
                   <span
                     key={`cur-${h}`}
-                    className="px-2 py-0.5 rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400"
+                    className="px-2 py-0.5 rounded-full border border-neutral-200 dark:border-neutral-700 text-neutral-500 dark:text-neutral-300"
                   >
                     {h}
                   </span>
@@ -530,7 +530,7 @@ export const IssueVaultRequestCard = ({
                   <span className="text-xs font-medium text-neutral-900 dark:text-neutral-100">
                     {label}
                   </span>
-                  <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-500">
+                  <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-400">
                     {req.name}
                   </span>
                 </div>
@@ -549,7 +549,7 @@ export const IssueVaultRequestCard = ({
                             [req.name]: !prev[req.name],
                           }))
                         }
-                        className="text-[11px] text-neutral-500 hover:text-black dark:hover:text-white underline cursor-pointer"
+                        className="text-[11px] text-neutral-500 dark:text-neutral-300 hover:text-black dark:hover:text-white underline cursor-pointer"
                       >
                         {editingSatisfied[req.name] ? "Cancel" : "Reconnect"}
                       </button>
@@ -559,7 +559,7 @@ export const IssueVaultRequestCard = ({
               </div>
 
               {req.description && (
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                <p className="text-xs text-neutral-500 dark:text-neutral-300">
                   {req.description}
                 </p>
               )}
@@ -583,7 +583,7 @@ export const IssueVaultRequestCard = ({
                         setCopiedCallbackFor(req.name);
                         setTimeout(() => setCopiedCallbackFor(null), 1500);
                       }}
-                      className="inline-flex items-center gap-1 text-neutral-500 hover:text-black dark:hover:text-white shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-neutral-500 dark:text-neutral-300 hover:text-black dark:hover:text-white shrink-0 cursor-pointer"
                     >
                       {copiedCallbackFor === req.name ? (
                         <>
@@ -615,7 +615,7 @@ export const IssueVaultRequestCard = ({
                       autoCorrect="off"
                       autoCapitalize="off"
                       spellCheck={false}
-                      className="w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
+                      className="w-full px-3 py-1.5 text-xs font-mono bg-transparent text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
                     />
                     <input
                       type="text"
@@ -642,7 +642,7 @@ export const IssueVaultRequestCard = ({
                       data-lpignore="true"
                       data-bwignore="true"
                       data-form-type="other"
-                      className="vault-secret-mask w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
+                      className="vault-secret-mask w-full px-3 py-1.5 text-xs font-mono bg-transparent text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
                     />
                   </div>
 
@@ -662,7 +662,7 @@ export const IssueVaultRequestCard = ({
                       autoCorrect="off"
                       autoCapitalize="off"
                       spellCheck={false}
-                      className="w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
+                      className="w-full px-3 py-1.5 text-xs font-mono bg-transparent text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
                     />
                     <input
                       type="text"
@@ -679,7 +679,7 @@ export const IssueVaultRequestCard = ({
                       autoCorrect="off"
                       autoCapitalize="off"
                       spellCheck={false}
-                      className="w-full px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
+                      className="w-full px-3 py-1.5 text-xs font-mono bg-transparent text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:outline-none focus:border-black dark:focus:border-white"
                     />
                   </div>
 

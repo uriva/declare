@@ -43,7 +43,7 @@ const AssignBackCheckbox = memo(
     checked: boolean;
     onChange: (checked: boolean) => void;
   }) => (
-    <label className="relative inline-flex items-center gap-2 min-h-[36px] sm:min-h-0 py-1 sm:py-0 text-xs text-neutral-500 dark:text-neutral-400 cursor-pointer select-none">
+    <label className="relative inline-flex items-center gap-2 min-h-[36px] sm:min-h-0 py-1 sm:py-0 text-xs text-neutral-500 dark:text-neutral-300 cursor-pointer select-none">
       <input
         type="checkbox"
         checked={checked}
@@ -260,7 +260,7 @@ const IssueReplyComposerInner = forwardRef<
         if (!onReopenIssue) return null;
         return (
           <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a] px-3.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-3">
-            <span className="text-xs text-neutral-500 dark:text-neutral-400">
+            <span className="text-xs text-neutral-500 dark:text-neutral-300">
               This issue is closed.
             </span>
             <button
@@ -419,7 +419,7 @@ const IssueReplyComposerInner = forwardRef<
                 }}
                 rows={1}
                 placeholder="Reply to agent…"
-                className="col-start-1 row-start-1 w-full min-w-0 max-h-32 resize-none bg-transparent text-base leading-snug py-2 overflow-y-auto focus:outline-none placeholder:text-neutral-400 dark:placeholder:text-neutral-500"
+                className="col-start-1 row-start-1 w-full min-w-0 max-h-32 resize-none bg-transparent text-base leading-snug py-2 overflow-y-auto focus:outline-none text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400"
               />
             </div>
             <div className="flex items-center shrink-0">
@@ -477,14 +477,14 @@ const IssueReplyComposerInner = forwardRef<
       if (!onReopenIssue) return null;
       return (
         <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-3">
-          <span className="text-xs text-neutral-500 dark:text-neutral-400">
+          <span className="text-xs text-neutral-500 dark:text-neutral-300">
             This issue is closed.
           </span>
           <button
             type="button"
             onClick={() => void onReopenIssue(issueId)}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             {busy ? "Reopening…" : "Reopen issue"}
@@ -505,7 +505,7 @@ const IssueReplyComposerInner = forwardRef<
               });
             }}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-200 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
           >
             <MessageSquare className="w-3.5 h-3.5" />
             Comment
@@ -518,7 +518,7 @@ const IssueReplyComposerInner = forwardRef<
                 onClick={() => void handleClose()}
                 disabled={busy}
                 title="Close issue without waking the agent"
-                className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-200 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
               >
                 Close issue
               </button>
@@ -584,7 +584,7 @@ const IssueReplyComposerInner = forwardRef<
             }}
             rows={3}
             placeholder="Reply to agent, or paste/drop an image or video... (Ctrl+Enter to send)"
-            className={`block w-full text-sm p-3.5 pr-20 bg-transparent border rounded-2xl focus:outline-none transition-colors ${
+            className={`block w-full text-sm p-3.5 pr-20 bg-transparent border rounded-2xl text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-400 focus:outline-none transition-colors ${
               isDraggingOver
                 ? "border-black dark:border-white bg-neutral-50/70 dark:bg-[#141414]"
                 : "border-neutral-200 dark:border-neutral-800 focus:border-black dark:focus:border-white"
@@ -682,7 +682,7 @@ const IssueReplyComposerInner = forwardRef<
                 onClick={() => void handleClose()}
                 disabled={busy || isUploading}
                 title="Close issue without waking the agent"
-                className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-medium rounded-full border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-200 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 transition-colors cursor-pointer"
               >
                 Close issue
               </button>

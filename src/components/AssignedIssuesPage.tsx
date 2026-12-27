@@ -262,7 +262,7 @@ export const AssignedIssuesPage = ({
               className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                 view === "highlights"
                   ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:hover:text-white dark:hover:bg-neutral-900"
               }`}
             >
               <span>Highlights</span>
@@ -273,7 +273,7 @@ export const AssignedIssuesPage = ({
               className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                 view === "issues"
                   ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:hover:text-white dark:hover:bg-neutral-900"
               }`}
             >
               {unreadIssues.length > 0 && (
@@ -294,7 +294,7 @@ export const AssignedIssuesPage = ({
                 className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                   view === "projects"
                     ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                    : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                    : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:hover:text-white dark:hover:bg-neutral-900"
                 }`}
               >
                 <span>Projects &amp; usage</span>
@@ -309,7 +309,7 @@ export const AssignedIssuesPage = ({
               className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                 view === "shared"
                   ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-900"
+                  : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:hover:text-white dark:hover:bg-neutral-900"
               }`}
             >
               <span>Shared</span>
@@ -326,7 +326,7 @@ export const AssignedIssuesPage = ({
               <button
                 type="button"
                 onClick={() => onMarkAllRead(unreadIssues)}
-                className="text-xs text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+                className="text-xs text-neutral-400 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer shrink-0"
               >
                 Mark all read
               </button>
@@ -373,7 +373,7 @@ export const AssignedIssuesPage = ({
         <div className="sm:hidden border-b border-neutral-100 dark:border-neutral-800/80 shrink-0 px-3.5 py-2 flex items-center justify-between gap-2">
           {view === "issues" && unreadIssues.length > 0 && (
             <>
-              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
+              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400">
                 {unreadIssues.length} unread
               </span>
               <button
@@ -592,7 +592,7 @@ export const AssignedIssuesPage = ({
               })}
             </>
           ) : sorted.length === 0 ? (
-            <div className="text-center py-16 px-4 space-y-3 text-sm text-neutral-400 dark:text-neutral-500">
+            <div className="text-center py-16 px-4 space-y-3 text-sm text-neutral-400 dark:text-neutral-400">
               <p>
                 {projectsCount === 0
                   ? "No projects yet."
@@ -646,7 +646,7 @@ export const AssignedIssuesPage = ({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-                    <div className="flex items-center gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-500 flex-wrap min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-400 flex-wrap min-w-0">
                       {unread && (
                         <span
                           title="Unread"
@@ -661,14 +661,14 @@ export const AssignedIssuesPage = ({
                           onOpenProject(issue.projectId);
                         }}
                         title={`Open ${issue.projectName}`}
-                        className="px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/90 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700 font-sans text-xs font-medium transition-colors cursor-pointer max-w-[200px] truncate"
+                        className="px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 font-sans text-xs font-medium transition-colors cursor-pointer max-w-[200px] truncate"
                       >
                         {issue.projectName}
                       </button>
                       <span
                         className={
                           unread
-                            ? "text-neutral-700 dark:text-neutral-300 font-medium"
+                            ? "text-neutral-700 dark:text-neutral-200 font-medium"
                             : undefined
                         }
                       >
@@ -682,7 +682,7 @@ export const AssignedIssuesPage = ({
                         }}
                         title={`Copy link to ${issue.projectName} #${issue.number}`}
                         aria-label={`Copy link to ${issue.projectName} issue #${issue.number}`}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 -mx-0.5 rounded-md text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:text-neutral-500 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 -mx-0.5 rounded-md text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-800 transition-colors cursor-pointer"
                       >
                         {copiedId === issue.id ? (
                           <>
@@ -697,7 +697,7 @@ export const AssignedIssuesPage = ({
                       </button>
                       {issueTag && <IssueTagBadge tag={issueTag} />}
                       {issue.isNotified && (
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-blue-500/12 dark:bg-blue-500/20 text-blue-600 dark:text-blue-300">
                           notified
                         </span>
                       )}
@@ -713,7 +713,7 @@ export const AssignedIssuesPage = ({
                           }}
                           title="Snooze issue"
                           aria-label={`Snooze ${issue.projectName} issue #${issue.number}`}
-                          className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-full text-xs text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-600 dark:hover:text-white active:scale-95 transition-[colors,transform] cursor-pointer"
+                          className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-full text-xs text-neutral-500 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-500 dark:hover:text-white active:scale-95 transition-[colors,transform] cursor-pointer"
                         >
                           <Clock className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                           <span className="hidden sm:inline">Snooze</span>
@@ -739,7 +739,7 @@ export const AssignedIssuesPage = ({
                             ? `Opened ${formatFullTimestamp(issue.createdAt)} · Updated ${formatFullTimestamp(issue.updatedAt)}`
                             : `Updated ${formatFullTimestamp(issue.updatedAt)}`
                         }
-                        className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0"
+                        className="text-xs font-mono text-neutral-400 dark:text-neutral-400 shrink-0"
                       >
                         {formatTimestamp(issue.updatedAt)}
                       </span>
@@ -751,7 +751,7 @@ export const AssignedIssuesPage = ({
                     className={`text-[15px] leading-snug text-start ${
                       unread
                         ? "font-semibold text-neutral-950 dark:text-white"
-                        : "font-normal text-neutral-600 dark:text-neutral-400"
+                        : "font-normal text-neutral-600 dark:text-neutral-200"
                     }`}
                   >
                     {issue.title}
@@ -760,7 +760,7 @@ export const AssignedIssuesPage = ({
                   {issue.docExcerpt && (
                     <p
                       dir="auto"
-                      className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate text-start"
+                      className="mt-1.5 text-xs font-mono text-neutral-400 dark:text-neutral-400 truncate text-start"
                     >
                       &ldquo;{issue.docExcerpt}&rdquo;
                     </p>
