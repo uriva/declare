@@ -678,6 +678,34 @@ export interface BrokenGraphSummary {
   lastFailedAt: number;
 }
 
+export interface MetricAnomalySignal {
+  series: string;
+  direction: "spike" | "drop";
+  latest: number;
+  baseline: number;
+  pctChange: number;
+  summary: string;
+}
+
+export interface WidgetLineSnapshot {
+  label: string;
+  value: number;
+  prev?: number;
+  delta?: string;
+}
+
+export interface WidgetMetricSummary {
+  title: string;
+  page: string;
+  isHome?: boolean;
+  value: string;
+  delta?: string | null;
+  subtitle?: string | null;
+  lines?: WidgetLineSnapshot[];
+  fetchedAt?: number;
+  anomalies?: MetricAnomalySignal[];
+}
+
 export type ModelNodeKind =
   | "goal"
   | "lemma"

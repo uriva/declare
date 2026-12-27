@@ -111,6 +111,7 @@ import {
   sanitizeTurnId,
 } from "./usage";
 import { listActiveGraphFailures } from "./graphHealth";
+import { listCachedProjectWidgetSummaries } from "./metricHealth";
 import { listCachedProjectModelSummaries } from "./models";
 import {
   buildVaultRedactionPatterns,
@@ -258,13 +259,18 @@ export const handleAgentAction = async (
 
       const latest = versions[0] ?? null;
       const previous = versions[1] ?? null;
-      const [brokenGraphs, models] = await Promise.all([
+      const [brokenGraphs, models, widgetMetrics] = await Promise.all([
         listActiveGraphFailures(
           c.env.DB,
           project.id,
           latest?.content ?? null,
         ),
         listCachedProjectModelSummaries(
+          c.env.DB,
+          project.id,
+          latest?.content ?? null,
+        ),
+        listCachedProjectWidgetSummaries(
           c.env.DB,
           project.id,
           latest?.content ?? null,
@@ -285,6 +291,7 @@ export const handleAgentAction = async (
           wakeEvents,
           brokenGraphs,
           models,
+          widgetMetrics,
           sharedFiles,
           usage,
           options: {

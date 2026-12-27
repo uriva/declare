@@ -132,6 +132,7 @@ import {
   recordGraphFailureAndMaybeWake,
   recordGraphSuccess,
 } from "./lib/graphHealth";
+import { maybeWakeOnMetricAnomaly } from "./lib/metricHealth";
 import {
   runProjectDocumentWidget,
   WidgetExecutionError,
@@ -3023,15 +3024,28 @@ app.post("/api/projects/:id/widgets/run", async (c) => {
     return c.json({ error: "Widget code is required" }, 400);
   }
   try {
+    const rangeInput =
+      body.range && typeof body.range === "object" ? body.range : undefined;
     const widget = await runProjectDocumentWidget(c.env, {
       projectId: project.id,
       code: body.code,
-      range:
-        body.range && typeof body.range === "object" ? body.range : undefined,
+      range: rangeInput,
       forceRefresh: Boolean(body.forceRefresh),
     });
     await recordGraphSuccess(c.env.DB, project.id, "widget", body.code);
-    return c.json({ widget });
+    const anomalyCheck = await maybeWakeOnMetricAnomaly(c.env, {
+      project,
+      code: body.code,
+      data: widget,
+      range: rangeInput,
+      suppressWake: c.get("tokenScope") === "agent",
+    }).catch(() => ({ woke: false, reason: "error", anomalies: [] }));
+    return c.json({
+      widget,
+      ...(anomalyCheck.anomalies.length > 0
+        ? { anomalies: anomalyCheck.anomalies }
+        : {}),
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (err instanceof WidgetExecutionError) {

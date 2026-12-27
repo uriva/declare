@@ -19,6 +19,7 @@ import type {
   UsageBurnWindow,
   VaultSecret,
   WakeEvent,
+  WidgetMetricSummary,
 } from "../../src/types";
 import {
   computeProposedDocDiff,
@@ -331,6 +332,7 @@ export interface BuildProjectStateInput {
   wakeEvents?: WakeEvent[];
   brokenGraphs?: BrokenGraphSummary[];
   models?: ModelSummary[];
+  widgetMetrics?: WidgetMetricSummary[];
   sharedFiles?: SharedFile[];
   usage?: ProjectUsageCompact | null;
   options?: ReadProjectStateOptions;
@@ -358,6 +360,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
     closedLimit: number;
     eventsLimit: number;
     sharedFileMaxChars: number;
+    metricsLimit: number;
+    includeMetricLines: boolean;
+    includeMetricSubtitle: boolean;
     summaryOnlyIssues?: boolean;
   }) => {
     const latestDocument = buildDocSummaryForState(input.latest, {
@@ -406,6 +411,40 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
         Boolean(i.hasProposedDocEdit) ||
         Boolean(i.bodyTruncated),
     );
+
+    const allMetrics = input.widgetMetrics ?? [];
+    const metricAnomalies = allMetrics
+      .filter((m) => m.anomalies && m.anomalies.length > 0)
+      .slice(0, 6)
+      .map((m) => ({
+        title: m.title,
+        page: m.page,
+        ...(m.isHome ? { isHome: true } : {}),
+        value: m.value,
+        ...(m.delta ? { delta: m.delta } : {}),
+        anomalies: m.anomalies!.map((a) => a.summary),
+        ...(m.fetchedAt ? { fetchedAt: m.fetchedAt } : {}),
+      }));
+
+    const homeMetricsRaw = allMetrics.filter((m) => m.isHome);
+    const compactMetrics =
+      cfg.metricsLimit > 0 && homeMetricsRaw.length > 0
+        ? homeMetricsRaw.slice(0, cfg.metricsLimit).map((m) => {
+            const entry: Record<string, unknown> = {
+              title: m.title,
+              value: m.value,
+            };
+            if (m.delta) entry.delta = m.delta;
+            if (cfg.includeMetricSubtitle && m.subtitle) {
+              entry.subtitle = truncateText(m.subtitle, 100).text;
+            }
+            if (cfg.includeMetricLines && m.lines && m.lines.length > 0) {
+              entry.lines = m.lines;
+            }
+            if (m.fetchedAt) entry.fetchedAt = m.fetchedAt;
+            return entry;
+          })
+        : [];
 
     const payload: Record<string, unknown> = {
       project: {
@@ -478,6 +517,8 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       ...(input.brokenGraphs && input.brokenGraphs.length > 0
         ? { brokenGraphs: input.brokenGraphs }
         : {}),
+      ...(metricAnomalies.length > 0 ? { metricAnomalies } : {}),
+      ...(compactMetrics.length > 0 ? { metrics: compactMetrics } : {}),
       ...(input.models && input.models.length > 0
         ? { models: input.models }
         : {}),
@@ -509,6 +550,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       closedLimit: requestedClosedLimit,
       eventsLimit: requestedEventsLimit,
       sharedFileMaxChars: 4_000,
+      metricsLimit: 8,
+      includeMetricLines: true,
+      includeMetricSubtitle: true,
     },
     {
       inlineDocMaxChars: INLINE_DOC_MAX_CHARS,
@@ -521,6 +565,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       closedLimit: Math.min(requestedClosedLimit, 4),
       eventsLimit: Math.min(requestedEventsLimit, 6),
       sharedFileMaxChars: 2_000,
+      metricsLimit: 6,
+      includeMetricLines: true,
+      includeMetricSubtitle: false,
     },
     {
       inlineDocMaxChars: 9_000,
@@ -533,6 +580,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       closedLimit: Math.min(requestedClosedLimit, 2),
       eventsLimit: Math.min(requestedEventsLimit, 4),
       sharedFileMaxChars: 1_200,
+      metricsLimit: 6,
+      includeMetricLines: false,
+      includeMetricSubtitle: false,
     },
     {
       inlineDocMaxChars: 3_500,
@@ -545,6 +595,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       closedLimit: 0,
       eventsLimit: 0,
       sharedFileMaxChars: 800,
+      metricsLimit: 6,
+      includeMetricLines: false,
+      includeMetricSubtitle: false,
     },
     {
       inlineDocMaxChars: 1_000,
@@ -557,6 +610,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       closedLimit: 0,
       eventsLimit: 0,
       sharedFileMaxChars: 400,
+      metricsLimit: 4,
+      includeMetricLines: false,
+      includeMetricSubtitle: false,
     },
     {
       inlineDocMaxChars: 0,
@@ -569,6 +625,9 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       closedLimit: 0,
       eventsLimit: 0,
       sharedFileMaxChars: 240,
+      metricsLimit: 4,
+      includeMetricLines: false,
+      includeMetricSubtitle: false,
       summaryOnlyIssues: true,
     },
   ];

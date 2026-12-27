@@ -1,3 +1,8 @@
+import type {
+  MetricAnomalySignal,
+  WidgetLineSnapshot,
+} from "../types";
+
 // Shared parser and result schema for Markdown-embedded metric widgets (```widget).
 // Supports both static declarative JSON metric blocks and live Safescript widgets
 // that run on the server with project-isolated Vault secrets.
@@ -1617,4 +1622,223 @@ export const extractWidgetNumericFacts = (
     }
   }
   return out;
+};
+
+const METRIC_ANOMALY_MIN_ABS_DELTA = 25;
+const METRIC_ANOMALY_MIN_COMPLETE_POINTS = 6;
+const TOTAL_LINE_LABEL_RE = /^(?:total|all|overall)$/i;
+
+const roundMetricVal = (n: number): number =>
+  Math.abs(n) >= 100 || Number.isInteger(n)
+    ? Math.round(n)
+    : Math.round(n * 10) / 10;
+
+const formatMetricVal = (n: number): string => String(roundMetricVal(n));
+
+const computeMedian = (values: number[]): number => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+const formatCompactPctDelta = (curr: number, prev: number): string | undefined => {
+  if (!Number.isFinite(curr) || !Number.isFinite(prev) || prev <= 0) {
+    return undefined;
+  }
+  const pct = ((curr - prev) / prev) * 100;
+  if (!Number.isFinite(pct)) return undefined;
+  const rounded =
+    Math.abs(pct) >= 10 ? Math.round(pct) : Math.round(pct * 10) / 10;
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded}%`;
+};
+
+const parseHeadlineNumeric = (raw: string | undefined): number | null => {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/^[$€£₪]\s*/, "").replace(/,/g, "");
+  const m = cleaned.match(/^(-?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : null;
+};
+
+const detectSeriesAnomaly = (
+  label: string,
+  points: WidgetSeriesPoint[],
+  opts: { isBreakdownLine: boolean },
+): MetricAnomalySignal | null => {
+  const complete = points.filter(
+    (p) =>
+      !p.partial &&
+      typeof p.value === "number" &&
+      Number.isFinite(p.value) &&
+      p.value >= 0,
+  );
+  if (complete.length < METRIC_ANOMALY_MIN_COMPLETE_POINTS) return null;
+
+  const latest = complete[complete.length - 1].value;
+  // Exclude the last 3 complete points on longer series so a multi-day ramp
+  // in rolling windows (e.g. 7d rolling) is compared cleanly against the prior baseline.
+  const baselinePoints =
+    complete.length >= 10
+      ? complete.slice(Math.max(0, complete.length - 17), complete.length - 3)
+      : complete.slice(0, complete.length - 2);
+  if (baselinePoints.length < 4) return null;
+
+  const baseVals = baselinePoints.map((p) => p.value);
+  const baseMedian = computeMedian(baseVals);
+  const baseMax = Math.max(...baseVals);
+  const baseMin = Math.min(...baseVals);
+
+  const delta = latest - baseMedian;
+  const absDelta = Math.abs(delta);
+  if (absDelta < METRIC_ANOMALY_MIN_ABS_DELTA) return null;
+
+  const pct =
+    baseMedian > 0
+      ? Math.round(((latest - baseMedian) / baseMedian) * 100)
+      : 999;
+
+  if (delta > 0) {
+    // Seasonality guard: must clear the prior baseline peak meaningfully.
+    if (latest < Math.max(baseMax * 1.25, baseMax + 15)) return null;
+    const minPct = opts.isBreakdownLine ? 75 : 40;
+    const smallBaseSpike =
+      baseMedian < 5 && latest >= 30 && latest >= Math.max(baseMax * 2, 30);
+    if (!smallBaseSpike && pct < minPct) return null;
+    const pctLabel = baseMedian > 0 ? `+${pct}%` : "new surge";
+    return {
+      series: label,
+      direction: "spike",
+      latest: roundMetricVal(latest),
+      baseline: roundMetricVal(baseMedian),
+      pctChange: pct,
+      summary: `${label} jumped ${formatMetricVal(baseMedian)} -> ${formatMetricVal(latest)} (${pctLabel}, prior range ${formatMetricVal(baseMin)}-${formatMetricVal(baseMax)})`,
+    };
+  }
+
+  // Downward plunge: must fall meaningfully below the prior baseline floor.
+  if (latest > Math.min(baseMin * 0.75, baseMin - 15)) return null;
+  const maxPct = opts.isBreakdownLine ? -55 : -40;
+  if (pct > maxPct) return null;
+  return {
+    series: label,
+    direction: "drop",
+    latest: roundMetricVal(latest),
+    baseline: roundMetricVal(baseMedian),
+    pctChange: pct,
+    summary: `${label} dropped ${formatMetricVal(baseMedian)} -> ${formatMetricVal(latest)} (${pct}%, prior range ${formatMetricVal(baseMin)}-${formatMetricVal(baseMax)})`,
+  };
+};
+
+/**
+ * Deterministically flags large, non-seasonal spikes or drops in a metric widget
+ * (including individual breakdown lines such as "Other" in multi-line charts)
+ * so agents catch bot inflation, broken attribution, or sudden outages automatically.
+ */
+export const detectWidgetMetricAnomalies = (
+  data: WidgetMetricData,
+): MetricAnomalySignal[] => {
+  const anomalies: MetricAnomalySignal[] = [];
+  let analyzedTimeSeries = false;
+
+  if (data.lines && data.lines.length > 0) {
+    for (const line of data.lines) {
+      const complete = line.series.filter((p) => !p.partial);
+      const hasDates = complete.filter((p) => Boolean(p.date)).length >= METRIC_ANOMALY_MIN_COMPLETE_POINTS;
+      if (!hasDates && data.chart !== "line") continue;
+      if (complete.length < METRIC_ANOMALY_MIN_COMPLETE_POINTS) continue;
+      analyzedTimeSeries = true;
+      const isTotal = TOTAL_LINE_LABEL_RE.test(line.label.trim());
+      const sig = detectSeriesAnomaly(line.label, line.series, {
+        isBreakdownLine: !isTotal,
+      });
+      if (sig) anomalies.push(sig);
+    }
+  } else if (data.series && data.series.length > 0) {
+    const complete = data.series.filter((p) => !p.partial);
+    const hasDates =
+      complete.filter((p) => Boolean(p.date)).length >=
+      METRIC_ANOMALY_MIN_COMPLETE_POINTS;
+    if (hasDates) {
+      analyzedTimeSeries = true;
+      const sig = detectSeriesAnomaly(data.title || "Total", data.series, {
+        isBreakdownLine: false,
+      });
+      if (sig) anomalies.push(sig);
+    }
+  }
+
+  // Fallback for scalar / non-time-series widgets that report previousValue.
+  if (!analyzedTimeSeries && typeof data.previousValue === "number" && Number.isFinite(data.previousValue)) {
+    const prev = data.previousValue;
+    const curr =
+      typeof data.current === "number" && Number.isFinite(data.current)
+        ? data.current
+        : parseHeadlineNumeric(data.value);
+    if (curr != null && prev >= 0 && curr >= 0) {
+      const delta = curr - prev;
+      const absDelta = Math.abs(delta);
+      if (absDelta >= METRIC_ANOMALY_MIN_ABS_DELTA) {
+        const pct =
+          prev > 0 ? Math.round(((curr - prev) / prev) * 100) : 999;
+        const label = data.title || "Value";
+        if (
+          delta > 0 &&
+          ((prev >= 10 && pct >= 50) || (prev < 10 && curr >= 40))
+        ) {
+          const pctLabel = prev > 0 ? `+${pct}%` : "new surge";
+          anomalies.push({
+            series: label,
+            direction: "spike",
+            latest: roundMetricVal(curr),
+            baseline: roundMetricVal(prev),
+            pctChange: pct,
+            summary: `${label} jumped ${formatMetricVal(prev)} -> ${formatMetricVal(curr)} (${pctLabel})`,
+          });
+        } else if (delta < 0 && prev >= 10 && pct <= -45) {
+          anomalies.push({
+            series: label,
+            direction: "drop",
+            latest: roundMetricVal(curr),
+            baseline: roundMetricVal(prev),
+            pctChange: pct,
+            summary: `${label} dropped ${formatMetricVal(prev)} -> ${formatMetricVal(curr)} (${pct}%)`,
+          });
+        }
+      }
+    }
+  }
+
+  return anomalies
+    .sort((a, b) => Math.abs(b.latest - b.baseline) - Math.abs(a.latest - a.baseline))
+    .slice(0, 4);
+};
+
+/** Extract compact latest-vs-prior line snapshots for multi-line widgets. */
+export const summarizeWidgetLines = (
+  data: WidgetMetricData,
+): WidgetLineSnapshot[] | undefined => {
+  if (!data.lines || data.lines.length === 0) return undefined;
+  const out: WidgetLineSnapshot[] = [];
+  for (const line of data.lines.slice(0, 8)) {
+    const complete = line.series.filter(
+      (p) => !p.partial && typeof p.value === "number" && Number.isFinite(p.value),
+    );
+    const pts = complete.length > 0 ? complete : line.series;
+    if (pts.length === 0) continue;
+    const latest = pts[pts.length - 1].value;
+    const prevIdx = pts.length >= 8 ? pts.length - 8 : pts.length >= 2 ? 0 : -1;
+    const prev = prevIdx >= 0 ? pts[prevIdx].value : undefined;
+    const delta = prev !== undefined ? formatCompactPctDelta(latest, prev) : undefined;
+    out.push({
+      label: line.label,
+      value: roundMetricVal(latest),
+      ...(prev !== undefined ? { prev: roundMetricVal(prev) } : {}),
+      ...(delta ? { delta } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 };

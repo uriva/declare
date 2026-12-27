@@ -695,6 +695,9 @@ export const buildWakePrompt = (
   const hasBrokenGraph = [...interrupted, ...events].some(
     (e) => e.kind === "graph.broken",
   );
+  const hasMetricAnomaly = [...interrupted, ...events].some(
+    (e) => e.kind === "metric.anomaly",
+  );
   const hasMedia = [...interrupted, ...events].some((e) => {
     if (e.summary.includes("/media/med_")) return true;
     if (!e.payload) return false;
@@ -726,6 +729,12 @@ export const buildWakePrompt = (
     ...(hasBrokenGraph
       ? [
           `BROKEN GRAPH: One or more live metric widgets or Mermaid diagrams failed to render/run on the State page. Inspect \`brokenGraphs\` in \`dcl state --project ${projectId}\` and \`dcl doc read --project ${projectId}\`, fix the broken widget or Mermaid block via \`dcl doc update\`, and verify live widgets with \`POST /api/projects/${projectId}/widgets/run\` (or open a short human-assigned issue if a Vault secret is missing or needs re-auth).`,
+          "",
+        ]
+      : []),
+    ...(hasMetricAnomaly
+      ? [
+          `METRIC ANOMALY: A Home metric jumped or dropped sharply outside its normal range. Inspect \`metricAnomalies\` and \`metrics\` in \`dcl state --project ${projectId}\`, verify engagement and source immediately (do not assume a spike is real growth), and fix obvious bot/crawler traffic or tracking/widget bugs autonomously right away — only ask the human if there is a genuine product-definition choice beyond fixing the bug.`,
           "",
         ]
       : []),
