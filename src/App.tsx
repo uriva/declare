@@ -29,7 +29,8 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api } from "./api";
+import { api, isProjectLimitError } from "./api";
+import { startBillingActivationPoll } from "./lib/billingPoll";
 import {
   identifyAnalyticsUser,
   initAnalytics,
@@ -312,6 +313,10 @@ export const App = () => {
   const [showCollaboratorsModal, setShowCollaboratorsModal] = useState(false);
   const [showMovieModal, setShowMovieModal] = useState(false);
   const [showBillingModal, setShowBillingModal] = useState(false);
+  const [billingModalReason, setBillingModalReason] = useState<string | null>(
+    null,
+  );
+  const pendingBillingSuccessRef = useRef(false);
   const [showConnectAgentModal, setShowConnectAgentModal] = useState(false);
   const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
   const [billingLoading, setBillingLoading] = useState(false);
@@ -963,13 +968,25 @@ export const App = () => {
     void loadProjects().catch(() => {});
   }, [authState, showCommandPalette, loadProjects]);
 
-  const loadBillingStatus = useCallback(async () => {
+  const openBillingModal = useCallback((reason?: string | null) => {
+    setBillingModalReason(reason ?? null);
+    setShowBillingModal(true);
+  }, []);
+
+  const closeBillingModal = useCallback(() => {
+    setShowBillingModal(false);
+    setBillingModalReason(null);
+  }, []);
+
+  const loadBillingStatus = useCallback(async (): Promise<BillingStatus | null> => {
     setBillingLoading(true);
     try {
       const res = await api.getBillingStatus();
       setBillingStatus(res);
+      return res;
     } catch {
       // keep existing state on transient error
+      return null;
     } finally {
       setBillingLoading(false);
     }
@@ -980,7 +997,7 @@ export const App = () => {
       setBillingStatus(null);
       return;
     }
-    void loadBillingStatus();
+    let cancelBillingPoll: (() => void) | null = null;
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const billingParam = params.get("billing");
@@ -991,7 +1008,7 @@ export const App = () => {
         params.delete("billing");
         dirty = true;
         if (billingParam === "success") {
-          flash("Subscription active");
+          pendingBillingSuccessRef.current = true;
         }
       }
       if (oauthConnected) {
@@ -1012,6 +1029,24 @@ export const App = () => {
         );
       }
     }
+    if (pendingBillingSuccessRef.current) {
+      cancelBillingPoll = startBillingActivationPoll({
+        fetchBilling: loadBillingStatus,
+        onPending: () => flash("Payment received — activating Pro..."),
+        onActivated: () => {
+          pendingBillingSuccessRef.current = false;
+          flash("Pro plan active");
+        },
+        onExhausted: () => {
+          pendingBillingSuccessRef.current = false;
+        },
+      });
+    } else {
+      void loadBillingStatus();
+    }
+    return () => {
+      cancelBillingPoll?.();
+    };
   }, [authState, loadBillingStatus, flash]);
 
   const prevHasRunningAgentsRef = useRef(false);
@@ -2163,11 +2198,17 @@ export const App = () => {
       ]);
       flash(nextStatus === "paused" ? "Project paused" : "Project resumed");
     } catch (err) {
-      flash(
-        err instanceof Error
-          ? err.message
-          : `Could not ${nextStatus === "paused" ? "pause" : "resume"} project`,
-      );
+      if (nextStatus === "active" && isProjectLimitError(err)) {
+        openBillingModal(
+          "Free includes 1 active project. Pause another project or upgrade to Pro to keep multiple projects active.",
+        );
+      } else {
+        flash(
+          err instanceof Error
+            ? err.message
+            : `Could not ${nextStatus === "paused" ? "pause" : "resume"} project`,
+        );
+      }
     } finally {
       setTogglingPause(false);
     }
@@ -3053,7 +3094,7 @@ export const App = () => {
 
           {billingStatus?.stripeConfigured && (
             <button
-              onClick={() => setShowBillingModal(true)}
+              onClick={() => openBillingModal()}
               className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 border text-neutral-600 border-neutral-200/80 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:border-neutral-800 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
               title={`Plan: ${billingStatus.planName}`}
               aria-label={`Plan: ${billingStatus.planName}`}
@@ -3403,7 +3444,7 @@ export const App = () => {
                       role="menuitem"
                       onClick={() => {
                         setShowMobileMenu(false);
-                        setShowBillingModal(true);
+                        openBillingModal();
                       }}
                       className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
                     >
@@ -4345,6 +4386,12 @@ export const App = () => {
       {showNewModal && (
         <NewProjectModal
           onClose={() => setShowNewModal(false)}
+          onLimitReached={() => {
+            setShowNewModal(false);
+            openBillingModal(
+              "Free includes 1 active project. Upgrade to Pro for unlimited active projects and collaborators.",
+            );
+          }}
           onCreated={async (id) => {
             setShowNewModal(false);
             setIsCrossProjectView(false);
@@ -4377,6 +4424,10 @@ export const App = () => {
           viewerEmail={userEmail}
           viewerRole={detail.viewerRole}
           onClose={() => setShowCollaboratorsModal(false)}
+          onUpgradeRequired={() => {
+            setShowCollaboratorsModal(false);
+            openBillingModal("Collaborators require the Pro plan ($5/month).");
+          }}
           onInvite={async (email, role) => {
             const res = await api.inviteMember(project.id, { email, role });
             await loadDetail(project.id, false);
@@ -4505,7 +4556,8 @@ export const App = () => {
         <BillingModal
           billing={billingStatus}
           loading={billingLoading}
-          onClose={() => setShowBillingModal(false)}
+          reason={billingModalReason}
+          onClose={closeBillingModal}
           onRefresh={() => void loadBillingStatus()}
           onCheckout={async (plan) => {
             const { url } = await api.createCheckoutSession(plan);

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { X } from "lucide-react";
+import { isProjectLimitError } from "../api";
 import type { ProjectMember, ProjectMemberRole } from "../types";
 import { formatUserHandle } from "../lib/format";
 
@@ -9,6 +10,7 @@ interface CollaboratorsModalProps {
   viewerEmail: string | null;
   viewerRole: ProjectMemberRole;
   onClose: () => void;
+  onUpgradeRequired?: () => void;
   onInvite: (
     email: string,
     role: ProjectMemberRole,
@@ -23,6 +25,7 @@ export const CollaboratorsModal = ({
   viewerEmail,
   viewerRole,
   onClose,
+  onUpgradeRequired,
   onInvite,
   onUpdateRole,
   onRemove,
@@ -57,6 +60,10 @@ export const CollaboratorsModal = ({
         );
       }
     } catch (err) {
+      if (isProjectLimitError(err) && onUpgradeRequired) {
+        onUpgradeRequired();
+        return;
+      }
       setError(err instanceof Error ? err.message : "Could not invite user");
     } finally {
       setBusy(false);
@@ -78,6 +85,10 @@ export const CollaboratorsModal = ({
         );
       }
     } catch (err) {
+      if (isProjectLimitError(err) && onUpgradeRequired) {
+        onUpgradeRequired();
+        return;
+      }
       setError(
         err instanceof Error ? err.message : "Could not resend invite email",
       );

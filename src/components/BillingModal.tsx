@@ -6,6 +6,7 @@ import { DECLARE_PLANS } from "../lib/pricing";
 interface BillingModalProps {
   billing: BillingStatus | null;
   loading: boolean;
+  reason?: string | null;
   onClose: () => void;
   onRefresh?: () => void;
   onCheckout: (plan: "pro") => Promise<void>;
@@ -15,6 +16,7 @@ interface BillingModalProps {
 export const BillingModal = ({
   billing,
   loading,
+  reason,
   onClose,
   onRefresh,
   onCheckout,
@@ -94,6 +96,11 @@ export const BillingModal = ({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-5">
+          {reason && (
+            <p className="text-xs text-neutral-800 dark:text-neutral-200 leading-relaxed">
+              {reason}
+            </p>
+          )}
           <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 p-4 space-y-2 bg-neutral-50/60 dark:bg-[#0d0d0d]">
             {loading && !billing ? (
               <p className="text-xs text-neutral-500 dark:text-neutral-400">

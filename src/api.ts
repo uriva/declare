@@ -45,6 +45,28 @@ export type CommitDocResult =
       conflictCount: number;
     };
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function isProjectLimitError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.code === "project_limit_reached" ||
+      err.code === "collaborator_limit_reached" ||
+      err.status === 402)
+  );
+}
+
 const request = async <T>(
   path: string,
   options?: RequestInit,
@@ -58,9 +80,14 @@ const request = async <T>(
     },
     ...options,
   });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: string;
+    code?: unknown;
+  };
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const message = data.error || `Request failed (${res.status})`;
+    const code = typeof data?.code === "string" ? data.code : undefined;
+    throw new ApiError(message, res.status, code);
   }
   return data;
 };

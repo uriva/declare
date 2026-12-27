@@ -1,14 +1,19 @@
 import { useRef, useState } from "react";
 import { X } from "lucide-react";
-import { api } from "../api";
+import { api, isProjectLimitError } from "../api";
 import { VoiceInputButton } from "./VoiceInputButton";
 
 interface NewProjectModalProps {
   onClose: () => void;
   onCreated: (projectId: string) => void;
+  onLimitReached?: () => void;
 }
 
-export const NewProjectModal = ({ onClose, onCreated }: NewProjectModalProps) => {
+export const NewProjectModal = ({
+  onClose,
+  onCreated,
+  onLimitReached,
+}: NewProjectModalProps) => {
   const [name, setName] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +28,10 @@ export const NewProjectModal = ({ onClose, onCreated }: NewProjectModalProps) =>
       const res = await api.createProject({ name: name.trim() });
       onCreated(res.project.id);
     } catch (err) {
+      if (isProjectLimitError(err) && onLimitReached) {
+        onLimitReached();
+        return;
+      }
       setError(err instanceof Error ? err.message : "Creation failed");
     } finally {
       setLoading(false);
