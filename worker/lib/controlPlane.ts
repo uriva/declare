@@ -1329,6 +1329,7 @@ export const claimProjectWatcher = async (
   },
 ): Promise<{
   claimed: boolean;
+  isNewConnection: boolean;
   state: ProjectAgentState;
   activeWatcher?: AgentWatcher;
 }> => {
@@ -1348,6 +1349,7 @@ export const claimProjectWatcher = async (
   if (heldByOther && !input.takeover) {
     return {
       claimed: false,
+      isNewConnection: false,
       state: current,
       activeWatcher: {
         projectId: input.projectId,
@@ -1359,13 +1361,13 @@ export const claimProjectWatcher = async (
     };
   }
 
-  const connectedAt =
+  const isActiveSameWatcher =
     current.activeWatcherId === watcherId &&
     current.connectedAt != null &&
     current.lastSeenAt != null &&
-    current.lastSeenAt >= now - ttlMs
-      ? current.connectedAt
-      : now;
+    current.lastSeenAt >= now - ttlMs;
+  const connectedAt = isActiveSameWatcher ? current.connectedAt! : now;
+  const isNewConnection = !isActiveSameWatcher;
 
   await db
     .prepare(
@@ -1390,6 +1392,7 @@ export const claimProjectWatcher = async (
 
   return {
     claimed: true,
+    isNewConnection,
     state: {
       projectId: input.projectId,
       activeWatcherId: watcherId,

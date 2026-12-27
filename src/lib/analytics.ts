@@ -22,6 +22,14 @@ export const trackPageview = (path?: string): void => {
   posthog.capture("$pageview", { $current_url: window.location.href });
 };
 
+export const trackEvent = (
+  event: string,
+  properties?: Record<string, unknown>,
+): void => {
+  if (!initialized || !event) return;
+  posthog.capture(event, properties);
+};
+
 export const initAnalytics = (
   config: AnalyticsConfig | null | undefined,
 ): void => {

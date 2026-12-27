@@ -1318,6 +1318,11 @@ export const registerControlPlaneRoutes = (
         (scope === "human" ? "Human API token" : "CLI token"),
       scope,
     });
+    captureServerEvent(c.env, getSafeExecutionCtx(c), {
+      distinctId: userEmail,
+      event: "api_token_created",
+      properties: { scope },
+    });
     return c.json(created, 201);
   });
 
@@ -1560,11 +1565,13 @@ export const registerControlPlaneRoutes = (
       );
     }
 
-    captureServerEvent(c.env, getSafeExecutionCtx(c), {
-      distinctId: access.project.ownerEmail,
-      event: "agent_connected",
-      properties: { project_id: access.project.id },
-    });
+    if (claim.isNewConnection) {
+      captureServerEvent(c.env, getSafeExecutionCtx(c), {
+        distinctId: access.project.ownerEmail,
+        event: "agent_connected",
+        properties: { project_id: access.project.id },
+      });
+    }
 
     const lastEventHeader = c.req.header("last-event-id");
     const afterQuery = c.req.query("afterId");

@@ -34,6 +34,7 @@ import {
   identifyAnalyticsUser,
   initAnalytics,
   resetAnalyticsUser,
+  trackEvent,
   trackPageview,
 } from "./lib/analytics";
 import type {
@@ -1020,6 +1021,14 @@ export const App = () => {
       void loadBillingStatus();
     }
   }, [authState, showBillingModal, showMobileMenu, loadBillingStatus]);
+
+  useEffect(() => {
+    if (showConnectAgentModal) trackEvent("connect_modal_opened");
+  }, [showConnectAgentModal]);
+
+  useEffect(() => {
+    if (showBillingModal) trackEvent("billing_modal_opened");
+  }, [showBillingModal]);
 
   useEffect(() => {
     const wasRunning = prevHasRunningAgentsRef.current;

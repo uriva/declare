@@ -12,6 +12,7 @@ import {
   Sun,
 } from "lucide-react";
 import { api } from "../api";
+import { trackEvent } from "../lib/analytics";
 import { formatUserHandle } from "../lib/format";
 import { DECLARE_PLANS } from "../lib/pricing";
 import { BLOG_PATH, HOW_IT_WORKS_PATH, LANDING_PAGE_PATH } from "../lib/urls";
@@ -410,6 +411,8 @@ const PillarDiagramVault = () => (
   </svg>
 );
 
+let explainerVideoPlayTracked = false;
+
 export const LoginView = ({
   theme = "light",
   onToggleTheme,
@@ -469,6 +472,14 @@ export const LoginView = ({
     window.setTimeout(() => {
       emailInputRef.current?.focus({ preventScroll: true });
     }, 350);
+  };
+
+  const handleExplainerPlay = () => {
+    setVideoStarted(true);
+    if (!explainerVideoPlayTracked) {
+      explainerVideoPlayTracked = true;
+      trackEvent("explainer_video_played");
+    }
   };
 
   const startExplainerVideo = () => {
@@ -756,7 +767,7 @@ export const LoginView = ({
                 controls={videoStarted}
                 playsInline
                 preload="none"
-                onPlay={() => setVideoStarted(true)}
+                onPlay={handleExplainerPlay}
                 className="w-full h-full object-cover block"
               />
               {!videoStarted && (

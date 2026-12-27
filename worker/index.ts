@@ -601,6 +601,11 @@ app.post("/api/auth/request-link", async (c) => {
     );
   }
 
+  captureServerEvent(c.env, getSafeExecutionCtx(c), {
+    distinctId: email,
+    event: "magic_link_requested",
+  });
+
   return c.json({ ok: true, email });
 });
 
@@ -964,6 +969,11 @@ app.post("/api/billing/checkout", async (c) => {
       userEmail,
       stripeCustomerId: billing.stripeCustomerId,
       baseUrl,
+    });
+    captureServerEvent(c.env, getSafeExecutionCtx(c), {
+      distinctId: userEmail,
+      event: "checkout_started",
+      properties: { plan: "pro" },
     });
     return c.json({ url: session.url });
   } catch (err) {
@@ -1553,6 +1563,11 @@ app.post("/api/projects", async (c) => {
       planSpec.maxActiveProjects !== null &&
       activeCount >= planSpec.maxActiveProjects
     ) {
+      captureServerEvent(c.env, getSafeExecutionCtx(c), {
+        distinctId: actorEmail,
+        event: "project_limit_reached",
+        properties: { trigger: "create_project" },
+      });
       return c.json(
         {
           error:
@@ -2046,6 +2061,11 @@ app.post("/api/projects/:id/members", async (c) => {
     const ownerBilling = await getUserBilling(c.env.DB, access.project.ownerEmail);
     const ownerPlan = getPlanSpec(resolveEffectivePlanId(ownerBilling));
     if (!ownerPlan.allowCollaborators) {
+      captureServerEvent(c.env, getSafeExecutionCtx(c), {
+        distinctId: actorEmail,
+        event: "project_limit_reached",
+        properties: { trigger: "invite_collaborator" },
+      });
       return c.json(
         {
           error: "Team collaborators require Pro ($5/mo).",
@@ -2720,6 +2740,11 @@ app.patch("/api/projects/:id/settings", async (c) => {
         planSpec.maxActiveProjects !== null &&
         activeCount >= planSpec.maxActiveProjects
       ) {
+        captureServerEvent(c.env, getSafeExecutionCtx(c), {
+          distinctId: actorEmail,
+          event: "project_limit_reached",
+          properties: { trigger: "resume_project" },
+        });
         return c.json(
           {
             error:
@@ -3989,10 +4014,30 @@ const fetchCliVersionLabel = async (c: AppContext): Promise<string> => {
   return pkg.version;
 };
 
+const trackInstallScriptDownload = async (
+  c: AppContext,
+  os: "unix" | "windows",
+) => {
+  if (!c.env.POSTHOG_PROJECT_TOKEN?.trim()) return;
+  const rawIp =
+    c.req.header("cf-connecting-ip") ||
+    c.req.header("x-forwarded-for")?.split(",")[0];
+  const ip = rawIp?.trim();
+  const distinctId = ip
+    ? `anon_${(await sha256Hex(`install:${ip}`)).slice(0, 16)}`
+    : "anonymous";
+  captureServerEvent(c.env, getSafeExecutionCtx(c), {
+    distinctId,
+    event: "install_script_downloaded",
+    properties: { os },
+  });
+};
+
 // CLI installer scripts (macOS/Linux: curl -fsSL <origin>/install.sh | sh, Windows: irm <origin>/install.ps1 | iex)
 app.get("/install.sh", async (c) => {
   const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
   const version = await fetchCliVersionLabel(c);
+  await trackInstallScriptDownload(c, "unix");
   return new Response(buildCliInstallScript(origin, version), {
     status: 200,
     headers: {
@@ -4005,6 +4050,7 @@ app.get("/install.sh", async (c) => {
 app.get("/install.ps1", async (c) => {
   const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
   const version = await fetchCliVersionLabel(c);
+  await trackInstallScriptDownload(c, "windows");
   return new Response(buildCliInstallPowerShellScript(origin, version), {
     status: 200,
     headers: {
