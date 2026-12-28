@@ -49,6 +49,28 @@ export const buildDirectWakePayload = (input: {
   };
 };
 
+export const markClaireStartingIfWatched = async (
+  db: D1Database,
+  projectId: string,
+  reason: string,
+): Promise<AgentRun | null> => {
+  try {
+    const watchers = await listConnectedAgentWatchers(db, projectId);
+    if (watchers.length === 0) return null;
+    const cleanReason = reason.replace(/\s+/g, " ").trim().slice(0, 200);
+    return await updateClaireRunStep(
+      db,
+      projectId,
+      cleanReason ? `Starting: ${cleanReason}` : "Starting...",
+      null,
+      "claire",
+    );
+  } catch {
+    // Non-fatal: run status is best-effort visibility
+    return null;
+  }
+};
+
 export const wakeProjectAgents = async (
   env: Env,
   project: Project,
@@ -103,15 +125,8 @@ export const wakeProjectAgents = async (
 
   let run: AgentRun | null = null;
   try {
-    const watchers = await listConnectedAgentWatchers(env.DB, project.id);
-    if (watchers.length > 0) {
-      run = await updateClaireRunStep(
-        env.DB,
-        project.id,
-        `Starting: ${input.reason}`,
-        null,
-        "claire",
-      );
+    run = await markClaireStartingIfWatched(env.DB, project.id, input.reason);
+    if (run) {
       const meta = input.eventMetadata;
       const issueId =
         meta && typeof meta.issueId === "string" && meta.issueId.trim()

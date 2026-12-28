@@ -1,4 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildHarnessInvocation,
@@ -8,9 +10,11 @@ import {
   extractHarnessUsageFromStdout,
   extractThreadId,
   extractThreadIdFromLine,
+  isAgyThreadMissing,
   isHarnessJsonInterrupted,
   isHarnessJsonSuccess,
   isInterruptingWake,
+  isMissingThreadError,
   parseAvailableModels,
   runHarnessProcess,
   shouldRotateWatchThread,
@@ -541,5 +545,133 @@ describe("watch model validation", () => {
 
     const helium = validateWatchModel("agy", "gemini-4-helium", models);
     expect(helium).toContain("gemini-helium-medium");
+  });
+});
+
+describe("missing/stale thread detection and recovery across harnesses", () => {
+  it("recognizes missing/invalid thread errors for agy, claude, codex, gemini, opencode, and t3", () => {
+    const positiveCases: Array<[string, string | undefined]> = [
+      // agy
+      ['agy exited with code 1: error: conversation "b55c782d-052e-4548-9046-e9c866e6db0b" not found', "b55c782d-052e-4548-9046-e9c866e6db0b"],
+      ['agy error: conversation "b55c782d-052e-4548-9046-e9c866e6db0b" not found', "b55c782d-052e-4548-9046-e9c866e6db0b"],
+      // claude
+      ["claude exited with code 1: No conversation found with session ID: sess_1234", "sess_1234"],
+      ["claude error: Invalid session ID: sess_1234", "sess_1234"],
+      // codex
+      ["codex exited with code 1: No recorded session found with id thr_abc123", "thr_abc123"],
+      ["codex error: Could not find rollout for thread thr_abc123", "thr_abc123"],
+      ["codex exited with code 1: thread not found", "thr_abc123"],
+      // gemini
+      ['gemini exited with code 1: Error resuming session: Invalid session identifier "gem_99"', "gem_99"],
+      ["gemini exited with code 1: No previous sessions found for this project.", "gem_99"],
+      ['gemini exited with code 1: Session "gem_99" not found', "gem_99"],
+      // opencode
+      ["opencode exited with code 1: NotFoundError: Session not found: ses_xyz", "ses_xyz"],
+      ["opencode error: Unknown session ses_xyz", "ses_xyz"],
+      // t3
+      ["t3 exited with code 1: Thread not found: thr_t3_1", "thr_t3_1"],
+      ["t3 exited with code 1: thread thr_t3_1 does not exist", "thr_t3_1"],
+      // generic error citing the exact threadId
+      ["Failed to resume: abcdef-1234 does not exist", "abcdef-1234"],
+    ];
+
+    for (const [msg, tid] of positiveCases) {
+      expect(isMissingThreadError(msg, tid), msg).toBe(true);
+    }
+
+    const negativeCases: Array<[string, string | undefined]> = [
+      ["agy exited with code 1: 429 Too Many Requests: rate limit exceeded", "b55c782d"],
+      ["claude exited with code 1: 401 Unauthorized: API key not found", "sess_1234"],
+      ['agy exited with code 1: model "gemini-4-nonex" not found', "b55c782d"],
+      ["spawn claude ENOENT: command not found", "sess_1234"],
+      ["codex exited with code 1: file not found: /tmp/foo.txt", "thr_abc123"],
+      ["gemini exited with code 1: ECONNRESET network error", "gem_99"],
+    ];
+
+    for (const [msg, tid] of negativeCases) {
+      expect(isMissingThreadError(msg, tid), msg).toBe(false);
+    }
+  });
+
+  it("detects missing agy local thread files only when the agy conversations dir exists", () => {
+    const root = mkdtempSync(join(tmpdir(), "declare-agy-thread-"));
+    try {
+      const convDir = join(root, "conversations");
+      const brainDir = join(root, "brain");
+
+      // When conversationsDir does not exist (e.g. custom AGY data dir), never false-positive
+      expect(isAgyThreadMissing("tid-missing", { conversationsDir: convDir, brainDir })).toBe(false);
+
+      mkdirSync(convDir, { recursive: true });
+      mkdirSync(brainDir, { recursive: true });
+
+      // Neither .db nor brain transcript exists -> missing
+      expect(isAgyThreadMissing("tid-missing", { conversationsDir: convDir, brainDir })).toBe(true);
+
+      // Present in conversations/<id>.db -> exists
+      writeFileSync(join(convDir, "tid-db.db"), "");
+      expect(isAgyThreadMissing("tid-db", { conversationsDir: convDir, brainDir })).toBe(false);
+
+      // Present in brain/<id>/.system_generated/logs/transcript.jsonl -> exists
+      const logDir = join(brainDir, "tid-brain", ".system_generated", "logs");
+      mkdirSync(logDir, { recursive: true });
+      writeFileSync(join(logDir, "transcript.jsonl"), "");
+      expect(isAgyThreadMissing("tid-brain", { conversationsDir: convDir, brainDir })).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rotates immediately when shouldRotateWatchThread is given threadMissing: true (even with pending wakes)", () => {
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        hasPendingWakes: true,
+        threadMissing: true,
+        maxContextTokens: 150_000,
+        maxTurns: 12,
+        maxIdleMinutes: 30,
+      }),
+    ).toBe("saved thread missing locally");
+
+    // Explicit --thread is still respected
+    expect(
+      shouldRotateWatchThread({
+        hasThread: true,
+        explicitThreadId: "pinned-thread",
+        threadMissing: true,
+        maxContextTokens: 150_000,
+        maxTurns: 12,
+        maxIdleMinutes: 30,
+      }),
+    ).toBeNull();
+  });
+
+  it("surfaces JSON stdout errors even when stderr has unrelated startup noise", async () => {
+    expect(
+      detectHarnessJsonError(
+        JSON.stringify({ error: { message: 'Session "gem_99" not found' } }),
+      ),
+    ).toBe('Session "gem_99" not found');
+
+    const script = [
+      'process.stderr.write("Loaded cached credentials.\\n");',
+      'process.stdout.write(JSON.stringify({ type: "result", is_error: true, result: "No conversation found with session ID: sess_dead" }) + "\\n");',
+      "process.exit(1);",
+    ].join(" ");
+
+    let caught = "";
+    try {
+      await runHarnessProcess({
+        bin: process.execPath,
+        args: ["-e", script],
+        cwd: tmpdir(),
+      });
+    } catch (err) {
+      caught = err instanceof Error ? err.message : String(err);
+    }
+
+    expect(caught).toContain("No conversation found with session ID: sess_dead");
+    expect(isMissingThreadError(caught, "sess_dead")).toBe(true);
   });
 });

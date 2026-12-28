@@ -56,7 +56,7 @@ import {
 } from "./controlPlane";
 import { mergeThreeWay } from "./diff";
 import { notifyUrgentIssueEmail } from "./email";
-import { resolveBaseUrl } from "./orchestrator";
+import { markClaireStartingIfWatched, resolveBaseUrl } from "./orchestrator";
 import {
   buildCompactProjectState,
   buildDocumentReadResult,
@@ -1447,6 +1447,11 @@ export const registerControlPlaneRoutes = (
             },
             causeEventId: alertEvt.id,
           });
+          await markClaireStartingIfWatched(
+            c.env.DB,
+            access.project.id,
+            alertSummary,
+          );
           wakeEventId = alertWake.id;
         }
       } else {
@@ -1458,6 +1463,11 @@ export const registerControlPlaneRoutes = (
           payload: parsed.value.metadata,
           causeEventId: evt.id,
         });
+        await markClaireStartingIfWatched(
+          c.env.DB,
+          access.project.id,
+          parsed.value.summary,
+        );
         wakeEventId = wakeEvent.id;
       }
     }
@@ -2100,6 +2110,7 @@ export const registerControlPlaneRoutes = (
           },
           causeEventId: alertEvt.id,
         });
+        await markClaireStartingIfWatched(c.env.DB, project.id, alertSummary);
         alertWakeId = alertWake.id;
       }
       return c.json({
@@ -2129,6 +2140,7 @@ export const registerControlPlaneRoutes = (
       payload: wakePayload,
       causeEventId: evt?.id ?? null,
     });
+    await markClaireStartingIfWatched(c.env.DB, project.id, summary);
 
     return c.json({ ok: true, eventId: evt?.id ?? null, wakeEventId: wakeEvent.id });
   });

@@ -2181,7 +2181,24 @@ export const runHarnessProcess = async (opts: {
           interrupted: false,
         });
       } else {
-        const detail = (stderr.trim() || stdout.trim()).slice(0, 600);
+        const jsonErr = detectHarnessJsonError(stdout);
+        const stderrTrim = stderr.trim();
+        const stdoutTrim = stdout.trim();
+        let detail = "";
+        if (jsonErr && stderrTrim && !stderrTrim.includes(jsonErr)) {
+          detail = `${jsonErr} (${stderrTrim})`.slice(0, 600);
+        } else if (jsonErr) {
+          detail = jsonErr.slice(0, 600);
+        } else if (
+          stderrTrim &&
+          stdoutTrim &&
+          !stderrTrim.includes(stdoutTrim) &&
+          stderrTrim.length < 240
+        ) {
+          detail = `${stderrTrim} | ${stdoutTrim}`.slice(0, 600);
+        } else {
+          detail = (stderrTrim || stdoutTrim).slice(0, 600);
+        }
         rejectPromise(
           new Error(
             `${opts.bin} exited with code ${code}${detail ? `: ${detail}` : ""}`,
@@ -2270,9 +2287,47 @@ export const detectHarnessJsonError = (stdout: string): string | null => {
       } else if (typeof parsed.message === "string" && parsed.message.trim()) {
         lastError = parsed.message.trim();
       }
+    } else if (parsed.error) {
+      if (typeof parsed.error === "string" && parsed.error.trim()) {
+        lastError = parsed.error.trim();
+      } else if (typeof parsed.error === "object") {
+        const msg = (parsed.error as Record<string, unknown>).message;
+        if (typeof msg === "string" && msg.trim()) lastError = msg.trim();
+      }
     }
   }
   return !sawSuccess && lastError ? lastError : null;
+};
+
+const MISSING_THREAD_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:conversations?|sessions?|threads?|rollouts?|chats?)(?:\s+(?:id|identifier|file|history))?\b[^\n]{0,120}\b(?:not found|does not exist|doesn't exist|no longer exists|missing|deleted|expired|unknown|invalid|corrupt(?:ed)?|unavailable|cannot be resumed|can't be resumed|could not be found|not exist)\b/i,
+  /\b(?:no|unknown|invalid|missing|nonexistent|non-existent|expired|deleted|stale|corrupt(?:ed)?|unrecognized)\s+(?:recorded\s+|previous\s+|saved\s+|existing\s+|matching\s+)?(?:conversations?|sessions?|threads?|rollouts?)(?:\s+(?:id|identifier|found))?\b/i,
+  /\bno\s+(?:conversations?|sessions?|threads?|rollouts?)\s+found\b/i,
+  /\b(?:failed\s+to\s+(?:resume|load|find|open)|error\s+resuming|unable\s+to\s+(?:resume|find|load)|could\s+not\s+(?:find|resume|load))\s+(?:the\s+)?(?:previous\s+)?(?:conversations?|sessions?|threads?|rollouts?)\b/i,
+  /\bnotfounderror\b[^\n]{0,120}\b(?:conversations?|sessions?|threads?|rollouts?)\b/i,
+];
+
+const MISSING_THREAD_ID_QUALIFIER_RE =
+  /\b(?:not found|does not exist|doesn't exist|no longer exists|missing|deleted|expired|unknown|invalid|notfounderror|cannot be resumed|can't be resumed|could not be found)\b/i;
+
+export const isMissingThreadError = (
+  errorMessage: string,
+  threadId?: string,
+): boolean => {
+  const clean = errorMessage.trim();
+  if (!clean) return false;
+  for (const pattern of MISSING_THREAD_ERROR_PATTERNS) {
+    if (pattern.test(clean)) return true;
+  }
+  const cleanId = (threadId ?? "").trim();
+  if (
+    cleanId.length >= 4 &&
+    clean.toLowerCase().includes(cleanId.toLowerCase()) &&
+    MISSING_THREAD_ID_QUALIFIER_RE.test(clean)
+  ) {
+    return true;
+  }
+  return false;
 };
 
 export interface ExtractedTurnUsage {
@@ -2875,10 +2930,31 @@ export const getAgyThreadMtimeMs = (
   }
 };
 
+export const isAgyThreadMissing = (
+  threadId: string,
+  opts?: {
+    conversationsDir?: string;
+    brainDir?: string;
+  },
+): boolean => {
+  const cleanId = threadId.trim();
+  if (!cleanId) return false;
+  const baseDir = join(homedir(), ".gemini", "antigravity-cli");
+  const conversationsDir = opts?.conversationsDir ?? join(baseDir, "conversations");
+  const brainDir = opts?.brainDir ?? join(baseDir, "brain");
+  // Only declare missing when agy's local conversations store exists, avoiding false positives on custom data dirs
+  if (!existsSync(conversationsDir)) return false;
+  const dbPath = join(conversationsDir, `${cleanId}.db`);
+  if (existsSync(dbPath)) return false;
+  const logPath = join(brainDir, cleanId, ".system_generated", "logs", "transcript.jsonl");
+  return !existsSync(logPath);
+};
+
 export const shouldRotateWatchThread = (opts: {
   hasThread: boolean;
   explicitThreadId?: string;
   hasPendingWakes?: boolean;
+  threadMissing?: boolean;
   contextTokens?: number;
   maxContextTokens: number;
   threadTurns?: number;
@@ -2887,7 +2963,13 @@ export const shouldRotateWatchThread = (opts: {
   maxIdleMinutes: number;
   now?: number;
 }): string | null => {
-  if (!opts.hasThread || opts.explicitThreadId || opts.hasPendingWakes) {
+  if (!opts.hasThread || opts.explicitThreadId) {
+    return null;
+  }
+  if (opts.threadMissing) {
+    return "saved thread missing locally";
+  }
+  if (opts.hasPendingWakes) {
     return null;
   }
   if (
@@ -4277,77 +4359,91 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     });
     activeTurnPromises?.add(turnDonePromise);
     let wasInterruptedForPending = false;
-
-    // Rotate oversized, stale/idle, or turn-capped thread before dispatching
-    if (
-      !customCmd &&
-      projectState.threadId &&
-      !explicitThreadId &&
-      pendingInterruptedEvents.length === 0
-    ) {
-      const existingCtx =
-        harness === "agy" ? getAgyThreadContextTokens(projectState.threadId) : 0;
-      const lastActiveAt =
-        projectState.lastTurnAt ??
-        (harness === "agy" ? getAgyThreadMtimeMs(projectState.threadId) : undefined);
-      const rotateReason = shouldRotateWatchThread({
-        hasThread: true,
-        explicitThreadId,
-        contextTokens: existingCtx,
-        maxContextTokens,
-        threadTurns: projectState.threadTurns,
-        maxTurns,
-        lastTurnAt: lastActiveAt,
-        maxIdleMinutes,
-      });
-      if (rotateReason) {
-        log(
-          `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${rotateReason}); starting fresh`,
-        );
-        delete projectState.threadId;
-        delete projectState.agyStepCursors;
-        delete projectState.threadTurns;
-        delete projectState.lastTurnAt;
-      }
-    }
-
-    await syncSkill(false);
-    const isNewThread = !projectState.threadId;
-    const skillUpdated = !isNewThread && skillSyncState.revision > seenSkillRevision;
-    seenSkillRevision = skillSyncState.revision;
-    const skillPath = resolveSkillPath();
-    const inlineSkillText =
-      inlineSkill && existsSync(skillPath) ? readFileSync(skillPath, "utf8") : null;
-    const prompt = buildWakePrompt(projectId, batch, {
-      isNewThread,
-      skillPath,
-      inlineSkillText,
-      skillUpdated,
-      interruptedEvents: pendingInterruptedEvents,
-    });
-    const currentTurn: ActiveTurnState = {
-      batch,
-      startedAt: Date.now(),
-      harness: customCmd ? null : harness,
-      threadId: projectState.threadId,
-      controller: null,
-      interruptRequested: false,
-      cancelKind: "none",
-      interruptTimer: null,
-      interruptDueAt: null,
-      waitThreadTimer: null,
-    };
-    activeTurn = currentTurn;
-    slot.setCancel(() => {
-      if (activeTurn !== currentTurn) return;
-      clearActiveTurnTimers(currentTurn);
-      currentTurn.cancelKind = "manual_cancel";
-      currentTurn.controller?.interrupt();
-    });
+    let retriedMissingThread = false;
+    let currentTurn: ActiveTurnState | null = null;
+    let attemptedThreadId: string | undefined;
 
     try {
+      // Rotate missing, oversized, stale/idle, or turn-capped thread before dispatching
+      if (!customCmd && projectState.threadId && !explicitThreadId) {
+        const threadMissing =
+          harness === "agy" ? isAgyThreadMissing(projectState.threadId) : false;
+        const canRotateForLimits = pendingInterruptedEvents.length === 0;
+        const existingCtx =
+          canRotateForLimits && !threadMissing && harness === "agy"
+            ? getAgyThreadContextTokens(projectState.threadId)
+            : 0;
+        const lastActiveAt =
+          canRotateForLimits && !threadMissing
+            ? (projectState.lastTurnAt ??
+                (harness === "agy"
+                  ? getAgyThreadMtimeMs(projectState.threadId)
+                  : undefined))
+            : undefined;
+        const rotateReason = shouldRotateWatchThread({
+          hasThread: true,
+          explicitThreadId,
+          threadMissing,
+          contextTokens: canRotateForLimits ? existingCtx : 0,
+          maxContextTokens: canRotateForLimits ? maxContextTokens : 0,
+          threadTurns: canRotateForLimits ? projectState.threadTurns : 0,
+          maxTurns: canRotateForLimits ? maxTurns : 0,
+          lastTurnAt: lastActiveAt,
+          maxIdleMinutes: canRotateForLimits ? maxIdleMinutes : 0,
+        });
+        if (rotateReason) {
+          log(
+            `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${rotateReason}); starting fresh`,
+          );
+          delete projectState.threadId;
+          delete projectState.agyStepCursors;
+          delete projectState.threadTurns;
+          delete projectState.lastTurnAt;
+          if (threadMissing) {
+            pendingInterruptedEvents = [];
+            stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+          }
+        }
+      }
+
+      await syncSkill(false);
+      const isNewThread = !projectState.threadId;
+      const skillUpdated = !isNewThread && skillSyncState.revision > seenSkillRevision;
+      seenSkillRevision = skillSyncState.revision;
+      const skillPath = resolveSkillPath();
+      const inlineSkillText =
+        inlineSkill && existsSync(skillPath) ? readFileSync(skillPath, "utf8") : null;
+      const prompt = buildWakePrompt(projectId, batch, {
+        isNewThread,
+        skillPath,
+        inlineSkillText,
+        skillUpdated,
+        interruptedEvents: pendingInterruptedEvents,
+      });
+      attemptedThreadId = !customCmd ? projectState.threadId : undefined;
+      const turn: ActiveTurnState = {
+        batch,
+        startedAt: Date.now(),
+        harness: customCmd ? null : harness,
+        threadId: projectState.threadId,
+        controller: null,
+        interruptRequested: false,
+        cancelKind: "none",
+        interruptTimer: null,
+        interruptDueAt: null,
+        waitThreadTimer: null,
+      };
+      currentTurn = turn;
+      activeTurn = turn;
+      slot.setCancel(() => {
+        if (activeTurn !== turn) return;
+        clearActiveTurnTimers(turn);
+        turn.cancelKind = "manual_cancel";
+        turn.controller?.interrupt();
+      });
+
       const maxId = batch[batch.length - 1].id;
-      const startedAt = currentTurn.startedAt;
+      const startedAt = turn.startedAt;
       const turnId = `turn_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const wakeIssueNumbers = extractWakeIssueNumbers(batch);
       const waitedNote =
@@ -4379,9 +4475,9 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           onOutput: () => slot.markOutput(),
           onLog: (line) => log(`${prefix} ${line}`),
           onSpawn: (controller) => {
-            if (activeTurn !== currentTurn) return;
-            currentTurn.controller = controller;
-            if (stopped || signal.aborted || currentTurn.cancelKind === "manual_cancel") {
+            if (activeTurn !== turn) return;
+            turn.controller = controller;
+            if (stopped || signal.aborted || turn.cancelKind === "manual_cancel") {
               controller.interrupt();
             }
           },
@@ -4407,31 +4503,31 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           onOutput: () => slot.markOutput(),
           onActivityLabel: (label) => slot.updateActivity(label),
           onSpawn: (controller) => {
-            if (activeTurn !== currentTurn) return;
-            currentTurn.controller = controller;
+            if (activeTurn !== turn) return;
+            turn.controller = controller;
             if (
               stopped ||
               signal.aborted ||
-              currentTurn.cancelKind === "manual_cancel" ||
-              (currentTurn.interruptRequested && currentTurn.threadId)
+              turn.cancelKind === "manual_cancel" ||
+              (turn.interruptRequested && turn.threadId)
             ) {
               if (
                 stopped ||
                 signal.aborted ||
-                currentTurn.cancelKind === "manual_cancel"
+                turn.cancelKind === "manual_cancel"
               ) {
                 controller.interrupt();
               } else {
-                executeActiveTurnInterrupt(currentTurn);
+                executeActiveTurnInterrupt(turn);
               }
             }
           },
           onThreadId: (discoveredId) => {
             bindProjectThread(discoveredId);
-            if (activeTurn !== currentTurn) return;
-            currentTurn.threadId = discoveredId;
-            if (currentTurn.interruptRequested) {
-              executeActiveTurnInterrupt(currentTurn);
+            if (activeTurn !== turn) return;
+            turn.threadId = discoveredId;
+            if (turn.interruptRequested) {
+              executeActiveTurnInterrupt(turn);
             }
           },
         });
@@ -4458,8 +4554,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           fallbackModel: model,
         });
       }
-      clearActiveTurnTimers(currentTurn);
-      if (activeTurn === currentTurn) {
+      clearActiveTurnTimers(turn);
+      if (activeTurn === turn) {
         activeTurn = null;
       }
 
@@ -4468,7 +4564,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       const usageThreadId = projectState.threadId ?? null;
 
       if (resInterrupted) {
-        if (stopped || signal.aborted || currentTurn.cancelKind === "shutdown") {
+        if (stopped || signal.aborted || turn.cancelKind === "shutdown") {
           wakeQueue.requeueBatch(batch, projectState.lastEventId);
           return;
         }
@@ -4488,7 +4584,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           wakeQueue.requeueBatch(batch, projectState.lastEventId);
           return;
         }
-        if (currentTurn.cancelKind === "manual_cancel") {
+        if (turn.cancelKind === "manual_cancel") {
           consecutiveFailures += 1;
           log(
             `${prefix} turn cancelled by user after ${elapsedSec}s — requeuing ${batch.length} event(s)`,
@@ -4606,15 +4702,35 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           : Promise.resolve(),
       ]);
     } catch (err) {
-      consecutiveFailures += 1;
-      log(
-        `${prefix} dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (
+        !customCmd &&
+        attemptedThreadId &&
+        !explicitThreadId &&
+        isMissingThreadError(errMsg, attemptedThreadId)
+      ) {
+        delete projectState.threadId;
+        delete projectState.agyStepCursors;
+        delete projectState.threadTurns;
+        delete projectState.lastTurnAt;
+        pendingInterruptedEvents = [];
+        stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+        consecutiveFailures = 0;
+        retriedMissingThread = true;
+        log(
+          `${prefix} saved ${harness} thread ${attemptedThreadId.slice(0, 8)} is missing or invalid; resetting to a fresh thread and retrying...`,
+        );
+      } else {
+        consecutiveFailures += 1;
+        log(`${prefix} dispatch failed: ${errMsg}`);
+      }
       wakeQueue.requeueBatch(batch, projectState.lastEventId);
     } finally {
-      clearActiveTurnTimers(currentTurn);
-      if (activeTurn === currentTurn) {
-        activeTurn = null;
+      if (currentTurn) {
+        clearActiveTurnTimers(currentTurn);
+        if (activeTurn === currentTurn) {
+          activeTurn = null;
+        }
       }
       slot.setCancel(null);
       slot.release();
@@ -4625,7 +4741,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         const delay =
           consecutiveFailures > 0
             ? Math.min(60_000, Math.max(debounceMs, 5_000) * 2 ** (consecutiveFailures - 1))
-            : wasInterruptedForPending
+            : wasInterruptedForPending || retriedMissingThread
               ? 100
               : wakeQueue.hasInterruptingPending()
                 ? Math.min(debounceMs, 250)
