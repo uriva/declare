@@ -11,6 +11,7 @@ import {
   formatHighlightTargetLabel,
   groupHighlightsByTimeBucket,
   resolveHighlightClickTarget,
+  resolveHighlightKindTone,
 } from "../lib/highlightsFeed";
 import { isSafeMediaSrc } from "../lib/media";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
@@ -147,7 +148,7 @@ export const DocumentSideHighlights = ({
                   {bucket.items.map((item) => {
                     const target = resolveHighlightClickTarget(item);
                     const targetLabel = formatHighlightTargetLabel(target);
-                    const isLowlight = item.kind === "lowlight";
+                    const tone = resolveHighlightKindTone(item.kind);
 
                     return (
                       <div
@@ -162,18 +163,22 @@ export const DocumentSideHighlights = ({
                           }
                         }}
                         className={`group w-full text-left py-3 transition-colors hover:bg-neutral-50/80 dark:hover:bg-[#121212] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#121212] cursor-pointer space-y-1 ${
-                          isLowlight
+                          tone === "alert"
                             ? "border-l-2 border-red-400/75 dark:border-red-500/65 pl-[18px] pr-5"
-                            : "px-5"
+                            : tone === "positive"
+                              ? "border-l-2 border-emerald-500/65 dark:border-emerald-400/55 pl-[18px] pr-5"
+                              : "px-5"
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0 truncate">
                             <span
                               className={
-                                isLowlight
+                                tone === "alert"
                                   ? "text-red-600 dark:text-red-400 font-medium truncate"
-                                  : "text-neutral-500 dark:text-neutral-400 truncate"
+                                  : tone === "positive"
+                                    ? "text-emerald-700 dark:text-emerald-400 font-medium truncate"
+                                    : "text-neutral-500 dark:text-neutral-400 truncate"
                               }
                             >
                               {item.badge}

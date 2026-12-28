@@ -14,7 +14,7 @@ import type {
 } from "../types";
 import { compactDiffLines } from "../../worker/lib/diff";
 import { formatUserHandle } from "./format";
-import { isMetricToneAlert } from "./highlightsFeed";
+import { isMetricToneAlert, resolveBeatTone } from "./highlightsFeed";
 import { resolveIssueTag } from "./issueTag";
 import { normalizeAgentMarkdown } from "./markdownNormalize";
 
@@ -645,15 +645,7 @@ const buildHighlightEvents = (input: {
                 : "SHIPPED";
 
     const actionTag = (beat.badge || defaultActionTag).toUpperCase();
-    const tone: "neutral" | "positive" | "alert" =
-      beat.tone ??
-      (beat.kind === "metric"
-        ? isMetricToneAlert(beat.metric)
-          ? "alert"
-          : "positive"
-        : beat.kind === "shipped"
-          ? "positive"
-          : "neutral");
+    const tone = resolveBeatTone(beat);
 
     const textLen = beat.headline.length + beat.tldr.length;
     const baseDur =

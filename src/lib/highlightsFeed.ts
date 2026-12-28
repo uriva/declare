@@ -587,6 +587,27 @@ export const formatHighlightTargetLabel = (
   }
 };
 
+export type HighlightTone = "neutral" | "positive" | "alert";
+
+export const resolveHighlightKindTone = (kind: HighlightKind): HighlightTone =>
+  kind === "lowlight"
+    ? "alert"
+    : kind === "highlight" || kind === "fix" || kind === "milestone"
+      ? "positive"
+      : "neutral";
+
+export const resolveBeatTone = (
+  beat: Pick<MovieHighlightBeat, "kind" | "tone" | "metric">,
+): HighlightTone =>
+  beat.tone ??
+  (beat.kind === "metric"
+    ? isMetricToneAlert(beat.metric)
+      ? "alert"
+      : "positive"
+    : beat.kind === "shipped"
+      ? "positive"
+      : "neutral");
+
 export const projectHighlightToMovieBeat = (
   h: ProjectHighlight,
 ): MovieHighlightBeat => {
@@ -602,12 +623,7 @@ export const projectHighlightToMovieBeat = (
         h.kind === "campaign"
       ? "pivot"
       : "shipped";
-  const tone: "neutral" | "positive" | "alert" =
-    h.kind === "lowlight"
-      ? "alert"
-      : h.kind === "highlight" || h.kind === "fix" || h.kind === "milestone"
-        ? "positive"
-        : "neutral";
+  const tone = resolveHighlightKindTone(h.kind);
   const tldr = clampTweetText(
     stripMarkdownToPlainTweet(h.tldr || h.body || h.title),
   );

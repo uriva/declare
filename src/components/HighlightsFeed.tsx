@@ -9,6 +9,7 @@ import {
   groupBucketItemsByProject,
   groupHighlightsByTimeBucket,
   resolveHighlightClickTarget,
+  resolveHighlightKindTone,
 } from "../lib/highlightsFeed";
 import type { WorkspaceTab } from "../lib/urls";
 
@@ -59,19 +60,20 @@ export const HighlightsFeed = ({
   ) => {
     const target = resolveHighlightClickTarget(item);
     const targetLabel = formatHighlightTargetLabel(target);
-    const isLowlight = item.kind === "lowlight";
+    const tone = resolveHighlightKindTone(item.kind);
+
+    const rowAccent =
+      tone === "alert"
+        ? "border-l-2 border-red-400/75 dark:border-red-500/65"
+        : tone === "positive"
+          ? "border-l-2 border-emerald-500/65 dark:border-emerald-400/55"
+          : "";
 
     const rowClass = opts.threaded
       ? `group w-full text-left rounded-lg -mx-2 px-2 py-1.5 transition-colors hover:bg-neutral-50/90 dark:hover:bg-[#141414] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#141414] cursor-pointer space-y-0.5 ${
-          isLowlight
-            ? "border-l-2 border-red-400/75 dark:border-red-500/65 pl-2.5"
-            : ""
+          rowAccent ? `${rowAccent} pl-2.5` : ""
         }`
-      : `group w-full text-left px-3.5 sm:px-6 py-3.5 transition-colors hover:bg-neutral-50/80 dark:hover:bg-[#121212] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#121212] cursor-pointer space-y-1 ${
-          isLowlight
-            ? "border-l-2 border-red-400/75 dark:border-red-500/65"
-            : ""
-        }`;
+      : `group w-full text-left px-3.5 sm:px-6 py-3.5 transition-colors hover:bg-neutral-50/80 dark:hover:bg-[#121212] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#121212] cursor-pointer space-y-1 ${rowAccent}`;
 
     return (
       <div
@@ -108,9 +110,11 @@ export const HighlightsFeed = ({
 
             <span
               className={
-                isLowlight
+                tone === "alert"
                   ? "text-red-600 dark:text-red-400 font-medium"
-                  : "text-neutral-500 dark:text-neutral-400"
+                  : tone === "positive"
+                    ? "text-emerald-700 dark:text-emerald-400 font-medium"
+                    : "text-neutral-500 dark:text-neutral-400"
               }
             >
               {item.badge}

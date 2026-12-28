@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Link2, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, Link2, Sparkles } from "lucide-react";
 import type {
   AgentRun,
   LedgerEvent,
@@ -16,6 +16,7 @@ import {
   formatHighlightBadge,
   mapEventsToHighlights,
 } from "../lib/logHighlights";
+import { resolveBeatTone, type HighlightTone } from "../lib/highlightsFeed";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
 import { buildLogEventUrl } from "../lib/urls";
 import { TokenUsageGraph } from "./TokenUsageGraph";
@@ -45,6 +46,45 @@ const copyText = async (text: string): Promise<void> => {
   textarea.select();
   document.execCommand("copy");
   document.body.removeChild(textarea);
+};
+
+const BEAT_TONE_STYLES: Record<
+  HighlightTone,
+  {
+    row: string;
+    badge: string;
+    headline: string;
+    metric: string;
+    card: string;
+    cardHeader: string;
+  }
+> = {
+  positive: {
+    row: "border-l-2 border-emerald-500/80 dark:border-emerald-400/75 bg-emerald-50/50 hover:bg-emerald-50/85 dark:bg-emerald-500/[0.06] dark:hover:bg-emerald-500/[0.1]",
+    badge:
+      "bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-300",
+    headline: "text-emerald-900/90 dark:text-emerald-200/90",
+    metric: "text-emerald-700 dark:text-emerald-300",
+    card: "bg-emerald-50/70 dark:bg-emerald-500/[0.08] border border-emerald-200/80 dark:border-emerald-500/20",
+    cardHeader: "text-emerald-800 dark:text-emerald-300",
+  },
+  alert: {
+    row: "border-l-2 border-red-400/85 dark:border-red-500/75 bg-red-50/50 hover:bg-red-50/85 dark:bg-red-500/[0.06] dark:hover:bg-red-500/[0.1]",
+    badge: "bg-red-500/12 text-red-700 dark:bg-red-500/15 dark:text-red-300",
+    headline: "text-red-900/90 dark:text-red-200/90",
+    metric: "text-red-700 dark:text-red-300",
+    card: "bg-red-50/70 dark:bg-red-500/[0.08] border border-red-200/80 dark:border-red-500/20",
+    cardHeader: "text-red-700 dark:text-red-300",
+  },
+  neutral: {
+    row: "border-l-2 border-neutral-400 dark:border-neutral-500 bg-neutral-50/70 hover:bg-neutral-100/75 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]",
+    badge:
+      "bg-neutral-200/75 text-neutral-700 dark:bg-white/10 dark:text-neutral-300",
+    headline: "text-neutral-700 dark:text-neutral-300",
+    metric: "text-neutral-500 dark:text-neutral-400",
+    card: "bg-neutral-50 dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800",
+    cardHeader: "text-neutral-600 dark:text-neutral-400",
+  },
 };
 
 const formatElapsed = (ms: number) => {
@@ -255,6 +295,12 @@ export const EventLogTab = ({
             const isOpen = expandedId === evt.id;
             const beats = highlightsByEventId.get(evt.id) ?? null;
             const primaryBeat = beats?.[0] ?? null;
+            const primaryTone = primaryBeat
+              ? resolveBeatTone(primaryBeat)
+              : null;
+            const primaryStyle = primaryTone
+              ? BEAT_TONE_STYLES[primaryTone]
+              : null;
 
             return (
               <div
@@ -272,8 +318,8 @@ export const EventLogTab = ({
                   }
                 }}
                 className={`block w-full min-w-0 max-w-full text-left py-3.5 transition-colors cursor-pointer ${
-                  primaryBeat
-                    ? "pl-3 sm:pl-[22px] pr-3.5 sm:pr-6 border-l-2 border-amber-400 dark:border-amber-400/80 bg-amber-50/50 hover:bg-amber-50/85 dark:bg-amber-500/[0.06] dark:hover:bg-amber-500/[0.1]"
+                  primaryStyle
+                    ? `pl-3 sm:pl-[22px] pr-3.5 sm:pr-6 ${primaryStyle.row}`
                     : "px-3.5 sm:px-6 hover:bg-neutral-50 dark:hover:bg-[#141414]"
                 } ${
                   focusEventId === evt.id && isOpen
@@ -304,12 +350,16 @@ export const EventLogTab = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {primaryBeat && (
+                  {primaryBeat && primaryStyle && (
                     <span
-                      title={`Movie highlight: ${primaryBeat.headline}`}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300 shrink-0"
+                      title={`${primaryTone === "alert" ? "Lowlight" : "Highlight"}: ${primaryBeat.headline}`}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono shrink-0 ${primaryStyle.badge}`}
                     >
-                      <Sparkles className="w-3 h-3" />
+                      {primaryTone === "alert" ? (
+                        <AlertTriangle className="w-3 h-3" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}
                       {formatHighlightBadge(primaryBeat)}
                     </span>
                   )}
@@ -341,11 +391,15 @@ export const EventLogTab = ({
                 {evt.summary}
               </p>
 
-              {primaryBeat && (
-                <p className="mt-1 text-xs text-amber-900/90 dark:text-amber-200/90 leading-relaxed [overflow-wrap:anywhere]">
+              {primaryBeat && primaryStyle && (
+                <p
+                  className={`mt-1 text-xs leading-relaxed [overflow-wrap:anywhere] ${primaryStyle.headline}`}
+                >
                   {primaryBeat.headline}
                   {primaryBeat.metric && (
-                    <span className="ml-2 font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                    <span
+                      className={`ml-2 font-mono text-[11px] ${primaryStyle.metric}`}
+                    >
                       {primaryBeat.metric.label}:{" "}
                       {primaryBeat.metric.before
                         ? `${primaryBeat.metric.before} → ${primaryBeat.metric.after}`
@@ -364,24 +418,34 @@ export const EventLogTab = ({
 
               {isOpen && beats && beats.length > 0 && (
                 <div className="mt-2.5 space-y-2 min-w-0">
-                  {beats.map((beat) => (
-                    <div
-                      key={beat.id}
-                      className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/[0.08] border border-amber-200/80 dark:border-amber-500/20 space-y-1 min-w-0"
-                    >
-                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-amber-800 dark:text-amber-300">
-                        <Sparkles className="w-3 h-3 shrink-0" />
-                        <span>Movie highlight</span>
-                        {beat.dateLabel && <span>· {beat.dateLabel}</span>}
+                  {beats.map((beat) => {
+                    const beatTone = resolveBeatTone(beat);
+                    const beatStyle = BEAT_TONE_STYLES[beatTone];
+                    return (
+                      <div
+                        key={beat.id}
+                        className={`p-3 rounded-xl space-y-1 min-w-0 ${beatStyle.card}`}
+                      >
+                        <div
+                          className={`flex items-center gap-1.5 text-[11px] font-mono ${beatStyle.cardHeader}`}
+                        >
+                          {beatTone === "alert" ? (
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <Sparkles className="w-3 h-3 shrink-0" />
+                          )}
+                          <span>{formatHighlightBadge(beat)}</span>
+                          {beat.dateLabel && <span>· {beat.dateLabel}</span>}
+                        </div>
+                        <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100 [overflow-wrap:anywhere]">
+                          {beat.headline}
+                        </p>
+                        <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed [overflow-wrap:anywhere]">
+                          {beat.tldr}
+                        </p>
                       </div>
-                      <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100 [overflow-wrap:anywhere]">
-                        {beat.headline}
-                      </p>
-                      <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed [overflow-wrap:anywhere]">
-                        {beat.tldr}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

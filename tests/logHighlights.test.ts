@@ -8,6 +8,10 @@ import {
   formatHighlightBadge,
   mapEventsToMovieHighlights,
 } from "../src/lib/logHighlights";
+import {
+  resolveBeatTone,
+  resolveHighlightKindTone,
+} from "../src/lib/highlightsFeed";
 
 const makeEvent = (overrides: Partial<LedgerEvent> & { id: string }): LedgerEvent => ({
   projectId: "prj_1",
@@ -172,5 +176,45 @@ describe("logHighlights", () => {
     expect(formatHighlightBadge(makeBeat({ id: "3", kind: "metric" }))).toBe(
       "Metric",
     );
+  });
+
+  it("resolves positive, alert, and neutral highlight tones consistently", () => {
+    expect(resolveHighlightKindTone("highlight")).toBe("positive");
+    expect(resolveHighlightKindTone("fix")).toBe("positive");
+    expect(resolveHighlightKindTone("milestone")).toBe("positive");
+    expect(resolveHighlightKindTone("lowlight")).toBe("alert");
+    expect(resolveHighlightKindTone("campaign")).toBe("neutral");
+    expect(resolveHighlightKindTone("thesis")).toBe("neutral");
+    expect(resolveHighlightKindTone("change")).toBe("neutral");
+
+    expect(resolveBeatTone(makeBeat({ id: "1", kind: "shipped" }))).toBe(
+      "positive",
+    );
+    expect(resolveBeatTone(makeBeat({ id: "2", kind: "pivot" }))).toBe(
+      "neutral",
+    );
+    expect(
+      resolveBeatTone(
+        makeBeat({ id: "3", kind: "shipped", tone: "alert" }),
+      ),
+    ).toBe("alert");
+    expect(
+      resolveBeatTone(
+        makeBeat({
+          id: "4",
+          kind: "metric",
+          metric: { label: "MRR", after: "$200", delta: "-15%", goodDirection: "up" },
+        }),
+      ),
+    ).toBe("alert");
+    expect(
+      resolveBeatTone(
+        makeBeat({
+          id: "5",
+          kind: "metric",
+          metric: { label: "Errors", after: "2", delta: "-40%", goodDirection: "down" },
+        }),
+      ),
+    ).toBe("positive");
   });
 });
