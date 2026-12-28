@@ -15,10 +15,10 @@ interface BlogViewProps {
   onBack: () => void;
 }
 
-const renderPostBody = (slug: string) => {
+const renderPostBody = (slug: string, theme: "light" | "dark") => {
   switch (slug) {
     case "from-26-agent-chats-to-declarative-control":
-      return <From26AgentChatsPost />;
+      return <From26AgentChatsPost theme={theme} />;
     case "why-i-stopped-managing-agent-chat-threads":
       return <WhyIStoppedPost />;
     default:
@@ -174,7 +174,7 @@ export const BlogView = ({
               </p>
             </header>
 
-            {renderPostBody(activePost.slug)}
+            {renderPostBody(activePost.slug, theme)}
           </article>
         ) : (
           <div className="space-y-4 py-12">

@@ -3858,6 +3858,8 @@ const escapeHtmlAttr = (value: string): string =>
 const EXPLAINER_VIDEO_PATHS = [
   "/declare-explainer.mp4",
   "/declare-explainer-light.mp4",
+  "/declare-26-chats-explainer.mp4",
+  "/declare-26-chats-explainer-light.mp4",
 ] as const;
 
 for (const videoPath of EXPLAINER_VIDEO_PATHS) {

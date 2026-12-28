@@ -1,6 +1,63 @@
-export const From26AgentChatsPost = () => (
-  <div className="space-y-6 text-[1.03125rem] leading-[1.78] text-neutral-800 dark:text-neutral-200">
-    <p>
+import { Play } from "lucide-react";
+import { useRef, useState } from "react";
+
+interface From26AgentChatsPostProps {
+  theme: "light" | "dark";
+}
+
+export const From26AgentChatsPost = ({ theme }: From26AgentChatsPostProps) => {
+  const [videoStarted, setVideoStarted] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const explainerVideoSrc =
+    theme === "dark"
+      ? "/declare-26-chats-explainer.mp4?v=3"
+      : "/declare-26-chats-explainer-light.mp4?v=3";
+  const explainerPosterSrc =
+    theme === "dark"
+      ? "/declare-26-chats-explainer-poster.jpg?v=3"
+      : "/declare-26-chats-explainer-light-poster.jpg?v=3";
+
+  const startExplainerVideo = () => {
+    setVideoStarted(true);
+    videoRef.current?.play().catch(() => {});
+  };
+
+  return (
+    <div className="space-y-6 text-[1.03125rem] leading-[1.78] text-neutral-800 dark:text-neutral-200">
+      <figure className="space-y-2 pb-2">
+        <div className="relative aspect-video rounded-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 bg-[#f6f5f1] dark:bg-[#0a0a0c] shadow-sm">
+          <video
+            key={theme}
+            ref={videoRef}
+            src={explainerVideoSrc}
+            poster={explainerPosterSrc}
+            controls={videoStarted}
+            playsInline
+            preload="metadata"
+            onPlay={() => setVideoStarted(true)}
+            className="w-full h-full object-cover block"
+          />
+          {!videoStarted && (
+            <button
+              type="button"
+              onClick={startExplainerVideo}
+              aria-label="Play explainer video"
+              className="group absolute inset-0 flex items-center justify-center bg-black/15 dark:bg-black/25 hover:bg-black/25 dark:hover:bg-black/35 transition-colors cursor-pointer"
+            >
+              <span className="w-16 h-16 rounded-full bg-white/95 text-[#0a0a0c] shadow-lg flex items-center justify-center group-hover:scale-105 transition-transform">
+                <Play className="w-6 h-6 ml-0.5 fill-current" />
+              </span>
+            </button>
+          )}
+        </div>
+        <figcaption className="flex items-center justify-between text-xs font-mono text-neutral-400 dark:text-neutral-500">
+          <span>Explainer video</span>
+          <span className="tabular-nums">1:42</span>
+        </figcaption>
+      </figure>
+
+      <p>
       When a builder starts shipping with AI agents, the natural instinct is to
       hire an army. You spin up 26 specialized agents&mdash;one for frontend, one
       for backend, one for marketing, one for quality control, a central manager
@@ -154,4 +211,5 @@ export const From26AgentChatsPost = () => (
       deeper autonomy, and predictable results.
     </p>
   </div>
-);
+  );
+};

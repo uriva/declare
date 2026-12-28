@@ -151,6 +151,8 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
       const runFirst = cfg.assets?.run_worker_first ?? [];
       expect(runFirst).toContain("/declare-explainer.mp4");
       expect(runFirst).toContain("/declare-explainer-light.mp4");
+      expect(runFirst).toContain("/declare-26-chats-explainer.mp4");
+      expect(runFirst).toContain("/declare-26-chats-explainer-light.mp4");
       expect(runFirst).toContain("/robots.txt");
       expect(runFirst).toContain("/sitemap.xml");
     }
@@ -180,10 +182,33 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
               ETag: '"light-v1"',
             },
           }),
+        "/declare-26-chats-explainer.mp4": () =>
+          new Response(sampleBytes.slice(), {
+            status: 200,
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Length": String(sampleBytes.byteLength),
+              ETag: '"blog-dark-v3"',
+            },
+          }),
+        "/declare-26-chats-explainer-light.mp4": () =>
+          new Response(sampleBytes.slice(), {
+            status: 200,
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Length": String(sampleBytes.byteLength),
+              ETag: '"blog-light-v3"',
+            },
+          }),
       },
     });
 
-    for (const path of ["/declare-explainer.mp4", "/declare-explainer-light.mp4"]) {
+    for (const path of [
+      "/declare-explainer.mp4",
+      "/declare-explainer-light.mp4",
+      "/declare-26-chats-explainer.mp4",
+      "/declare-26-chats-explainer-light.mp4",
+    ]) {
       // Full GET
       const fullRes = await worker.fetch(
         new Request(`https://declare.uriv.me${path}?v=0.3.8`),
@@ -239,10 +264,18 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
     }
   });
 
-  it("sets preload='metadata' on the landing page explainer video", () => {
+  it("sets preload='metadata' on explainer videos", () => {
     const loginView = readProjectFile("src/components/LoginView.tsx");
     expect(loginView).toContain('preload="metadata"');
     expect(loginView).not.toContain('preload="none"');
+
+    const blogPost = readProjectFile("src/components/blog/From26AgentChatsPost.tsx");
+    expect(blogPost).toContain('preload="metadata"');
+    expect(blogPost).not.toContain('preload="none"');
+    expect(blogPost).toContain("/declare-26-chats-explainer.mp4?v=3");
+    expect(blogPost).toContain("/declare-26-chats-explainer-light.mp4?v=3");
+    expect(blogPost).toContain("/declare-26-chats-explainer-poster.jpg?v=3");
+    expect(blogPost).toContain("/declare-26-chats-explainer-light-poster.jpg?v=3");
   });
 });
 
