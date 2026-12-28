@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ASSIGNED_ISSUES_PATH,
   BLOG_PATH,
+  buildBlogPostPath,
   buildCommentHash,
   buildIssueCommentUrl,
   buildIssuePath,
@@ -17,6 +18,7 @@ import {
   isHowItWorksPath,
   isLandingPagePath,
   LANDING_PAGE_PATH,
+  parseBlogSlug,
   parseCommentHash,
   parsePublicMovieToken,
   parseRoute,
@@ -220,7 +222,20 @@ describe("project, tab, and issue deep-link URLs", () => {
     expect(BLOG_PATH).toBe("/blog");
     expect(isBlogPath(BLOG_PATH)).toBe(true);
     expect(isBlogPath("/blog/")).toBe(true);
+    expect(isBlogPath("/blog/from-26-agent-chats-to-declarative-control")).toBe(true);
+    expect(parseBlogSlug("/blog")).toBeNull();
+    expect(parseBlogSlug("/blog/")).toBeNull();
+    expect(parseBlogSlug("/blog/from-26-agent-chats-to-declarative-control")).toBe(
+      "from-26-agent-chats-to-declarative-control",
+    );
+    expect(parseBlogSlug("/blog/from-26-agent-chats-to-declarative-control/")).toBe(
+      "from-26-agent-chats-to-declarative-control",
+    );
+    expect(buildBlogPostPath("from-26-agent-chats-to-declarative-control")).toBe(
+      "/blog/from-26-agent-chats-to-declarative-control",
+    );
     expect(isBlogPath("/")).toBe(false);
+    expect(isBlogPath("/blogger")).toBe(false);
     expect(isBlogPath("/projects/acme-app")).toBe(false);
   });
 

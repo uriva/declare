@@ -271,6 +271,12 @@ describe("public/robots.txt and public/sitemap.xml", () => {
     expect(sitemapXml).toContain("<loc>https://declare.uriv.me/</loc>");
     expect(sitemapXml).toContain("<loc>https://declare.uriv.me/how-it-works</loc>");
     expect(sitemapXml).toContain("<loc>https://declare.uriv.me/blog</loc>");
+    expect(sitemapXml).toContain(
+      "<loc>https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control</loc>",
+    );
+    expect(sitemapXml).toContain(
+      "<loc>https://declare.uriv.me/blog/why-i-stopped-managing-agent-chat-threads</loc>",
+    );
     expect(sitemapXml).toContain("</urlset>");
   });
 
@@ -351,5 +357,37 @@ describe("public/robots.txt and public/sitemap.xml", () => {
     const fallbackSitemapBody = await fallbackSitemap.text();
     expect(fallbackSitemapBody).not.toContain("<html");
     expect(fallbackSitemapBody).toContain("<loc>https://declare.uriv.me/</loc>");
+    expect(fallbackSitemapBody).toContain(
+      "<loc>https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control</loc>",
+    );
+  });
+
+  it("injects article meta tags for /blog/:slug", async () => {
+    const indexHtml = readProjectFile("index.html");
+    const envWithIndex = makeMockEnv({
+      assetResponses: {
+        "/index.html": () =>
+          new Response(indexHtml, {
+            status: 200,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          }),
+      },
+    });
+    const res = await worker.fetch(
+      new Request(
+        "https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control",
+      ),
+      envWithIndex,
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain(
+      "<title>Scaling from 26 agent chats to a declarative control plane — declare</title>",
+    );
+    expect(html).toContain('<meta property="og:type" content="article" />');
+    expect(html).toContain(
+      '<link rel="canonical" href="https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control" />',
+    );
   });
 });

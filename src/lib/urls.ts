@@ -17,8 +17,19 @@ export const isHowItWorksPath = (pathname: string): boolean =>
 
 export const BLOG_PATH = "/blog";
 
-export const isBlogPath = (pathname: string): boolean =>
-  pathname.replace(/\/+$/, "") === BLOG_PATH;
+export const isBlogPath = (pathname: string): boolean => {
+  const clean = pathname.replace(/\/+$/, "");
+  return clean === BLOG_PATH || clean.startsWith(`${BLOG_PATH}/`);
+};
+
+export const parseBlogSlug = (pathname: string): string | null => {
+  const clean = pathname.replace(/\/+$/, "");
+  const match = clean.match(/^\/blog\/([a-z0-9-]+)$/i);
+  return match ? match[1] : null;
+};
+
+export const buildBlogPostPath = (slug: string): string =>
+  `${BLOG_PATH}/${encodeURIComponent(slug)}`;
 
 export const ASSIGNED_ISSUES_PATH = "/issues";
 

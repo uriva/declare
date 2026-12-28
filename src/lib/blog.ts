@@ -1,0 +1,30 @@
+export interface BlogPostMeta {
+  slug: string;
+  title: string;
+  description: string;
+  readTime: string;
+}
+
+export const BLOG_POSTS: readonly BlogPostMeta[] = [
+  {
+    slug: "from-26-agent-chats-to-declarative-control",
+    title: "Scaling from 26 agent chats to a declarative control plane",
+    description:
+      "How running dozens of specialized agents breaks down into sidebar fatigue, handoff loss, and human glue—and how moving to interfaces over roles fixes it.",
+    readTime: "3 min read",
+  },
+  {
+    slug: "why-i-stopped-managing-agent-chat-threads",
+    title: "Why I stopped managing agent chat threads",
+    description:
+      "How running agents across 12 projects pushed me away from chat sidebars toward an issue-based control plane where the agent takes the initiative.",
+    readTime: "3 min read",
+  },
+];
+
+export const findBlogPostBySlug = (
+  slug: string | null,
+): BlogPostMeta | null => {
+  if (!slug) return null;
+  return BLOG_POSTS.find((post) => post.slug === slug) ?? null;
+};

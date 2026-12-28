@@ -167,6 +167,7 @@ import {
   getOAuthProviderPreset,
   parseOAuthScopes,
 } from "../src/lib/oauthProviders";
+import { BLOG_POSTS, findBlogPostBySlug } from "../src/lib/blog";
 import {
   acknowledgeIssueNotification,
   addIssueComment,
@@ -3954,6 +3955,13 @@ const buildDefaultSitemapXml = (origin: string): string =>
     "    <changefreq>weekly</changefreq>",
     "    <priority>0.8</priority>",
     "  </url>",
+    ...BLOG_POSTS.flatMap((post) => [
+      "  <url>",
+      `    <loc>${origin}/blog/${post.slug}</loc>`,
+      "    <changefreq>monthly</changefreq>",
+      "    <priority>0.7</priority>",
+      "  </url>",
+    ]),
     "</urlset>",
     "",
   ].join("\n");
@@ -4216,6 +4224,76 @@ app.get("/llms-agent.txt", async (c) => {
 app.get("/llms-integrations.txt", (c) => {
   const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
   return respondLlmsMarkdown(buildIntegrationsLlmsTxt(origin));
+});
+
+// Blog post routes with article-specific Open Graph preview tags
+app.get("/blog/:slug", async (c) => {
+  const indexUrl = new URL("/index.html", c.req.url);
+  const assetRes = await c.env.ASSETS.fetch(new Request(indexUrl.toString()));
+  if (!assetRes.ok) return assetRes;
+
+  const slug = c.req.param("slug").trim();
+  const post = findBlogPostBySlug(slug);
+  if (!post) return assetRes;
+
+  const html = await assetRes.text();
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  const escTitle = escapeHtmlAttr(`${post.title} — declare`);
+  const escDesc = escapeHtmlAttr(post.description);
+  const escUrl = escapeHtmlAttr(`${origin}/blog/${encodeURIComponent(post.slug)}`);
+  const escImg = escapeHtmlAttr(`${origin}/og.png`);
+
+  const updatedHtml = html
+    .replace(/<title>[^<]*<\/title>/i, `<title>${escTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"[^>]*>/i,
+      `<meta name="description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<link\s+rel="canonical"[^>]*>/i,
+      `<link rel="canonical" href="${escUrl}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:type"[^>]*>/i,
+      `<meta property="og:type" content="article" />`,
+    )
+    .replace(
+      /<meta\s+property="og:url"[^>]*>/i,
+      `<meta property="og:url" content="${escUrl}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:title"[^>]*>/i,
+      `<meta property="og:title" content="${escTitle}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:description"[^>]*>/i,
+      `<meta property="og:description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image"[^>]*>/i,
+      `<meta property="og:image" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image:secure_url"[^>]*>/i,
+      `<meta property="og:image:secure_url" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:title"[^>]*>/i,
+      `<meta name="twitter:title" content="${escTitle}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:description"[^>]*>/i,
+      `<meta name="twitter:description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:image"[^>]*>/i,
+      `<meta name="twitter:image" content="${escImg}" />`,
+    );
+
+  const headers = new Headers(assetRes.headers);
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "public, max-age=300");
+  return new Response(updatedHtml, { status: 200, headers });
 });
 
 // Fallback to static SPA assets

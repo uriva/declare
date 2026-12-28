@@ -15,7 +15,12 @@ import { api } from "../api";
 import { trackEvent } from "../lib/analytics";
 import { formatUserHandle } from "../lib/format";
 import { DECLARE_PLANS } from "../lib/pricing";
-import { BLOG_PATH, HOW_IT_WORKS_PATH, LANDING_PAGE_PATH } from "../lib/urls";
+import {
+  BLOG_PATH,
+  HOW_IT_WORKS_PATH,
+  isBlogPath,
+  LANDING_PAGE_PATH,
+} from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { LandingHeroCanvas, type HeroScene } from "./LandingHeroCanvas";
 
@@ -71,7 +76,7 @@ const getNextPath = (): string | undefined => {
   if (
     !path ||
     path === "/" ||
-    path === BLOG_PATH ||
+    isBlogPath(window.location.pathname) ||
     path === HOW_IT_WORKS_PATH ||
     path === LANDING_PAGE_PATH
   ) {

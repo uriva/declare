@@ -87,6 +87,7 @@ import {
 import { collectUpcomingWakeups } from "./lib/wakeup";
 import {
   ASSIGNED_ISSUES_PATH,
+  buildBlogPostPath,
   buildIssuePath,
   buildProjectPath,
   BLOG_PATH,
@@ -99,11 +100,13 @@ import {
   isLandingPagePath,
   isSharedFilesPath,
   LANDING_PAGE_PATH,
+  parseBlogSlug,
   parsePublicMovieToken,
   parseRoute,
   SHARED_FILES_PATH,
   type WorkspaceTab,
 } from "./lib/urls";
+import { findBlogPostBySlug } from "./lib/blog";
 import { groupUnreadIdsByProject } from "./lib/assignedIssues";
 import { LoginView } from "./components/LoginView";
 import { HowItWorksView } from "./components/HowItWorksView";
@@ -222,6 +225,11 @@ export const App = () => {
     typeof window !== "undefined"
       ? isBlogPath(window.location.pathname)
       : false,
+  );
+  const [blogSlug, setBlogSlug] = useState<string | null>(() =>
+    typeof window !== "undefined"
+      ? parseBlogSlug(window.location.pathname)
+      : null,
   );
   const [isLandingPage, setIsLandingPage] = useState<boolean>(() =>
     typeof window !== "undefined"
@@ -594,10 +602,12 @@ export const App = () => {
       }
       if (isBlogPath(window.location.pathname)) {
         setIsBlog(true);
+        setBlogSlug(parseBlogSlug(window.location.pathname));
         setIsHowItWorks(false);
         return;
       }
       setIsBlog(false);
+      setBlogSlug(null);
       if (isHowItWorksPath(window.location.pathname)) {
         setIsHowItWorks(true);
         return;
@@ -1248,7 +1258,8 @@ export const App = () => {
     if (typeof document === "undefined") return;
     if (publicMovieToken) return;
     if (isBlog) {
-      document.title = "Why I stopped managing agent chat threads — declare";
+      const post = findBlogPostBySlug(blogSlug);
+      document.title = post ? `${post.title} — declare` : "Blog — declare";
       return;
     }
     if (isHowItWorks) {
@@ -1283,6 +1294,7 @@ export const App = () => {
     authState,
     publicMovieToken,
     isBlog,
+    blogSlug,
     isHowItWorks,
     isLandingPage,
     isCrossProjectView,
@@ -1868,18 +1880,22 @@ export const App = () => {
     }
   };
 
-  const openBlog = () => {
+  const openBlog = (slug?: string | null) => {
+    const nextSlug = slug ?? null;
+    const target = nextSlug ? buildBlogPostPath(nextSlug) : BLOG_PATH;
     if (typeof window !== "undefined") {
-      window.history.pushState(null, "", BLOG_PATH);
-      trackPageview(BLOG_PATH);
+      window.history.pushState(null, "", target);
+      trackPageview(target);
       window.scrollTo(0, 0);
     }
     setIsHowItWorks(false);
+    setBlogSlug(nextSlug);
     setIsBlog(true);
   };
 
   const closeBlog = () => {
     setIsBlog(false);
+    setBlogSlug(null);
     if (typeof window !== "undefined") {
       const target = isLandingPage ? LANDING_PAGE_PATH : resolveWorkspacePath();
       window.history.pushState(null, "", target);
@@ -1978,10 +1994,12 @@ export const App = () => {
   if (isBlog) {
     return (
       <BlogView
+        slug={blogSlug}
         isAuthed={authState === "authed"}
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenHowItWorks={openHowItWorks}
+        onSelectPost={(nextSlug) => openBlog(nextSlug)}
         onBack={closeBlog}
       />
     );
