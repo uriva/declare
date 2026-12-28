@@ -124,16 +124,17 @@ describe("extractHarnessContextTokens across harnesses", () => {
 });
 
 describe("buildWakePrompt proactive banners, worker role, and anti-hibernation fix", () => {
-  it("emits anti-waste banners for goal.stagnant, explore.empty_pipeline, model.stale_bet, experiment.eval_due, and swarm.stall", () => {
+  it("emits open-ended, peer-swarm proactive banners for goal.stagnant, explore.empty_pipeline, model.stale_bet, experiment.eval_due, and swarm.stall", () => {
     const stagnant = buildWakePrompt("prj_1", [mkWake(1, "goal.stagnant", "MRR flat 14d")]);
     expect(stagnant).toContain("GOAL STAGNANT");
-    expect(stagnant).toContain("at least 2 raw primary data/external sources");
-    expect(stagnant).toContain("red-teamer");
-    expect(stagnant).toContain("NO brainstorming fluff");
+    expect(stagnant).toContain("live primary data outside `# Strategy`");
+    expect(stagnant).toContain("dcl worker add explore --n 2");
+    expect(stagnant).not.toContain("red-teamer");
+    expect(stagnant).toContain("no brainstorming fluff");
 
-    const empty = buildWakePrompt("prj_1", [mkWake(2, "explore.empty_pipeline", "0 active experiments")]);
-    expect(empty).toContain("EMPTY EXPERIMENT PIPELINE");
-    expect(empty).toContain("dcl issue open --kind experiment");
+    const empty = buildWakePrompt("prj_1", [mkWake(2, "explore.empty_pipeline", "Idle unmet goal")]);
+    expect(empty).toContain("IDLE UNMET GOAL");
+    expect(empty).toContain("optional `--kind experiment`");
     expect(empty).toContain("Default-proactive, opt-out");
     expect(empty).toContain("Approve & run");
     expect(empty).toContain("Run similar tests on your own");
@@ -147,7 +148,7 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(evalDue).toContain("EXPERIMENT EVALUATION DUE");
     expect(evalDue).toContain("dcl issue verdict");
 
-    const stall = buildWakePrompt("prj_1", [mkWake(5, "swarm.stall", "@verifier unanswered")]);
+    const stall = buildWakePrompt("prj_1", [mkWake(5, "swarm.stall", "@peer unanswered")]);
     expect(stall).toContain("SWARM STALL");
     expect(stall).toContain("dcl worker model");
   });
@@ -159,12 +160,10 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).not.toContain("while waiting for an unset budget confirmation");
   });
 
-  it("embeds default-proactive opt-out autonomy and Status Page vs. Knowledge Base rules in buildWakePrompt and SKILL.md", () => {
+  it("embeds default-proactive opt-out autonomy, freeform Status Page, and peer-swarm rules in buildWakePrompt and SKILL.md", () => {
     const prompt = buildWakePrompt("prj_1", [mkWake(12, "manual.ping", "Check in")]);
     expect(prompt).toContain("Default-proactive, opt-out autonomy");
     expect(prompt).toContain("zero user setup");
-    expect(prompt).toContain("--blast-radius auto");
-    expect(prompt).toContain("--blast-radius gated");
     expect(prompt).toContain("Approve & run");
     expect(prompt).toContain("Run similar tests on your own");
     expect(prompt).toContain("Slow down / do less");
@@ -172,29 +171,29 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).not.toContain("Autonomous Experiment Guardrails");
 
     expect(prompt).toContain("Status Page");
-    expect(prompt).toContain("## Focus");
-    expect(prompt).toContain("## Key Metrics");
-    expect(prompt).toContain("## Important to Know");
-    expect(prompt).toContain("Never clutter the Status Page with wiki links");
-    expect(prompt).toContain("zero wiki links on Status");
-    expect(prompt).toContain("remove any leftover `[[Page Name]]` links");
+    expect(prompt).toContain("write and organize it however best communicates what matters right now");
+    expect(prompt).toContain("zero wiki links");
+    expect(prompt).toContain("Remove any leftover `[[Page Name]]` wiki links");
     expect(prompt).toContain("internal Knowledge Base");
     expect(prompt).toContain("NEVER ask the owner to approve knowledge-base diffs");
     expect(prompt).toContain("dcl doc update --base-version <N>");
     expect(prompt).toContain("Use your own judgment on what to surface");
+    expect(prompt).not.toContain("## Important to Know");
 
     const skillMd = readFileSync(resolve(process.cwd(), "skills/declare/SKILL.md"), "utf8");
     expect(skillMd).not.toContain("Autonomous Experiment Guardrails");
+    expect(skillMd).not.toContain("red-teamer");
+    expect(skillMd).not.toContain("## Important to Know");
     expect(skillMd).toContain("Default-proactive, opt-out autonomy");
     expect(skillMd).toContain("Approve & run");
     expect(skillMd).toContain("Run similar tests on your own");
     expect(skillMd).toContain("Slow down / do less");
     expect(skillMd).toContain("Status Page");
-    expect(skillMd).toContain("## Important to Know");
-    expect(skillMd).toContain("Never clutter the Status Page with wiki links");
-    expect(skillMd).toContain("zero wiki links on Status");
-    expect(skillMd).toContain("explicitly remove any leftover `[[Page Name]]` wiki links");
+    expect(skillMd).toContain("Organize Page 1 however best communicates what matters right now");
+    expect(skillMd).toContain("Zero wiki links");
     expect(skillMd).toContain("internal Knowledge Base");
+    expect(skillMd).toContain("dcl worker add explore --n 2");
+    expect(skillMd).toContain("There is no fixed org chart");
     expect(skillMd).toContain(
       "Autonomous Status Page & Knowledge Base — Never Ask for Diff Approvals",
     );
@@ -204,6 +203,7 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     const cliRefSection = skillMd.split("## 3. CLI Command Reference")[1] ?? "";
     expect(cliRefSection).not.toContain("--proposed-doc-edit");
     expect(cliRefSection).not.toContain("--use-proposed");
+    expect(cliRefSection).not.toContain("--role worker|verifier|strategist");
   });
 
   it("tailors prompt for worker roles with warmContext and forbids dcl finish", () => {
@@ -468,14 +468,17 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
     sWA!.release();
   });
 
-  it("exposes new swarm, board, lock run, and experiment commands in HELP and SUBCOMMAND_HELP", () => {
+  it("exposes peer swarm, board, lock run, and optional experiment commands in HELP and SUBCOMMAND_HELP without rigid org-chart roles", () => {
     expect(HELP).toContain("dcl board post");
     expect(HELP).toContain("dcl worker add");
+    expect(HELP).not.toContain("strategist|red-teamer");
     expect(HELP).toContain("dcl lock run");
     expect(HELP).toContain("dcl issue verdict");
     expect(HELP).toContain("--fallback-models");
     expect(SUBCOMMAND_HELP.board).toContain("dcl board park");
     expect(SUBCOMMAND_HELP.worker).toContain("dcl worker model");
+    expect(SUBCOMMAND_HELP.worker).toContain("dcl worker add explore --n 3");
+    expect(SUBCOMMAND_HELP.worker).not.toContain("strategist|red-teamer");
     expect(SUBCOMMAND_HELP.lock).toContain("dcl lock run");
     expect(SUBCOMMAND_HELP.issue).toContain("dcl issue verdict");
   });

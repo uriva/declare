@@ -12,7 +12,6 @@ import {
   Users,
 } from "lucide-react";
 import type {
-  AgentRole,
   AgentState,
   BoardMessage,
   ProjectAgent,
@@ -54,22 +53,6 @@ interface ExtractedScreenshot {
   src: string;
   caption: string | null;
 }
-
-const ROLE_BADGE_STYLES: Record<AgentRole, string> = {
-  coordinator:
-    "bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]",
-  ops: "bg-sky-500/12 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
-  strategist:
-    "bg-violet-500/12 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300",
-  "red-teamer":
-    "bg-red-500/12 text-red-700 dark:bg-red-500/20 dark:text-red-300",
-  experimenter:
-    "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
-  verifier:
-    "bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300",
-  worker:
-    "bg-neutral-200/75 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200",
-};
 
 const STATE_DOT_STYLES: Record<AgentState, string> = {
   working: "bg-emerald-500 animate-pulse",
@@ -428,13 +411,15 @@ export const SwarmPanel = ({
             <span className="font-mono text-sm font-medium text-neutral-950 dark:text-white truncate">
               {formatUserHandle(agent.name)}
             </span>
-            <span
-              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none ${
-                ROLE_BADGE_STYLES[agent.role] ?? ROLE_BADGE_STYLES.worker
-              }`}
-            >
-              {agent.role}
-            </span>
+            {agent.role === "coordinator" ? (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]">
+                coordinator
+              </span>
+            ) : agent.role && agent.role !== "worker" ? (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-neutral-200/75 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                {agent.role}
+              </span>
+            ) : null}
             <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
               {agent.state}
             </span>

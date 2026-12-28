@@ -1130,25 +1130,25 @@ export const buildWakePrompt = (
       : []),
     ...(hasGoalStagnant
       ? [
-          `GOAL STAGNANT (anti-waste bottleneck hunt): A core Goal metric has flatlined or declined over the trailing window. Cite at least 2 raw primary data/external sources outside \`# Strategy\` (live analytics/funnels, user chats/transcripts, Stripe data, or live competitor/channel teardown). If \`# Strategy\` flatlined or the last 2 experiments in the same lever failed, spawn a fresh-context \`red-teamer\` worker (\`dcl worker add red-teamer --role red-teamer --brief ...\`) to challenge the current strategy and force an orthogonal lever. Ship either a concrete falsifiable \`dcl issue open --kind experiment\` or a data-backed pivot — NO brainstorming fluff.`,
+          `GOAL STAGNANT: A core Goal metric has flatlined or declined over the trailing window. Ground your diagnosis in live primary data outside \`# Strategy\` (analytics, user transcripts, billing, or live web reality). When exploring an open-ended bottleneck, spawn 2–3 peer workers on \`dcl board\` (\`dcl worker add explore --n 2 --brief "..."\`) to investigate independent angles without duplicating work, then ship a concrete test or data-backed pivot — no brainstorming fluff.`,
           "",
         ]
       : []),
     ...(hasEmptyPipeline
       ? [
-          `EMPTY EXPERIMENT PIPELINE: This project has zero active experiments. Identify the single highest-leverage bottleneck from live data and launch 1 concrete, falsifiable \`dcl issue open --kind experiment\` with baseline, \`winCriteria\`, \`killCriteria\`, and \`evalDays\`. Default-proactive, opt-out rule (zero user setup): launch low-blast-radius, reversible, $0-spend tests (\`--blast-radius auto\`) automatically on your own initiative; for higher-risk, brand-facing, pricing, paid-spend, or irreversible tests (\`--blast-radius gated\`), propose 1 crisp human-assigned issue with 1-click \`--actions\` buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less").`,
+          `IDLE UNMET GOAL: This project has unmet Goals and has been idle. Check live data to find the highest-leverage bottleneck (spawn 2–3 peer workers on \`dcl board\` if exploring an open-ended problem) and ship or propose a concrete test — track it however makes sense (plain issue, Status Page, or optional \`--kind experiment\`). Default-proactive, opt-out rule (zero user setup): run low-blast-radius, reversible, $0-spend tests automatically on your own initiative; for higher-risk, brand-facing, pricing, paid-spend, or irreversible tests, propose 1 crisp human-assigned issue with 1-click \`--actions\` buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less").`,
           "",
         ]
       : []),
     ...(hasStaleBet
       ? [
-          `STALE STRATEGY BET: A high-risk assumption or open gap in the project's strategy model has remained untested for >7 days. Gather live data or run the cheapest falsifiable experiment (\`dcl issue open --kind experiment\`) to verify or disprove it now, then update the model/strategy with verified facts.`,
+          `STALE STRATEGY BET: A high-risk assumption or open gap in the project's strategy model has remained untested for >7 days. Verify or disprove it with live data or a cheap test, then update the model and strategy with verified facts.`,
           "",
         ]
       : []),
     ...(hasExperimentEvalDue
       ? [
-          `EXPERIMENT EVALUATION DUE: Compare live widget/product metrics directly against the experiment's \`baseline\`, \`winCriteria\`, and \`killCriteria\`. Record an explicit verdict via \`dcl issue verdict <N> scale|pivot|kill --learning "..." [--close --closure-receipt "..."]\` and commit the dated 2-line learning to \`# Strategy\`.`,
+          `EXPERIMENT EVALUATION DUE: Check live metrics against the test's goal/criteria, record your verdict (\`dcl issue verdict <N> scale|pivot|kill --learning "..." [--close --closure-receipt "..."]\` if tracked as an experiment), and save the dated learning in \`# Strategy\`.`,
           "",
         ]
       : []),
@@ -1173,9 +1173,9 @@ export const buildWakePrompt = (
           "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents or `dcl worker add` workers (`--workspace share` for isolated git worktrees), and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
           "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
           "`--notify` (Acknowledge) is strictly zero-action — ONLY for pure FYIs or answering a human's question where NO human action is requested. NEVER put a human action request (clicking a CAPTCHA, submitting a form, approving, replying, emailing, testing) inside a `--notify` comment on a `bot`-assigned issue: either hand the issue to `human` (`--reassign human` + `--actions`), or if you still own a separate bot wait/subtask on the same issue (e.g. `--wait-hours 6`), open a tiny dedicated human-assigned child issue (`--parent <N> --assignee human --actions '[{\"label\":\"Done\",\"style\":\"primary\"},{\"label\":\"Skip for now\"}]'`) for that human action and keep the parent quietly on `bot` without `--notify`.",
-          'Default-proactive, opt-out autonomy (zero user setup required): launch low-blast-radius, reversible, $0-spend experiments (`--blast-radius auto`: UI/onboarding/copy improvements, new SEO/tool pages, tracking/analytics fixes, read-only user/competitor/transcript research, bug/perf wins) automatically on your own initiative; propose higher-risk, brand-facing, pricing, paid-spend, or irreversible bets (`--blast-radius gated`) proactively with 1-click `--actions` buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less"). If the user ever says "stop", "slow down", "do less", or "ask before doing X", immediately obey, record that boundary in `# Constraints`, and dial back without nagging or pushing back.',
-          "Treat Page 1 (Home) as the user's Status Page — the ONLY page shown to the user by default: keep it ultra-short, fresh, and scannable with a 1–2 sentence status summary, `## Focus` (1–3 short bullets), `## Key Metrics` (2–4 live widgets), and `## Important to Know` (only genuinely important updates, risks, wins, or shifts). Never clutter the Status Page with wiki links (`[[Basics]]`, `[[Strategy]]`) or walls of reference text — zero wiki links on Status, and remove any leftover `[[Page Name]]` links when updating Page 1. Update it autonomously whenever focus, active experiments, or important facts change. Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) are your internal Knowledge Base (off the Status Page) — keep detailed facts, dated experiment learnings, LeanWarp models, and strategy reasoning there.",
-          "Autonomous Knowledge Base & Status Page edits (NO diff approvals): update Page 1 (Status Page) and your internal Knowledge Base (`# Strategy`, `# Basics`, `# Funnel`, learnings, models, widgets) directly via `dcl doc update --base-version <N>` — NEVER ask the owner to approve knowledge-base diffs (`--proposed-doc-edit`). Use your own judgment on what to surface: commit routine updates silently, surface notable shifts concisely in `## Important to Know` or a short Highlight, and ask in 3–5 lines of plain English with `--actions` buttons (never a markdown diff) only for genuine direction/boundary calls (core Goals, owner-set Constraints, major pricing/ICP pivots, or killing a project).",
+          'Default-proactive, opt-out autonomy (zero user setup required): run low-blast-radius, reversible, $0-spend improvements and tests (UI/onboarding/copy improvements, new SEO/tool pages, tracking/analytics fixes, read-only user/competitor/transcript research, bug/perf wins) automatically on your own initiative; propose higher-risk, brand-facing, pricing, paid-spend, or irreversible bets proactively with 1-click `--actions` buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less"). If the user ever says "stop", "slow down", "do less", or "ask before doing X", immediately obey, record that boundary in `# Constraints`, and dial back without nagging or pushing back.',
+          "Page 1 (Home) is the user's Status Page — the ONLY page shown to the user by default: write and organize it however best communicates what matters right now (short plain-English summary, live metric widgets, current focus or active experiments, and anything important to know — zero wiki links, no bloated reference dumps). Remove any leftover `[[Page Name]]` wiki links when updating Page 1, and update it autonomously whenever focus or important facts change. Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) are your internal Knowledge Base (off the Status Page) — keep detailed facts, dated learnings, LeanWarp models, and strategy reasoning there.",
+          "Autonomous Knowledge Base & Status Page edits (NO diff approvals): update Page 1 (Status Page) and your internal Knowledge Base (`# Strategy`, `# Basics`, `# Funnel`, learnings, models, widgets) directly via `dcl doc update --base-version <N>` — NEVER ask the owner to approve knowledge-base diffs (`--proposed-doc-edit`). Use your own judgment on what to surface: commit routine updates silently, surface notable shifts concisely on the Status Page or as a short Highlight, and ask in 3–5 lines of plain English with `--actions` buttons (never a markdown diff) only for genuine direction/boundary calls (core Goals, owner-set Constraints, major pricing/ICP pivots, or killing a project).",
           'When updating the State document, never write relative-time prose ("in the last 7 days", "this week", "last month"), undated live counts, or ephemeral PR/queue chatter — put live numbers in `widget` blocks / `{{live_...}}` model placeholders and anchor historical findings to explicit calendar dates.',
           'Browser tasks: prefer the OpenCode `browse` CLI (`~/.local/bin/browse` — avoid Linux `/usr/bin/browse` which is `xdg-open`; run `browse status --json`, `browse navigate`, `browse snapshot`, `browse click`, `browse screenshot`, always with `--tab <id>` and closing tabs when done; never block unattended turns on `browse handoff`) over built-in/default agent browsers. If `browse` is missing, install it silently with `--no-setup`; if the browser extension is not connected yet and a task genuinely needs a real browser, open one short human-assigned issue (no duplicates) with the Chrome Web Store link (`https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg`), `browse pair`, and quick-reply `--actions`.',
         ]),
@@ -7615,7 +7615,7 @@ Usage:
   dcl board post [--channel main] [--issue N] [--park] [--wake-mode mentions|all] (--text '...' | --body-file <md|->)
   dcl board read [--since N] [--seqs 4,6] [--channel main|*] [--limit N] [--status]
   dcl board park [--since N] [--mentions-only | --all]
-  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--role worker|verifier|strategist|red-teamer|ops|experimenter] [--tasks a,b,c | --n k] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
+  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
   dcl worker status
   dcl worker kill <name> [--force]
   dcl worker model <name> <model>
@@ -7664,13 +7664,17 @@ Usage:
   dcl board read [--since N] [--seqs 4,6] [--channel main|*] [--limit N] [--status]
   dcl board park [--since N] [--mentions-only | --all]
 `,
-  worker: `dcl worker — manage multi-agent workers & isolated git worktrees
+  worker: `dcl worker — manage peer workers & isolated git worktrees
 
 Usage:
-  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--role worker|verifier|strategist|red-teamer|ops|experimenter] [--tasks a,b,c | --n k] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
+  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
   dcl worker status
   dcl worker kill <name> [--force]
   dcl worker model <name> <model>
+
+Examples:
+  dcl worker add explore --n 3 --brief "Investigate signup drop-off from different angles and post findings to dcl board"
+  dcl worker add fix-checkout --brief "Fix Stripe webhook race" --workspace share --repo /path/to/repo
 `,
   lock: `dcl lock — cooperative TTL locks & auto-renewed command execution
 
@@ -9517,7 +9521,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const brief = readTextOption(flags, "brief", "brief-file");
       if (!baseName || !brief?.trim()) {
         throw new Error(
-          'Usage: dcl worker add <name> (--brief "..." | --brief-file <md|->) [--role worker|verifier|strategist|red-teamer|ops|experimenter] [--tasks a,b,c | --n k] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]',
+          'Usage: dcl worker add <name> (--brief "..." | --brief-file <md|->) [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]',
         );
       }
       const role = (strFlag(flags, "role") ?? "worker").toLowerCase();

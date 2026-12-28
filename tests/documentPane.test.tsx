@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   DocumentPane,
-  formatExperimentEvalCountdown,
-  getActiveExperiments,
   getKnowledgeBaseSubPages,
 } from "../src/components/DocumentPane";
 import { parseDocGraph } from "../src/lib/docGraph";
@@ -110,71 +108,6 @@ const renderPane = (overrides: Partial<Parameters<typeof DocumentPane>[0]> = {})
   );
 
 describe("DocumentPane Status Page helpers", () => {
-  it("filters and sorts open experiment issues by soonest evalAt", () => {
-    const expLater = makeIssue({
-      number: 10,
-      kind: "experiment",
-      status: "open",
-      experiment: {
-        hypothesis: "Shorter headline lifts activation",
-        lever: "activation",
-        blastRadius: "auto",
-        cheapestTest: "Ship A/B copy",
-        winCriteria: "+10% activation",
-        killCriteria: "<2% lift",
-        evalAt: NOW + 48 * 3600_000,
-        verdict: "running",
-      },
-    });
-    const expSooner = makeIssue({
-      number: 11,
-      kind: "experiment",
-      status: "open",
-      experiment: {
-        hypothesis: "Annual plan default lifts LTV",
-        lever: "pricing",
-        blastRadius: "gated",
-        cheapestTest: "Default toggle to annual",
-        winCriteria: "+15% revenue",
-        killCriteria: "Drop in starts",
-        evalAt: NOW + 3 * 3600_000,
-        verdict: "running",
-      },
-    });
-    const expClosed = makeIssue({
-      number: 12,
-      kind: "experiment",
-      status: "closed",
-      experiment: {
-        hypothesis: "Old test",
-        lever: "seo",
-        blastRadius: "auto",
-        cheapestTest: "Old",
-        winCriteria: "Win",
-        killCriteria: "Kill",
-        evalAt: NOW - 1000,
-        verdict: "scale",
-      },
-    });
-    const nonExp = makeIssue({ number: 13, kind: "goal_blocker", status: "open" });
-
-    const active = getActiveExperiments([expLater, expClosed, nonExp, expSooner]);
-    expect(active.map((i) => i.number)).toEqual([11, 10]);
-  });
-
-  it("formats evalAt countdown labels cleanly", () => {
-    expect(formatExperimentEvalCountdown(NOW - 1000, NOW)).toBe("Eval due");
-    expect(formatExperimentEvalCountdown(NOW + 25 * 60_000, NOW)).toBe(
-      "Eval in 25m",
-    );
-    expect(
-      formatExperimentEvalCountdown(NOW + (5 * 60 + 30) * 60_000, NOW),
-    ).toBe("Eval in 5h 30m");
-    expect(formatExperimentEvalCountdown(NOW + 72 * 3600_000, NOW)).toBe(
-      "Eval in 3d",
-    );
-  });
-
   it("extracts only non-home sub-pages for the knowledge base disclosure", () => {
     const graph = parseDocGraph(MULTI_PAGE_DOC, []);
     expect(getKnowledgeBaseSubPages(graph).map((p) => p.title)).toEqual([
@@ -259,7 +192,7 @@ Checkout conversion is up 12%.
     expect(subPageHtml).toContain("Go to Strategy");
   });
 
-  it("renders the compact Active Experiments strip on Status Home when open experiments exist", () => {
+  it("renders Claire's Status Home freely with NO injected Active experiments strip even when open experiment issues exist", () => {
     const autoExp = makeIssue({
       number: 4,
       kind: "experiment",
@@ -295,20 +228,15 @@ Checkout conversion is up 12%.
 
     const html = renderPane({ issues: [autoExp, gatedExp] });
 
-    expect(html).toContain("Active experiments");
-    expect(html).toContain("Add social proof above pricing CTA");
-    expect(html).toContain(
-      "Showing customer count increases checkout starts by 15%",
-    );
-    expect(html).toContain("conversion");
-    expect(html).toContain("Auto");
-    expect(html).toContain("Eval in 6h 0m");
-    expect(html).toContain("Test $29/mo Pro tier");
-    expect(html).toContain("pricing");
-    expect(html).toContain("Gated");
-    expect(html).toContain("Eval due");
-    expect(html).toContain("/projects/acme/issues/4");
-    expect(html).toContain("/projects/acme/issues/7");
+    // Claire's own page renders cleanly
+    expect(html).toContain("Acme Status");
+    expect(html).toContain("Checkout conversion is up 12% this week.");
+    expect(html).toContain("Ship onboarding copy experiment");
+    // No hardcoded Active experiments strip injected into Status Home
+    expect(html).not.toContain("Active experiments");
+    expect(html).not.toContain("Add social proof above pricing CTA");
+    expect(html).not.toContain("Test $29/mo Pro tier");
+    expect(html).not.toContain("Eval due");
   });
 
   it("renders a 1-click Back to Status header pill when viewing a knowledge-base sub-page", () => {

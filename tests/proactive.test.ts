@@ -210,7 +210,7 @@ describe("anti-waste proactive engine (proactive.ts)", () => {
     expect(capped.fired).toEqual([]);
   });
 
-  it("fires goal.stagnant with forced red-teamer rotation + respects 7d cooldown", async () => {
+  it("fires goal.stagnant noting repeated non-scaling lever without mandating red-teamer + respects 7d cooldown", async () => {
     const { db } = createSqliteD1();
     const env = makeEnv(db);
     const t0 = Date.now();
@@ -293,16 +293,15 @@ describe("anti-waste proactive engine (proactive.ts)", () => {
     expect(first.fired).toEqual(["goal.stagnant"]);
 
     const wake = (await db
-      .prepare("SELECT kind, payload_json FROM wake_events WHERE project_id = ? ORDER BY id DESC LIMIT 1")
+      .prepare("SELECT kind, summary, payload_json FROM wake_events WHERE project_id = ? ORDER BY id DESC LIMIT 1")
       .bind(project.id)
-      .first()) as { kind: string; payload_json: string };
+      .first()) as { kind: string; summary: string; payload_json: string };
     expect(wake.kind).toBe("goal.stagnant");
+    expect(wake.payload_json).not.toContain("red-teamer");
     const payload = JSON.parse(wake.payload_json) as {
-      forceRedTeamer?: boolean;
-      blockedLever?: string;
+      repeatedLever?: string;
     };
-    expect(payload.forceRedTeamer).toBe(true);
-    expect(payload.blockedLever).toBe("social");
+    expect(payload.repeatedLever).toBe("social");
 
     // Ack wake, then verify 7d cooldown suppresses repeat wake
     await db
@@ -394,8 +393,9 @@ describe("anti-waste proactive engine (proactive.ts)", () => {
       .prepare("SELECT summary, payload_json FROM wake_events WHERE project_id = ? ORDER BY id DESC LIMIT 1")
       .bind(project.id)
       .first()) as { summary: string; payload_json: string };
-    expect(wake.summary).toContain("idle >=12h");
+    expect(wake.summary).toContain("Idle >=12h");
     expect(wake.payload_json).not.toContain("Autonomous Experiment Guardrails");
+    expect(wake.payload_json).not.toContain("red-teamer");
 
     // Strict 72h cooldown suppresses repeat firing even after acking + 24h idle
     await db

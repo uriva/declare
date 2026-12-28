@@ -642,9 +642,8 @@ const checkGoalStagnation = async (
     }
   }
 
-  // Check if last 2 closed experiments failed in the exact same lever
-  let forceRedTeamer = false;
-  let blockedLever: string | null = null;
+  // Note if the last 2 closed experiments didn't scale in the same lever
+  let repeatedLever: string | null = null;
   if (recentClosedExps.length >= 2) {
     const [e1, e2] = recentClosedExps;
     if (
@@ -652,8 +651,7 @@ const checkGoalStagnation = async (
       e2.verdict !== "scale" &&
       e1.lever.trim().toLowerCase() === e2.lever.trim().toLowerCase()
     ) {
-      forceRedTeamer = true;
-      blockedLever = e1.lever;
+      repeatedLever = e1.lever;
     }
   }
 
@@ -685,15 +683,14 @@ const checkGoalStagnation = async (
         trailingAvg: signal.trailingAvg,
         priorAvg: signal.priorAvg,
         pctChange: signal.pctChange,
-        forceRedTeamer,
-        blockedLever,
+        repeatedLever,
       },
       now,
     });
 
-    const rotationNote = forceRedTeamer && blockedLever
-      ? `\n- FORCED ROTATION: The last 2 experiments in lever "${blockedLever}" failed/did not scale. Do NOT repeat "${blockedLever}" — spawn a fresh-context \`red-teamer\` worker and pick an orthogonal lever (distribution, activation, pricing, product loop, or ICP).`
-      : "\n- Spawn a fresh-context `red-teamer` worker if current `# Strategy` assumptions look stuck in a local minimum.";
+    const angleNote = repeatedLever
+      ? `- The last 2 tests in "${repeatedLever}" did not scale — look for a fresh angle outside "${repeatedLever}".`
+      : "- Check primary data outside `# Strategy` (analytics, transcripts, billing, or live web reality) and spawn 2–3 peer workers on `dcl board` if exploring an open-ended bottleneck.";
 
     await wakeProjectAgents(env, project, {
       kind: "goal.stagnant",
@@ -704,14 +701,12 @@ const checkGoalStagnation = async (
         trailingAvg: signal.trailingAvg,
         priorAvg: signal.priorAvg,
         pctChange: signal.pctChange,
-        forceRedTeamer,
-        blockedLever,
+        repeatedLever,
       },
       taskDescription: [
         `Metric "${signal.title}" has flatlined/declined (trailing 7d avg ${signal.trailingAvg} vs prior ${signal.priorAvg}, ${signal.pctChange}%).`,
-        "- Cite >= 2 raw external/reality sources outside `# Strategy` (e.g. user transcripts, PostHog/Stripe funnel breakdown, competitor teardown).",
-        rotationNote.trim(),
-        "- Ship either a falsifiable `kind='experiment'` issue (with baseline, win/kill criteria, and `evalAt`) or a data-backed strategic pivot. No generic brainstorming memos.",
+        angleNote,
+        "- Ship a concrete, falsifiable test or data-backed pivot rather than a brainstorming memo.",
       ].join("\n"),
     });
     return true;
@@ -769,13 +764,13 @@ const checkEmptyPipeline = async (
 
   const reason =
     openGoalIssues.length > 0
-      ? `No active experiments for ${openGoalIssues.length} open Goal issue(s) (idle >=12h)`
-      : `No active experiments for project Goals / Focus (idle >=12h)`;
+      ? `Idle >=12h with ${openGoalIssues.length} open Goal issue(s) and no active experiment`
+      : `Idle >=12h with unmet project Goals / Focus`;
 
   const contextLine =
     openGoalIssues.length > 0
-      ? `This project has ${openGoalIssues.length} open Goal issue(s) (${sampleGoals}), 0 active \`kind='experiment'\` issues, and has been idle for >=12h.`
-      : `This project defines Goals / Focus in its living document, has 0 active \`kind='experiment'\` issues, and has been idle for >=12h.`;
+      ? `This project has ${openGoalIssues.length} open Goal issue(s) (${sampleGoals}) and has been idle for >=12h.`
+      : `This project defines Goals / Focus in its living document and has been idle for >=12h.`;
 
   await wakeProjectAgents(env, project, {
     kind: "explore.empty_pipeline",
@@ -787,7 +782,7 @@ const checkEmptyPipeline = async (
     },
     taskDescription: [
       contextLine,
-      'Identify the single highest-leverage bottleneck blocking the Goal and launch 1 concrete, falsifiable `experiment` issue (`dcl issue open --kind experiment ...`). Default-proactive, opt-out autonomy applies with zero user setup: auto-launch low-blast-radius, reversible, $0-spend tests (`--blast-radius auto`), or propose 1 crisp higher-risk/brand-facing/pricing/paid-spend test (`--blast-radius gated`) with 1-click quick-reply buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less").',
+      'Check live data for the highest-leverage bottleneck blocking the Goal (spawn 2–3 peer workers on `dcl board` if exploring an open-ended angle) and move it forward. Default-proactive, opt-out autonomy applies with zero user setup: run low-blast-radius, reversible, $0-spend tests automatically, or propose 1 crisp higher-risk/brand-facing/pricing/paid-spend test with 1-click quick-reply buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less"). Track it however makes sense (plain issue, Status Page, or optional `--kind experiment`).',
     ].join("\n"),
   });
   return true;
@@ -882,8 +877,8 @@ const checkModelStaleBet = async (
         highRiskBets,
       },
       taskDescription: [
-        `Formal model "${summary.title || "Project model"}" has unresolved gaps or high-risk untested assumptions untouched for >7 days (${gapList}) with no active experiment linked.`,
-        "Design the cheapest falsifiable test or data audit to prove or disprove the riskiest assumption, and open a `kind='experiment'` issue referencing `bottleneckRef`.",
+        `Strategy model "${summary.title || "Project model"}" has unresolved gaps or high-risk untested assumptions untouched for >7 days (${gapList}).`,
+        "Verify or disprove the riskiest assumption using live data or a cheap test, then update the model and strategy with verified facts.",
       ].join("\n"),
     });
     return true;

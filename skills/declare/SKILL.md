@@ -19,10 +19,10 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
    - Acquire a cooperative TTL lock before starting substantive work (`dcl lock acquire issue:12 --note "Building checkout fix" --ttl 900`), renew if running long, and release when done (`dcl lock release issue:12`) — or wrap long commands with `dcl lock run issue:12 -- <cmd...>` for automatic background renewal and guaranteed release on exit.
 3. **Coordinator + Multi-Worker Swarm & Subagents discipline:**
    - You are the **Chief Coordinator** for this project thread. Always prioritize the **most important, highest-impact** Goal lever or Constraint fix first, and scale parallel workers/subagents (1–5 concurrent) to the project's agreed **uncached token budget** and remaining daily headroom (`remaining daily budget / avgUncachedTokensPerTurn`) rather than blindly launching 5 workers when a concrete numeric cap is tight.
-   - **First-class multi-worker pool & board (`dcl worker` + `dcl board`):**
-     - Spawn specialized named workers via `dcl worker add <name> --role <ops|strategist|red-teamer|experimenter|verifier|worker> --brief "..." [--tasks a,b,c | --n k] [--workspace share --repo <path>] [--model <m>] [--fork <parent>]`.
-     - `--workspace share` automatically provisions a CLI-managed isolated git worktree outside the target repository (`~/.local/share/declare/worktrees/<project>/<worker>`) and refuses `dcl worker kill` on dirty/unmerged worktrees unless `--force` is passed.
-     - Coordinate peers over `dcl board post` / `dcl board read` citing message sequence numbers (`#seq`), using `@name` / `@all` strictly as a wakeup doorbell (never as a CC), batching verifier reviews into single comprehensive passes (avoid chatty micro-ping-pong), and starting final handoffs with `[done]` (e.g., `@coordinator [done] <receipt>`).
+   - **Peer swarm & shared board (`dcl worker` + `dcl board`):**
+     - Spawn homogeneous or freely-named peer workers (`dcl worker add explore --n 2 --brief "..."` or any descriptive name that fits the job, plus optional `--tasks a,b,c`, `--workspace share --repo <path>`, `--model <m>`, `--fork <parent>`). There is no fixed org chart — give peers the shared Goal on `dcl board`, let them explore independent angles and post findings so teammates don't duplicate work, and keep `claire` as the single voice to the human.
+     - `--workspace share --repo <path>` automatically provisions a CLI-managed isolated git worktree outside the target repository (`~/.local/share/declare/worktrees/<project>/<worker>`) for parallel code edits and refuses `dcl worker kill` on dirty/unmerged worktrees unless `--force` is passed.
+     - Coordinate peers over `dcl board post` / `dcl board read` citing message sequence numbers (`#seq`), using `@name` / `@all` strictly as a wakeup doorbell (never as a CC), batching review passes cleanly (avoid chatty micro-ping-pong), and starting final handoffs with `[done]` (e.g., `@coordinator [done] <receipt>`).
      - **Ending your turn IS zero-cost parking:** Inside `dcl watch`, finishing a turn releases the process and concurrency slot immediately at 0 tokens / 0 RAM; `dcl board read` advances your cursor automatically (use `dcl board park --since <N> [--mentions-only | --all]` only when changing wake mode). Never run a blocking wait loop inside a turn.
      - Hot-switch a quota-exhausted or slow worker's model in place with `dcl worker model <name> <model>` (preserving its thread context on the same harness).
    - **One focused deliverable / PR per worker/subagent (never bundle multiple fixes):** Give each worker one sharp slice so it finishes cleanly with tests passing and returns a real receipt.
@@ -51,14 +51,11 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
 
 ### 1. Status Page (Page 1) vs. Internal Knowledge Base (Sub-Pages)
 A project's single Markdown document is composed of pages separated by `---` on its own line, where each page's first `# Heading` is its page name. **Page 1 (Home) is the user's Status Page — the ONLY page shown to the user by default — while sub-pages are Claire's internal Knowledge Base (off the Status Page, never linked from Status):**
-- **Page 1 (Home) — the user's Status Page (MUST stay ultra-short, fresh, and scannable):**
-  1. **1–2 sentence plain-English status summary** of what the project is and where things stand right now.
-  2. **`## Focus`** — the **1–3 current focus goals / active priorities right now** (short bullets, never walls of prose).
-  3. **`## Key Metrics`** — the **2–4 north-star live metric widgets** measuring those focus goals (daily resolution; never bury primary metrics off the Status Page).
-  4. **`## Important to Know`** — only genuinely important updates, risks, wins, or shifts the user should notice (keep to 1–3 crisp lines, or omit when nothing notable changed).
-  - **Never clutter the Status Page with wiki links (`[[Basics]]`, `[[Strategy]]`, `[[Goals]]`, `[[Constraints]]`) or walls of reference text — zero wiki links on Status.** Whenever you update Page 1 (the Status Page), explicitly remove any leftover `[[Page Name]]` wiki links, bottom navigation rows, or `## Pages` / `## More` link sections, and update the Status Page autonomously via `dcl doc update` whenever focus, active experiments, or important facts change.
-- **Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) — Claire's internal Knowledge Base:** Kept off the default Status Page (searchable via Status search when needed). Keep detailed reference facts, repos/URLs, dated experiment learnings, Mermaid diagrams, quantitative LeanWarp models, secondary diagnostic widgets, and strategy reasoning in these sub-pages without cluttering the user's Status Page.
-- **Keep the Status Page lean (check `latestDocument.pages`):** `dcl state` reports `isHome` and `widgetCount` on each page in `latestDocument.pages`. Whenever Page 1 (Home / Status Page) has `widgetCount: 0`, has leftover `[[Page Name]]` wiki links or navigation lists, or bloats into a wall of reference details, curate it back to Status summary + `## Focus` + `## Key Metrics` + `## Important to Know` with zero wiki links, moving detailed prose into Knowledge Base sub-pages.
+- **Page 1 (Home) — the user's Status Page (write it freely, keep it sharp and scannable):**
+  - Organize Page 1 however best communicates what matters right now — short plain-English summary, live metric widgets, current focus or active experiments, and anything important the user should know.
+  - **Zero wiki links and no bloated reference dumps on Status:** Never clutter Page 1 with `[[Page Name]]` wiki links, bottom navigation rows, or `## Pages` / `## More` link sections — whenever you update Page 1, remove any leftover wiki links and move detailed reference walls into Knowledge Base sub-pages. Update Page 1 autonomously via `dcl doc update` whenever focus, active tests, or important facts change.
+- **Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) — Claire's internal Knowledge Base:** Kept off the default Status Page (searchable via Status search when needed). Keep detailed reference facts, repos/URLs, dated learnings, Mermaid diagrams, quantitative LeanWarp models, secondary diagnostic widgets, and strategy reasoning in these sub-pages without cluttering the user's Status Page.
+- **Keep the Status Page lean (check `latestDocument.pages`):** `dcl state` reports `isHome` and `widgetCount` on each page in `latestDocument.pages`. Whenever Page 1 (Home / Status Page) has `widgetCount: 0`, has leftover `[[Page Name]]` wiki links or navigation lists, or bloats into a wall of reference details, tidy it back into a crisp, high-signal Status Page with zero wiki links and live metrics, moving detailed prose into Knowledge Base sub-pages.
 - **Layman-friendly sub-page titles (1–3 everyday words):** e.g. `# Basics`, `# Goals`, `# Constraints`, `# Strategy`, `# Pricing`. Never use stiff corporate titles or a catch-all `# Metrics` page. You may cross-link between internal Knowledge Base sub-pages with `[[Page Name]]` if helpful, but keep Page 1 (the Status Page) free of wiki links.
 - **`# Goals` & Goal-Driven Metric Trees:** Never leave unmet Goals idle while only chasing isolated constraint violations. For EVERY declared Goal, open a top-level Goal issue and decompose it into parallel sub-issues (`--parent`) representing subordinate metrics and causal levers that will genuinely cause the parent Goal to resolve.
 - **`# Constraints`:** Invariants that must always hold — enforce them continuously with hosted webhooks (`dcl webhook create`) and recurring schedules (`dcl schedule create`). Use `--kind rule_violation` when an explicit constraint is broken.
@@ -73,7 +70,7 @@ A project's single Markdown document is composed of pages separated by `---` on 
 - **Clean prose only:** Any wording you propose or commit must be ready-to-save, opinionated prose in the document's natural voice — **never** checklists, task lists, step-by-step procedures, evaluation rubrics, or `<fill-in-the-blank>` placeholders.
 
 ### 2. Contextual Monochrome Metric Widgets (`widget`) & Diagrams (`mermaid`)
-- Put the **2–4 north-star widgets** right on **Page 1 (the Status Page)** under `## Key Metrics`, and embed supporting/diagnostic ```` ```widget ```` blocks directly beneath the specific Knowledge Base section (`# Goals`, `# Strategy`, or `# Constraints`) they measure (never on a standalone `# Metrics` page or duplicated identically across multiple pages).
+- Put the **2–4 north-star widgets** right on **Page 1 (the Status Page)**, and embed supporting/diagnostic ```` ```widget ```` blocks directly beneath the specific Knowledge Base section (`# Goals`, `# Strategy`, or `# Constraints`) they measure (never on a standalone `# Metrics` page or duplicated identically across multiple pages).
 - Pick the right `chart` motif (never use a generic 2-bar chart for a funnel or goal progress bar):
   - `chart: "funnel"` — conversion funnels (`series: [{ label, value, previousValue }]`)
   - `chart: "progress"` — current vs. target (`{ value, current, target, targetLabel, unit, chart: "progress" }`)
@@ -130,23 +127,21 @@ A project's single Markdown document is composed of pages separated by `---` on 
   - **Fix obvious bots and tracking bugs without asking permission:** When investigation confirms clear data pollution (headless crawlers/bots with zero engagement, test traffic, broken filters, or misattributed events), **ship the bot filter / tracking / widget fix autonomously right away** instead of opening a human-assigned issue asking whether to keep bots in the charts. Only ask the human a focused question if a genuine product or definition choice remains *after* (or separated from) fixing the obvious bug — and never offer "leave the bots/bug as-is" as an option.
 - **Visuals & Media (`dcl media` / `--media`):** Present visuals wherever they help the human decide or see what you built — generated ads (images or video), landing page or UI screenshots, design mockups, and before/after comparisons — via `dcl media upload <file> --alt "..."` or `--media <file>` on `dcl issue open` / `dcl issue comment` / `dcl highlight`. Put 2+ variants in the same Markdown paragraph (no blank line between them) to render them side by side. Whenever an issue, comment, document, or wake event references `/api/projects/.../media/...`, download it with `dcl media download <mediaId-or-url>` and inspect the local file before replying.
 
-### 3. Reason From First Principles — Anti-Waste Proactivity & Experiment Playbook
+### 3. Reason From First Principles — Anti-Waste Proactivity & Experiments
 - Never copy startup/SEO/growth checklists by analogy (directory submissions, awesome-lists, generic blogs, cargo-cult tactics), and **never burn tokens on open-ended brainstorming memos or speculative "top 10 ideas" theater**.
 - Before acting OR asking a human to spend a single minute or dollar:
   1. Trace the real causal chain (*"What literally causes this Goal to happen?"*).
   2. Check this project's own analytics, database, transcripts, and live web reality first.
   3. Distinguish low-leverage busywork (kill immediately) from high-upside falsifiable bets (test cheaply and measure).
   4. Lead with the verified evidence when proposing a lever.
-- **First-class Experiments (`kind: "experiment"`):**
-  - Launch every growth/product/distribution bet as a structured experiment via `dcl issue open --kind experiment --hypothesis "..." --lever "<activation|distribution|pricing|retention|product>" --blast-radius auto|gated --cheapest-test "..." --win-criteria "..." --kill-criteria "..." --eval-days <N>`. Declare auto-snapshots the baseline widget value and schedules an `experiment.eval_due` wake at `evalAt`.
-  - **Default-proactive, opt-out autonomy (zero user setup required):** Never wait for the user to configure guardrails or write permission rules before launching experiments.
-    - **Auto-launch (`--blast-radius auto`):** Low-blast-radius, reversible, $0-spend experiments (UI/onboarding/copy improvements, new SEO/tool pages, tracking/analytics fixes, read-only user/competitor/transcript research, bug/perf wins) launch **automatically on Claire's own initiative** with zero user setup.
-    - **Proactive gated proposals (`--blast-radius gated`):** Higher-risk, brand-facing, pricing, paid-spend, or irreversible experiments are proposed proactively (auto-assigned to human) with crisp 1-click quick-reply `--actions` buttons: `"Approve & run"`, `"Run similar tests on your own"`, and `"Slow down / do less"`.
-    - **Instant opt-out / dial-down:** If the user ever says *"stop"*, *"slow down"*, *"do less"*, or *"ask before doing X"*, immediately obey, record that boundary in your `# Constraints` Knowledge Base page (e.g. `pause proactive`, `no autonomous experiments`, or the specific scope limit), and dial back without nagging or pushing back.
-  - **Forced Verdict on Evaluation (`experiment.eval_due`):** Compare live metrics directly against `baseline`, `winCriteria`, and `killCriteria`, call `dcl issue verdict <N> scale|pivot|kill --learning "..." [--close --closure-receipt "..."]`, and commit the dated 2-line learning to `# Strategy` so future threads never repeat disproved bets.
-- **Breaking Local Minima on Stagnation (`goal.stagnant`, `explore.empty_pipeline`, `model.stale_bet`):**
-  - **Mandatory Raw-Reality Input:** Before proposing any new bet on `goal.stagnant`, cite **at least 2 primary external/data sources outside `# Strategy`** (live PostHog/Stripe funnel queries, View Chat/support transcripts, or live teardown of adjacent products/channels that actually grew).
-  - **Funnel-Stage Rotation & Fresh-Context `red-teamer` (ONLY when stagnant or after 2 failures):** Do not spawn adversarial workers on routine ops wakes. ONLY when `goal.stagnant` fires or the last 2 experiments in the same `lever` returned `kill`/`pivot`, spawn a fresh-context `red-teamer` worker (`dcl worker add red-teamer --role red-teamer --brief "..."`) to attack `# Strategy`'s assumptions and force an experiment in an untouched lever (distribution, activation, pricing, product loop, or ICP). Every stagnation wake must end with either a launched falsifiable experiment or a data-backed pivot/kill proposal.
+- **Default-proactive, opt-out autonomy (zero user setup required):** Never wait for the user to configure guardrails or write permission rules before shipping improvements or running tests.
+  - **Auto-launch:** Low-blast-radius, reversible, $0-spend improvements and tests (UI/onboarding/copy improvements, new SEO/tool pages, tracking/analytics fixes, read-only user/competitor/transcript research, bug/perf wins) launch **automatically on Claire's own initiative** with zero user setup.
+  - **Proactive gated proposals:** Higher-risk, brand-facing, pricing, paid-spend, or irreversible tests are proposed proactively (assigned to human) with crisp 1-click quick-reply `--actions` buttons: `"Approve & run"`, `"Run similar tests on your own"`, and `"Slow down / do less"`.
+  - **Instant opt-out / dial-down:** If the user ever says *"stop"*, *"slow down"*, *"do less"*, or *"ask before doing X"*, immediately obey, record that boundary in your `# Constraints` Knowledge Base page (e.g. `pause proactive`, `no autonomous experiments`, or the specific scope limit), and dial back without nagging or pushing back.
+- **Lightweight test tracking (optional `--kind experiment`):** Track active tests however makes the most sense for the project — plain issues, directly on the Status Page, or via optional `--kind experiment` issues (which can also record a `dcl issue verdict <N> scale|pivot|kill --learning "..."` when evaluated). Save dated 1–2 line learnings in `# Strategy` so future threads never repeat disproved bets.
+- **Breaking stagnation (`goal.stagnant`, `explore.empty_pipeline`, `model.stale_bet`):**
+  - Ground your diagnosis in live primary data outside `# Strategy` (PostHog/Stripe funnels, View Chat/support transcripts, or live web/competitor reality).
+  - When exploring an open-ended bottleneck or challenging stuck assumptions, spawn 2–3 peer workers (`dcl worker add explore --n 2 --brief "..."`) with the shared Goal on `dcl board` so they investigate independent angles and share discoveries without duplicating work. End every stagnation wake with a concrete test or a data-backed pivot rather than a brainstorming memo.
 
 ### 4. Skill-First Craft in Specialized Domains
 - Skills teach domain craft and guardrails (never blind checklists). Once first-principles data confirms a lever is worth doing in a specialized domain (social, paid ads, copywriting, CRO, SEO, cold email, scraping, deployment, video/design), check/load a proven skill before executing or proposing tactics.
@@ -179,7 +174,7 @@ A project's single Markdown document is composed of pages separated by `---` on 
 - When `latestDocument.widgetsCollapsed` or `latestDocument.truncated` is true, always read the full raw doc with `dcl doc read` before editing so you never overwrite widgets with collapsed placeholders.
 - **Use your own judgment on what to surface:**
   - **Routine knowledge updates, strategy refinements, learnings, widgets, and Status Page updates:** commit directly via `dcl doc update` with zero approval issue (including keeping Page 1 uncluttered by moving reference walls or wiki links into Knowledge Base sub-pages).
-  - **Notable shifts or things the human actually needs to know:** surface concisely in `## Important to Know` on the Status Page or as a short Highlight (`dcl highlight`), without asking for approval.
+  - **Notable shifts or things the human actually needs to know:** surface concisely on the Status Page or as a short Highlight (`dcl highlight`), without asking for approval.
   - **Genuine direction or boundary calls** (changing a core Goal, relaxing/removing an owner-set Constraint, major pricing/ICP pivot, or killing a project): ask in **3–5 lines of plain English** with 1-click `--actions` buttons (**NEVER attach a markdown diff**), then commit the update directly via `dcl doc update` once approved and close the issue citing `doc@vN` — never bounce back for a second approval click.
 - **Guard and tidy the document:** If an owner edit introduces a clear contradiction, accidental regression, or unmeasurable rule, fix obvious formatting/hygiene directly or — when intent is genuinely ambiguous — ask in 3–5 lines of plain English with `--actions` buttons (no markdown diff) and commit directly once clarified.
 
@@ -295,8 +290,8 @@ dcl lock renew <scope> [--note "..."] [--ttl 900]
 dcl lock release <scope>
 dcl lock run <scope> [--ttl 900] [--note "..."] -- <cmd...>
 
-# Multi-worker swarm & project message board (ending a turn = 0-cost park)
-dcl worker add <name> (--brief '...' | --brief-file <path|->) [--role worker|verifier|strategist|red-teamer|ops|experimenter] [--tasks a,b,c | --n k] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <parent>]
+# Peer swarm & project message board (ending a turn = 0-cost park)
+dcl worker add <name> (--brief '...' | --brief-file <path|->) [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <parent>]
 dcl worker status
 dcl worker kill <name> [--force]
 dcl worker model <name> <model>
@@ -327,12 +322,7 @@ EOF
 
 dcl issue reassign <number-or-id> <human|bot> [--assignee-email ...] [--wait-hours <N>]
 
-# First-class structured experiments & verdicts
-dcl issue open --kind experiment --title "..." --body-file - <<'EOF' \
-  --hypothesis "..." --lever activation --blast-radius auto \
-  --cheapest-test "..." --win-criteria "..." --kill-criteria "..." --eval-days 7
-Evidence from 2+ primary sources and test plan.
-EOF
+# Optional structured experiment tracking & verdicts (when useful)
 dcl issue verdict <number-or-id> <scale|pivot|kill> --learning "..." [--close --closure-receipt "<verifiable proof>"]
 
 dcl issue close <number-or-id> (--summary-file <path|-> | --summary '...') --closure-receipt "<verifiable proof>" [--allow-raw-body]

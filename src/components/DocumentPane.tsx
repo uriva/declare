@@ -2,11 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
-  Clock,
   FileAudio,
   FileText,
   Film,
-  FlaskConical,
   History,
   MessageSquare,
   Send,
@@ -30,7 +28,6 @@ import {
   type DocGraph,
   type DocPage,
 } from "../lib/docGraph";
-import { detectTextDirection } from "../lib/bidi";
 import {
   formatFullTimestamp,
   formatTimestamp,
@@ -48,31 +45,6 @@ import { MediaAttachButton } from "./MediaAttachButton";
 import { NextWakeupBadge } from "./NextWakeupBadge";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 import { VoiceInputButton } from "./VoiceInputButton";
-
-export const getActiveExperiments = (issues: Issue[]): Issue[] =>
-  issues
-    .filter((i) => i.status === "open" && i.kind === "experiment")
-    .sort((a, b) => {
-      const evalA = a.experiment?.evalAt ?? Number.POSITIVE_INFINITY;
-      const evalB = b.experiment?.evalAt ?? Number.POSITIVE_INFINITY;
-      if (evalA !== evalB) return evalA - evalB;
-      return b.updatedAt - a.updatedAt;
-    });
-
-export const formatExperimentEvalCountdown = (
-  evalAt: number,
-  now: number,
-): string => {
-  const diffMs = evalAt - now;
-  if (diffMs <= 0) return "Eval due";
-  const mins = Math.floor(diffMs / 60_000);
-  if (mins < 60) return `Eval in ${Math.max(1, mins)}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 48) return `Eval in ${hours}h ${mins % 60}m`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours > 0 ? `Eval in ${days}d ${remHours}h` : `Eval in ${days}d`;
-};
 
 export const getKnowledgeBaseSubPages = (graph: DocGraph): DocPage[] =>
   graph.pages.filter((p) => !p.isHome);
@@ -131,10 +103,6 @@ export const DocumentPane = ({
 
   const openIssues = useMemo(
     () => issues.filter((i) => i.status === "open"),
-    [issues],
-  );
-  const activeExperiments = useMemo(
-    () => getActiveExperiments(issues),
     [issues],
   );
   const graph = useMemo(
@@ -477,138 +445,6 @@ export const DocumentPane = ({
                       }
                     />
                   </MediaGalleryProvider>
-                )}
-
-                {activePage.isHome && activeExperiments.length > 0 && (
-                  <section
-                    aria-label="Active experiments"
-                    className="pt-4 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                        <FlaskConical className="w-3.5 h-3.5" />
-                        <span>Active experiments</span>
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-[10px] text-neutral-600 dark:text-neutral-300 tabular-nums">
-                          {activeExperiments.length}
-                        </span>
-                      </h2>
-                    </div>
-
-                    <div className="space-y-2">
-                      {activeExperiments.map((issue) => {
-                        const exp = issue.experiment;
-                        const primaryText =
-                          issue.title.trim() ||
-                          exp?.hypothesis?.trim() ||
-                          `Experiment #${issue.number}`;
-                        const hypothesisSubtitle =
-                          exp?.hypothesis?.trim() &&
-                          exp.hypothesis.trim() !== primaryText
-                            ? exp.hypothesis.trim()
-                            : null;
-                        const hasEvalAt =
-                          exp?.evalAt != null && Number.isFinite(exp.evalAt);
-                        const evalDue = hasEvalAt && exp.evalAt <= now;
-
-                        return (
-                          <a
-                            key={issue.id}
-                            href={buildIssuePath(projectSlug, issue.number)}
-                            onClick={(e) => {
-                              if (
-                                !e.metaKey &&
-                                !e.ctrlKey &&
-                                !e.shiftKey &&
-                                !e.altKey
-                              ) {
-                                e.preventDefault();
-                                onOpenIssueNumber(issue.number);
-                              }
-                            }}
-                            className="block rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] hover:border-neutral-400 dark:hover:border-neutral-600 px-3.5 py-3 transition-colors cursor-pointer"
-                          >
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  {issue.isUnread && (
-                                    <span
-                                      aria-hidden="true"
-                                      className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
-                                    />
-                                  )}
-                                  <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-500 shrink-0">
-                                    #{issue.number}
-                                  </span>
-                                  <span
-                                    dir={
-                                      detectTextDirection(primaryText) ?? "auto"
-                                    }
-                                    className="text-sm font-medium text-neutral-950 dark:text-white truncate"
-                                  >
-                                    {primaryText}
-                                  </span>
-                                </div>
-                                {hypothesisSubtitle && (
-                                  <p
-                                    dir={
-                                      detectTextDirection(hypothesisSubtitle) ??
-                                      "auto"
-                                    }
-                                    className="text-xs text-neutral-500 dark:text-neutral-400 line-clamp-1 leading-relaxed"
-                                  >
-                                    {hypothesisSubtitle}
-                                  </p>
-                                )}
-                              </div>
-                              <ArrowRight className="w-3.5 h-3.5 text-neutral-400 shrink-0 mt-1" />
-                            </div>
-
-                            {exp && (
-                              <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
-                                {exp.lever && (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200">
-                                    {exp.lever}
-                                  </span>
-                                )}
-                                <span
-                                  title={
-                                    exp.blastRadius === "auto"
-                                      ? "Autonomous experiment"
-                                      : "Gated experiment requiring owner approval"
-                                  }
-                                  className={`inline-flex items-center px-2 py-0.5 rounded-full border ${
-                                    exp.blastRadius === "auto"
-                                      ? "border-emerald-300/80 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/30 dark:text-emerald-300"
-                                      : "border-amber-300/80 bg-amber-50/70 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-300"
-                                  }`}
-                                >
-                                  {exp.blastRadius === "auto"
-                                    ? "Auto"
-                                    : "Gated"}
-                                </span>
-                                {hasEvalAt && (
-                                  <span
-                                    title={`Evaluation scheduled for ${formatFullTimestamp(exp.evalAt)}`}
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${
-                                      evalDue
-                                        ? "bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 font-medium"
-                                        : "text-neutral-500 dark:text-neutral-400"
-                                    }`}
-                                  >
-                                    <Clock className="w-3 h-3" />
-                                    {formatExperimentEvalCountdown(
-                                      exp.evalAt,
-                                      now,
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </a>
-                        );
-                      })}
-                    </div>
-                  </section>
                 )}
               </article>
             ) : null}
