@@ -32,13 +32,22 @@ const mkWake = (
 const stripAnsi = (s: string): string => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
 describe("watch concurrency defaults and flag parsing", () => {
-  it("auto-sizes default concurrency conservatively for constrained VMs vs larger hosts", () => {
+  it("auto-sizes default concurrency dynamically from host RAM and CPUs (1–8)", () => {
     const GiB = 1024 ** 3;
+    expect(computeDefaultWatchConcurrency(0, 4)).toBe(2);
+    expect(computeDefaultWatchConcurrency(Number.NaN, 4)).toBe(2);
     expect(computeDefaultWatchConcurrency(2 * GiB, 2)).toBe(1);
     expect(computeDefaultWatchConcurrency(3 * GiB, 4)).toBe(1);
     expect(computeDefaultWatchConcurrency(8 * GiB, 1)).toBe(1);
     expect(computeDefaultWatchConcurrency(4 * GiB, 2)).toBe(2);
-    expect(computeDefaultWatchConcurrency(16 * GiB, 8)).toBe(2);
+    expect(computeDefaultWatchConcurrency(8 * GiB, 4)).toBe(2);
+    expect(computeDefaultWatchConcurrency(12 * GiB, 6)).toBe(3);
+    expect(computeDefaultWatchConcurrency(16 * GiB, 8)).toBe(4);
+    expect(computeDefaultWatchConcurrency(22 * GiB, 12)).toBe(5);
+    expect(computeDefaultWatchConcurrency(32 * GiB, 12)).toBe(6);
+    expect(computeDefaultWatchConcurrency(64 * GiB, 16)).toBe(8);
+    expect(computeDefaultWatchConcurrency(128 * GiB, 32)).toBe(8);
+    expect(computeDefaultWatchConcurrency(16 * GiB, 0)).toBe(4);
   });
 
   it("resolves explicit flag/env overrides and rejects invalid concurrency values", () => {

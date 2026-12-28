@@ -3538,7 +3538,10 @@ export const computeDefaultWatchConcurrency = (
   if (memGb < 3.5 || (Number.isFinite(cpuCount) && cpuCount > 0 && cpuCount <= 1)) {
     return 1;
   }
-  return 2;
+  const byMem = Math.floor(memGb / 4);
+  const byCpu =
+    Number.isFinite(cpuCount) && cpuCount > 0 ? Math.floor(cpuCount / 2) : byMem;
+  return Math.min(8, Math.max(2, Math.min(byMem, byCpu)));
 };
 
 export const resolveWatchConcurrency = (opts: {
