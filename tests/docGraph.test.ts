@@ -7,6 +7,7 @@ import {
   resolveDocPage,
   rewriteWikiLinks,
   searchDocGraph,
+  stripStatusWikiLinks,
 } from "../src/lib/docGraph";
 import type { Issue } from "../src/types";
 
@@ -327,5 +328,67 @@ Loops back to [[Alpha]].
     expect(nextGraph.pages[0].rawMarkdown).toBe(graph.pages[0].rawMarkdown);
     expect(nextGraph.pages[1].bodyMarkdown).toContain("Reach 100 daily users.");
     expect(nextGraph.pages[2].rawMarkdown).toBe(graph.pages[2].rawMarkdown);
+  });
+
+  it("strips standalone wiki-link nav rows, lists, and sections from Status Home while de-linking inline refs and preserving code", () => {
+    const body = [
+      "Checkout conversion is up 12%.",
+      "",
+      "## Focus",
+      "",
+      "- Ship [[Onboarding|new onboarding]] flow toward [[Goals]]",
+      "- Keep `[[LiteralCode]]` intact",
+      "",
+      "```widget",
+      "// title: Signups",
+      "// ref: [[FencedWidgetRef]]",
+      'main = () => ({ value: "42", chart: "none" })',
+      "```",
+      "",
+      "---",
+      "",
+      "[[Goals]] · [[Strategy]] · [[Constraints]] · [[Basics]]",
+      "",
+      "**See also:** [[Pricing]], [[Funnel]]",
+      "",
+      "## Pages",
+      "",
+      "- [[Goals]] — revenue targets",
+      "- [[Strategy]] — active bets",
+      "",
+      "## More",
+      "",
+      "- [[Basics]]",
+      "- [[Constraints]]",
+    ].join("\n");
+
+    const cleaned = stripStatusWikiLinks(body);
+
+    expect(cleaned).toContain("Checkout conversion is up 12%.");
+    expect(cleaned).toContain("- Ship new onboarding flow toward Goals");
+    expect(cleaned).toContain("- Keep `[[LiteralCode]]` intact");
+    expect(cleaned).toContain("// ref: [[FencedWidgetRef]]");
+
+    expect(cleaned).not.toContain("[[Goals]]");
+    expect(cleaned).not.toContain("[[Strategy]]");
+    expect(cleaned).not.toContain("[[Constraints]]");
+    expect(cleaned).not.toContain("[[Basics]]");
+    expect(cleaned).not.toContain("See also");
+    expect(cleaned).not.toContain("## Pages");
+    expect(cleaned).not.toContain("revenue targets");
+    expect(cleaned).not.toContain("## More");
+    expect(cleaned).not.toContain("---");
+  });
+
+  it("keeps ordinary headings intact when no wiki links were removed beneath them", () => {
+    const body = [
+      "All systems healthy.",
+      "",
+      "## Important to Know",
+      "",
+      "- Checkout webhook recovered cleanly.",
+    ].join("\n");
+
+    expect(stripStatusWikiLinks(body)).toBe(body);
   });
 });

@@ -188,7 +188,7 @@ describe("DocumentPane Status Page helpers", () => {
 });
 
 describe("DocumentPane Status Page rendering", () => {
-  it("hides the top wiki switcher and collapses the knowledge base by default on Status Home", () => {
+  it("hides the top wiki switcher and omits the bottom Knowledge base wiki links on Status Home", () => {
     const html = renderPane({ sharedFiles: [SHARED_FILE] });
 
     // No prominent top wiki Pages switcher
@@ -198,12 +198,65 @@ describe("DocumentPane Status Page rendering", () => {
     expect(html).toContain("Checkout conversion is up 12% this week.");
     // Active experiments strip is hidden when there are 0 open experiments
     expect(html).not.toContain("Active experiments");
-    // Knowledge base disclosure is rendered collapsed at the bottom
-    expect(html).toContain("Knowledge base (2 pages)");
-    expect(html).toContain('aria-expanded="false"');
-    // Sub-page contents/titles are not expanded by default
+    // Zero Knowledge base / wiki links section at the bottom of Status Home
+    expect(html).not.toContain("Knowledge base");
     expect(html).not.toContain("Reach 100 paid customers");
-    expect(html).not.toContain("Brand Voice");
+    // Quiet Shared Files footer remains accessible when shared files exist
+    expect(html).toContain("Shared");
+    expect(html).toContain("Brand Voice");
+  });
+
+  it("strips trailing wiki-link rows/sections and disables clickable wiki links on Status Home while preserving them on sub-pages", () => {
+    const docWithHomeWikiLinks = `# Acme Status
+
+Checkout conversion is up 12%.
+
+## Focus
+
+- Improve [[Onboarding|new onboarding]] flow to hit [[Goals]]
+
+[[Goals]] · [[Strategy]] · [[Constraints]] · [[Basics]]
+
+## Pages
+
+- [[Goals]] — Reach 100 paid customers
+- [[Strategy]] — Organic search and onboarding
+
+---
+
+# Goals
+
+- Reach 100 paid customers — see [[Strategy]]
+
+---
+
+# Strategy
+
+- Focus on organic search and onboarding conversion
+`;
+
+    const homeHtml = renderPane({
+      versions: [makeVersion(docWithHomeWikiLinks)],
+    });
+
+    // Inline wiki links are rendered as plain text (no clickable doc-link buttons)
+    expect(homeHtml).toContain("Improve new onboarding flow to hit Goals");
+    expect(homeHtml).not.toContain("Go to ");
+    expect(homeHtml).not.toContain("Page not found:");
+    // Trailing wiki nav row and ## Pages directory section are stripped
+    expect(homeHtml).not.toContain("Constraints");
+    expect(homeHtml).not.toContain("Basics");
+    expect(homeHtml).not.toContain("## Pages");
+    expect(homeHtml).not.toContain("Reach 100 paid customers");
+    expect(homeHtml).not.toContain("Knowledge base");
+
+    // Sub-pages still resolve clickable wiki links normally
+    const subPageHtml = renderPane({
+      versions: [makeVersion(docWithHomeWikiLinks)],
+      activePageId: "goals",
+    });
+    expect(subPageHtml).toContain("Back to Status");
+    expect(subPageHtml).toContain("Go to Strategy");
   });
 
   it("renders the compact Active Experiments strip on Status Home when open experiments exist", () => {
@@ -268,7 +321,7 @@ describe("DocumentPane Status Page rendering", () => {
     expect(html).not.toContain("Active experiments");
   });
 
-  it("omits the Knowledge base disclosure on single-page Status docs", () => {
+  it("omits Shared footer and Knowledge base on single-page Status docs without shared files", () => {
     const html = renderPane({
       versions: [makeVersion(SINGLE_PAGE_DOC)],
       sharedFiles: [],
@@ -277,5 +330,6 @@ describe("DocumentPane Status Page rendering", () => {
     expect(html).toContain("Acme Status");
     expect(html).not.toContain("Knowledge base");
     expect(html).not.toContain("Active experiments");
+    expect(html).not.toContain("Shared");
   });
 });

@@ -174,6 +174,8 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).toContain("## Key Metrics");
     expect(prompt).toContain("## Important to Know");
     expect(prompt).toContain("Never clutter the Status Page with wiki links");
+    expect(prompt).toContain("zero wiki links on Status");
+    expect(prompt).toContain("remove any leftover `[[Page Name]]` links");
     expect(prompt).toContain("internal Knowledge Base");
     expect(prompt).toContain("NEVER ask the owner to approve knowledge-base diffs");
     expect(prompt).toContain("dcl doc update --base-version <N>");
@@ -188,6 +190,8 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(skillMd).toContain("Status Page");
     expect(skillMd).toContain("## Important to Know");
     expect(skillMd).toContain("Never clutter the Status Page with wiki links");
+    expect(skillMd).toContain("zero wiki links on Status");
+    expect(skillMd).toContain("explicitly remove any leftover `[[Page Name]]` wiki links");
     expect(skillMd).toContain("internal Knowledge Base");
     expect(skillMd).toContain(
       "Autonomous Status Page & Knowledge Base — Never Ask for Diff Approvals",

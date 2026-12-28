@@ -140,6 +140,219 @@ export const rewriteWikiLinks = (markdown: string): string => {
     .join("");
 };
 
+const WIKI_NAV_LABEL_PREFIX_RE =
+  /^(?:see\s+also|more(?:\s+pages)?|other\s+pages|related(?:\s+pages)?|pages|wiki|links|knowledge(?:\s+base)?|reference|details|full\s+details|deep\s+dive|read\s+more|explore|jump\s+to|index|docs?|documentation|sections?)\s*:?\s*/i;
+
+const WIKI_NAV_HEADING_RE =
+  /^(?:see\s+also|more(?:\s+pages)?|other\s+pages|related(?:\s+pages)?|pages|wiki|links|knowledge(?:\s+base)?|reference|details|full\s+details|deep\s+dive|read\s+more|explore|index|docs?|documentation|sections?)$/i;
+
+const deLinkInlineOutsideCode = (line: string): string => {
+  const segments = line.split(/(`[^`\n]+`)/g);
+  return segments
+    .map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+      return seg.replace(
+        WIKI_LINK_RE,
+        (_full, target: string, alias?: string) => (alias ?? target).trim(),
+      );
+    })
+    .join("");
+};
+
+const isPureWikiNavLine = (line: string): boolean => {
+  const withoutCode = line.replace(/`[^`\n]+`/g, "");
+  if (!/\[\[[^\]|\n]+?(?:\|[^\]\n]+?)?\]\]/.test(withoutCode)) return false;
+  let s = withoutCode
+    .trim()
+    .replace(/^(?:>\s*)+/, "")
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+    .replace(/[*_~]+/g, "")
+    .trim();
+  s = s.replace(WIKI_NAV_LABEL_PREFIX_RE, "").trim();
+  const remainder = s
+    .replace(WIKI_LINK_RE, " ")
+    .replace(/\b(?:and|or)\b/gi, " ")
+    .replace(/[\s·•|,;/–—\-:→↗()[\]&.]+/g, "")
+    .trim();
+  return remainder.length === 0;
+};
+
+const isWikiDirectoryBullet = (line: string): boolean => {
+  const withoutCode = line.replace(/`[^`\n]+`/g, "").trim();
+  return /^(?:[-*+]|\d+[.)])\s+(?:\*{1,2}|_{1,2})?\[\[[^\]|\n]+?(?:\|[^\]\n]+?)?\]\]/.test(
+    withoutCode,
+  );
+};
+
+/**
+ * Cleans Status Home markdown for display by removing standalone wiki-link
+ * navigation rows/lists/sections (e.g. `[[Goals]] · [[Strategy]]`,
+ * `See also: [[...]]`, `- [[Basics]]`, `## More` / `## Pages` followed only by
+ * wiki links) and converting any remaining inline `[[Page|label]]` -> `label`
+ * and `[[Page]]` -> `Page`, while leaving fenced code blocks and inline code
+ * completely untouched.
+ */
+export const stripStatusWikiLinks = (markdown: string): string => {
+  if (!markdown) return "";
+  const rawLines = markdown.replace(/\r\n/g, "\n").split("\n");
+
+  interface AnnotatedLine {
+    text: string;
+    inFence: boolean;
+    headingLevel: number | null;
+    headingTitle: string;
+    isBlank: boolean;
+    isHr: boolean;
+    removed: boolean;
+    removedBecauseWiki: boolean;
+  }
+
+  let activeFence: { char: string; len: number } | null = null;
+  const annotated: AnnotatedLine[] = rawLines.map((text) => {
+    const trimmed = text.trim();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    let inFence = Boolean(activeFence);
+    if (fenceMatch) {
+      const char = fenceMatch[1][0];
+      const len = fenceMatch[1].length;
+      if (!activeFence) {
+        activeFence = { char, len };
+        inFence = true;
+      } else if (activeFence.char === char && len >= activeFence.len) {
+        activeFence = null;
+        inFence = true;
+      }
+    }
+
+    if (inFence) {
+      return {
+        text,
+        inFence: true,
+        headingLevel: null,
+        headingTitle: "",
+        isBlank: false,
+        isHr: false,
+        removed: false,
+        removedBecauseWiki: false,
+      };
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    const headingLevel = headingMatch ? headingMatch[1].length : null;
+    const headingTitle = headingMatch
+      ? headingMatch[2].replace(/[*_~`]+/g, "").trim()
+      : "";
+    const isBlank = trimmed === "";
+    const isHr = !isBlank && HR_RE.test(trimmed);
+    const pureWiki = !isBlank && !isHr && isPureWikiNavLine(text);
+
+    return {
+      text,
+      inFence: false,
+      headingLevel,
+      headingTitle,
+      isBlank,
+      isHr,
+      removed: pureWiki,
+      removedBecauseWiki: pureWiki,
+    };
+  });
+
+  // Pass 2: Collapse headings whose bodies consisted solely of wiki-link navigation
+  for (let i = annotated.length - 1; i >= 0; i -= 1) {
+    const row = annotated[i];
+    if (row.inFence || row.headingLevel == null || row.removed) continue;
+
+    let end = annotated.length;
+    for (let j = i + 1; j < annotated.length; j += 1) {
+      const next = annotated[j];
+      if (
+        !next.inFence &&
+        next.headingLevel != null &&
+        next.headingLevel <= row.headingLevel
+      ) {
+        end = j;
+        break;
+      }
+    }
+
+    let hasRemovedWiki = false;
+    let allRemovedOrEmpty = true;
+    let hasWikiBullet = false;
+    let allRemainingAreWikiBullets = true;
+
+    for (let k = i + 1; k < end; k += 1) {
+      const item = annotated[k];
+      if (item.removedBecauseWiki) hasRemovedWiki = true;
+      if (!item.isBlank && !item.isHr && !item.removed) {
+        allRemovedOrEmpty = false;
+        if (!item.inFence && isWikiDirectoryBullet(item.text)) {
+          hasWikiBullet = true;
+        } else {
+          allRemainingAreWikiBullets = false;
+        }
+      }
+    }
+
+    const isEmptyFromWikiRemoval = allRemovedOrEmpty && hasRemovedWiki;
+    const isNavDirectorySection =
+      WIKI_NAV_HEADING_RE.test(row.headingTitle) &&
+      allRemainingAreWikiBullets &&
+      (hasWikiBullet || hasRemovedWiki);
+
+    if (isEmptyFromWikiRemoval || isNavDirectorySection) {
+      row.removed = true;
+      row.removedBecauseWiki = true;
+      for (let k = i + 1; k < end; k += 1) {
+        if (!annotated[k].isBlank) {
+          annotated[k].removed = true;
+          annotated[k].removedBecauseWiki = true;
+        }
+      }
+    }
+  }
+
+  // Pass 3: Drop horizontal rules orphaned directly before removed wiki-link blocks
+  for (let i = 0; i < annotated.length; i += 1) {
+    const row = annotated[i];
+    if (row.removed || !row.isHr) continue;
+    let sawRemovedWiki = false;
+    let hitKeptContent = false;
+    for (let k = i + 1; k < annotated.length; k += 1) {
+      const next = annotated[k];
+      if (next.removedBecauseWiki) {
+        sawRemovedWiki = true;
+        continue;
+      }
+      if (next.removed || next.isBlank) continue;
+      if (!next.inFence && (next.headingLevel != null || next.isHr)) break;
+      hitKeptContent = true;
+      break;
+    }
+    if (sawRemovedWiki && !hitKeptContent) {
+      row.removed = true;
+    }
+  }
+
+  // Pass 4: Collect kept lines, de-link inline wiki syntax outside code, and tidy blank runs
+  const kept: Array<{ text: string; inFence: boolean; isBlank: boolean }> = [];
+  for (const row of annotated) {
+    if (row.removed) continue;
+    const text = row.inFence ? row.text : deLinkInlineOutsideCode(row.text);
+    const isBlank = !row.inFence && text.trim() === "";
+    if (isBlank && kept.length > 0 && kept[kept.length - 1].isBlank) {
+      continue;
+    }
+    kept.push({ text, inFence: row.inFence, isBlank });
+  }
+
+  while (kept.length > 0 && kept[0].isBlank) kept.shift();
+  while (kept.length > 0 && kept[kept.length - 1].isBlank) kept.pop();
+
+  return kept.map((k) => k.text).join("\n");
+};
+
 const normalizeForMatch = (s: string): string =>
   stripMarkdownInline(s).toLowerCase().replace(/\s+/g, " ").trim();
 

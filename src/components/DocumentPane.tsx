@@ -2,9 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
-  BookOpen,
-  ChevronDown,
-  ChevronRight,
   Clock,
   FileAudio,
   FileText,
@@ -29,6 +26,7 @@ import {
   parseDocGraph,
   resolveDocPage,
   searchDocGraph,
+  stripStatusWikiLinks,
   type DocGraph,
   type DocPage,
 } from "../lib/docGraph";
@@ -78,6 +76,8 @@ export const formatExperimentEvalCountdown = (
 
 export const getKnowledgeBaseSubPages = (graph: DocGraph): DocPage[] =>
   graph.pages.filter((p) => !p.isHome);
+
+export { stripStatusWikiLinks };
 
 interface DocumentPaneProps {
   projectId: string;
@@ -141,9 +141,7 @@ export const DocumentPane = ({
     () => parseDocGraph(latestContent, openIssues),
     [latestContent, openIssues],
   );
-  const subPages = useMemo(() => getKnowledgeBaseSubPages(graph), [graph]);
 
-  const [showKnowledgeBase, setShowKnowledgeBase] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [selectedVerIdx, setSelectedVerIdx] = useState(0);
@@ -176,7 +174,6 @@ export const DocumentPane = ({
   );
 
   useEffect(() => {
-    setShowKnowledgeBase(false);
     setSearchQuery("");
     setChatInput("");
     setChatAttachments([]);
@@ -229,7 +226,6 @@ export const DocumentPane = ({
 
   const navigateToPage = (page: DocPage, push = true) => {
     setSearchQuery("");
-    setShowKnowledgeBase(false);
     onSelectPageId?.(page.isHome ? null : page.id, push);
   };
 
@@ -271,6 +267,13 @@ export const DocumentPane = ({
     if (!searchQuery.trim()) return null;
     return searchDocGraph(graph, searchQuery);
   }, [graph, searchQuery]);
+
+  const renderedBodyMarkdown = useMemo(() => {
+    if (!activePage?.bodyMarkdown) return "";
+    return activePage.isHome
+      ? stripStatusWikiLinks(activePage.bodyMarkdown)
+      : activePage.bodyMarkdown;
+  }, [activePage?.bodyMarkdown, activePage?.isHome]);
 
   const selectedVersion = versions[selectedVerIdx] ?? latest;
   const previousVersion = versions[selectedVerIdx + 1] ?? null;
@@ -455,18 +458,22 @@ export const DocumentPane = ({
                   </div>
                 )}
 
-                {activePage.bodyMarkdown && (
+                {renderedBodyMarkdown && (
                   <MediaGalleryProvider resetKey={activePage.id}>
                     <Markdown
-                      content={activePage.bodyMarkdown}
+                      content={renderedBodyMarkdown}
                       size="doc"
                       projectId={projectId}
                       projectSlug={projectSlug}
                       issues={issues}
                       onOpenIssueNumber={onOpenIssueNumber}
-                      onDocLinkClick={handleDocLinkJump}
-                      canResolveDocLink={(target) =>
-                        Boolean(resolveDocPage(graph, target))
+                      onDocLinkClick={
+                        activePage.isHome ? undefined : handleDocLinkJump
+                      }
+                      canResolveDocLink={
+                        activePage.isHome
+                          ? undefined
+                          : (target) => Boolean(resolveDocPage(graph, target))
                       }
                     />
                   </MediaGalleryProvider>
@@ -806,98 +813,7 @@ export const DocumentPane = ({
               </div>
             )}
 
-          {!searchResults && subPages.length > 0 && (
-            <div className="mt-10 pt-4 border-t border-neutral-100 dark:border-neutral-800/80">
-              <button
-                type="button"
-                onClick={() => setShowKnowledgeBase((v) => !v)}
-                aria-expanded={showKnowledgeBase}
-                className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 transition-colors cursor-pointer"
-              >
-                <BookOpen className="w-3.5 h-3.5 opacity-75 shrink-0" />
-                <span>
-                  Knowledge base ({subPages.length}{" "}
-                  {subPages.length === 1 ? "page" : "pages"})
-                </span>
-                {showKnowledgeBase ? (
-                  <ChevronDown className="w-3.5 h-3.5 opacity-70" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 opacity-70" />
-                )}
-              </button>
-
-              {showKnowledgeBase && (
-                <div className="mt-3 space-y-3">
-                  <div className="space-y-1.5">
-                    {subPages.map((p) => {
-                      const isCurrent = p.id === activePage?.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => navigateToPage(p, true)}
-                          className={`w-full text-left rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                            isCurrent
-                              ? "border-neutral-300 dark:border-neutral-700 bg-neutral-100/80 dark:bg-neutral-800/80 text-neutral-950 dark:text-white"
-                              : "border-neutral-200/80 dark:border-neutral-800/80 bg-neutral-50/40 dark:bg-[#111111]/60 hover:border-neutral-400 dark:hover:border-neutral-600 text-neutral-800 dark:text-neutral-200"
-                          }`}
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <FileText className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
-                              <span className="text-xs font-medium truncate">
-                                {p.title || "Untitled"}
-                              </span>
-                            </div>
-                            {p.summary && (
-                              <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-1 pl-5.5">
-                                {p.summary}
-                              </p>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {p.issues.length > 0 && (
-                              <span
-                                title={`${p.issues.length} open ${p.issues.length === 1 ? "issue" : "issues"}`}
-                                className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono text-neutral-600 dark:text-neutral-300 tabular-nums"
-                              >
-                                {p.issues.length}
-                              </span>
-                            )}
-                            <ArrowRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {sharedFiles.length > 0 && (
-                    <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
-                      <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                        Shared files
-                      </span>
-                      {sharedFiles.map((sf) => (
-                        <button
-                          key={sf.id}
-                          type="button"
-                          onClick={() => onOpenSharedFile?.(sf.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors cursor-pointer"
-                        >
-                          <FileText className="w-3 h-3 opacity-60 shrink-0" />
-                          <span>{sf.title}</span>
-                          <span className="font-mono text-[10px] opacity-60">
-                            v{sf.version}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {!searchResults && subPages.length === 0 && sharedFiles.length > 0 && (
+          {!searchResults && sharedFiles.length > 0 && (
             <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
               <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
                 Shared
