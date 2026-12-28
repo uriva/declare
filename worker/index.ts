@@ -105,6 +105,10 @@ import {
   wakeProjectAgents,
 } from "./lib/orchestrator";
 import {
+  listBoardMessages,
+  listProjectAgents,
+} from "./lib/swarm";
+import {
   connectSharedFileToProject,
   createSharedFile,
   deleteSharedFile,
@@ -1674,6 +1678,8 @@ app.get("/api/projects/:id", async (c) => {
     usage,
     issueUsage,
     sharedFiles,
+    agents,
+    boardResult,
   ] = await Promise.all([
     getDocVersions(c.env.DB, project.id),
     getIssuesWithComments(c.env.DB, project.id, actorEmail),
@@ -1691,6 +1697,8 @@ app.get("/api/projects/:id", async (c) => {
     getProjectUsageSummary(c.env.DB, project.id),
     getProjectIssueUsage(c.env.DB, project.id),
     listProjectSharedFiles(c.env.DB, project.id),
+    listProjectAgents(c.env.DB, project.id),
+    listBoardMessages(c.env.DB, project.id, { limit: 50 }),
   ]);
 
   const hydratedIssues = issues.map((issue) => {
@@ -1757,6 +1765,9 @@ app.get("/api/projects/:id", async (c) => {
     scheduledWakeups,
     latestWakeEventId,
     usage,
+    agents,
+    boardMessages: boardResult.messages,
+    latestBoardSeq: boardResult.latestSeq,
   };
   return c.json(detail);
 });

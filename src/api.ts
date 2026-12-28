@@ -4,6 +4,7 @@ import type {
   ApiTokenScope,
   AssignedIssueSummary,
   BillingStatus,
+  BoardMessage,
   DocVersion,
   HighlightFeedItem,
   Issue,
@@ -11,7 +12,9 @@ import type {
   ModelResult,
   OAuthTokenAuthMethod,
   Project,
+  ProjectAgent,
   ProjectDetail,
+  ProjectLiveDelta,
   ProjectLock,
   ProjectMedia,
   ProjectMember,
@@ -221,6 +224,78 @@ export const api = {
       body: JSON.stringify(input),
     }),
   getProject: (id: string) => request<ProjectDetail>(`/api/projects/${id}`),
+  fetchProjectLive: (
+    projectId: string,
+    opts?: { sinceEventId?: string | null; sinceBoardSeq?: number | null },
+  ) => {
+    const qs = new URLSearchParams();
+    if (opts?.sinceEventId) qs.set("sinceEventId", opts.sinceEventId);
+    if (
+      typeof opts?.sinceBoardSeq === "number" &&
+      Number.isFinite(opts.sinceBoardSeq) &&
+      opts.sinceBoardSeq >= 0
+    ) {
+      qs.set("sinceBoardSeq", String(Math.floor(opts.sinceBoardSeq)));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ProjectLiveDelta>(
+      `/api/projects/${encodeURIComponent(projectId)}/live${suffix}`,
+    );
+  },
+  fetchProjectAgents: (projectId: string) =>
+    request<{ agents: ProjectAgent[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/agents`,
+    ),
+  controlProjectAgent: (
+    projectId: string,
+    name: string,
+    input: { action: "cancel" | "kill" | "switch_model"; model?: string },
+  ) =>
+    request<{ ok?: boolean; agent?: ProjectAgent; controlId?: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(name)}/control`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+  fetchProjectBoard: (
+    projectId: string,
+    opts?: {
+      since?: number;
+      seqs?: number[];
+      channel?: string;
+      limit?: number;
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (typeof opts?.since === "number" && Number.isFinite(opts.since)) {
+      qs.set("since", String(Math.floor(opts.since)));
+    }
+    if (opts?.seqs && opts.seqs.length > 0) {
+      qs.set("seqs", opts.seqs.join(","));
+    }
+    if (opts?.channel) qs.set("channel", opts.channel);
+    if (typeof opts?.limit === "number" && Number.isFinite(opts.limit)) {
+      qs.set("limit", String(Math.floor(opts.limit)));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{
+      messages: BoardMessage[];
+      head?: number;
+      latestSeq?: number;
+    }>(`/api/projects/${encodeURIComponent(projectId)}/board${suffix}`);
+  },
+  postProjectBoard: (
+    projectId: string,
+    input: { text: string; channel?: string; issueNumber?: number | null },
+  ) =>
+    request<{ message: BoardMessage; wokenAgents?: string[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/board`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
   renameProject: (projectId: string, name: string) =>
     request<{ project: Project; changed?: boolean }>(
       `/api/projects/${projectId}`,
@@ -694,3 +769,9 @@ export const api = {
       body: JSON.stringify(wake ? { projectIds, wake: true } : { projectIds }),
     }),
 };
+
+export const fetchProjectLive = api.fetchProjectLive;
+export const fetchProjectAgents = api.fetchProjectAgents;
+export const controlProjectAgent = api.controlProjectAgent;
+export const fetchProjectBoard = api.fetchProjectBoard;
+export const postProjectBoard = api.postProjectBoard;

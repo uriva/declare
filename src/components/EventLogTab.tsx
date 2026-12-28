@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, Link2, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, Link2, Sparkles, Users } from "lucide-react";
 import type {
   AgentRun,
+  BoardMessage,
   LedgerEvent,
+  ProjectAgent,
   ProjectHighlight,
   ProjectMovieHighlights,
   ProjectUsageSummary,
@@ -19,17 +21,37 @@ import {
 import { resolveBeatTone, type HighlightTone } from "../lib/highlightsFeed";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
 import { buildLogEventUrl } from "../lib/urls";
+import { SwarmPanel } from "./SwarmPanel";
 import { TokenUsageGraph } from "./TokenUsageGraph";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 
+export type EventLogSubView = "events" | "swarm";
+
 interface EventLogTabProps {
+  projectId?: string;
   projectSlug: string;
   events: LedgerEvent[];
   runs?: AgentRun[];
+  agents?: ProjectAgent[];
+  boardMessages?: BoardMessage[];
+  latestBoardSeq?: number;
+  isProjectAdmin?: boolean;
   highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
   usage?: ProjectUsageSummary | null;
   focusEventId?: string | null;
+  subView?: EventLogSubView;
+  onSubViewChange?: (view: EventLogSubView) => void;
+  onControlAgent?: (
+    name: string,
+    input: { action: "cancel" | "kill" | "switch_model"; model?: string },
+  ) => Promise<void>;
+  onPostBoardMessage?: (input: {
+    text: string;
+    channel?: string;
+    issueNumber?: number;
+  }) => Promise<void>;
+  onOpenIssueNumber?: (issueNumber: number) => void;
   onCopyEventLink?: (eventId: string) => void;
 }
 
@@ -95,15 +117,33 @@ const formatElapsed = (ms: number) => {
 };
 
 export const EventLogTab = ({
+  projectId = "",
   projectSlug,
   events,
   runs = [],
+  agents = [],
+  boardMessages = [],
+  latestBoardSeq = 0,
+  isProjectAdmin = false,
   highlights = [],
   movieHighlights = [],
   usage = null,
   focusEventId = null,
+  subView: controlledSubView,
+  onSubViewChange,
+  onControlAgent,
+  onPostBoardMessage,
+  onOpenIssueNumber,
   onCopyEventLink,
 }: EventLogTabProps) => {
+  const [internalSubView, setInternalSubView] =
+    useState<EventLogSubView>("events");
+  const subView = controlledSubView ?? internalSubView;
+  const setSubView = (next: EventLogSubView) => {
+    setInternalSubView(next);
+    onSubViewChange?.(next);
+  };
+
   const [query, setQuery] = useState("");
   const [onlyHighlights, setOnlyHighlights] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -112,6 +152,16 @@ export const EventLogTab = ({
   const copyTimerRef = useRef<number | null>(null);
   const lastFocusedEventIdRef = useRef<string | null>(null);
   const running = runs.filter((r) => isRunActive(r, now));
+  const liveAgentsCount = useMemo(
+    () => agents.filter((a) => a.state !== "killed").length,
+    [agents],
+  );
+  const workingAgentsCount = useMemo(
+    () => agents.filter((a) => a.state === "working").length,
+    [agents],
+  );
+  const swarmBadgeCount =
+    liveAgentsCount > 0 ? liveAgentsCount : boardMessages.length;
 
   useEffect(() => {
     return () => {
@@ -164,6 +214,7 @@ export const EventLogTab = ({
     if (lastFocusedEventIdRef.current === focusEventId) return;
     if (!events.some((e) => e.id === focusEventId)) return;
     lastFocusedEventIdRef.current = focusEventId;
+    setSubView("events");
     setQuery("");
     setOnlyHighlights(false);
     setExpandedId(focusEventId);
@@ -207,54 +258,121 @@ export const EventLogTab = ({
   return (
     <div className="flex flex-col h-full min-w-0 overflow-x-hidden">
       <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 min-h-[52px] py-2.5 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-            <ToolbarSearchInput
-              value={query}
-              onChange={setQuery}
-              placeholder="Search log… (/)"
-              ariaLabel="Search log"
-              className="flex-1 min-w-0 sm:flex-none"
-            />
-            {highlightedCount > 0 && (
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setOnlyHighlights(false)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
-                    !onlyHighlights
-                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                  }`}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOnlyHighlights(true)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
-                    onlyHighlights
-                      ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                  }`}
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>Highlights</span>
-                  <span className="font-mono text-[11px] opacity-75">
-                    {highlightedCount}
+        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 min-h-[52px] py-2.5 flex items-center justify-between gap-2 sm:gap-4 flex-wrap">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 flex-wrap">
+            {/* Events | Swarm segmented toggle */}
+            <div
+              role="tablist"
+              aria-label="Log view"
+              className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616] shrink-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subView === "events"}
+                onClick={() => setSubView("events")}
+                className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                  subView === "events"
+                    ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                    : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                }`}
+              >
+                Events
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subView === "swarm"}
+                onClick={() => setSubView("swarm")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                  subView === "swarm"
+                    ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                    : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                }`}
+              >
+                {workingAgentsCount > 0 ? (
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                  />
+                ) : (
+                  <Users className="w-3 h-3 shrink-0" />
+                )}
+                <span>Swarm</span>
+                {swarmBadgeCount > 0 && (
+                  <span className="font-mono text-[11px] opacity-75 tabular-nums">
+                    {swarmBadgeCount}
                   </span>
-                </button>
-              </div>
+                )}
+              </button>
+            </div>
+
+            {subView === "events" && (
+              <>
+                <ToolbarSearchInput
+                  value={query}
+                  onChange={setQuery}
+                  placeholder="Search log… (/)"
+                  ariaLabel="Search log"
+                  className="flex-1 min-w-0 sm:flex-none"
+                />
+                {highlightedCount > 0 && (
+                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616] shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setOnlyHighlights(false)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                        !onlyHighlights
+                          ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                          : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                      }`}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyHighlights(true)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer ${
+                        onlyHighlights
+                          ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                          : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Highlights</span>
+                      <span className="font-mono text-[11px] opacity-75">
+                        {highlightedCount}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
           <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
-            {normalizedQuery || onlyHighlights
-              ? `${filtered.length} / ${events.length} events`
-              : `${events.length} events`}
+            {subView === "swarm"
+              ? `${liveAgentsCount} ${liveAgentsCount === 1 ? "worker" : "workers"} · ${boardMessages.length} ${boardMessages.length === 1 ? "post" : "posts"}`
+              : normalizedQuery || onlyHighlights
+                ? `${filtered.length} / ${events.length} events`
+                : `${events.length} events`}
           </span>
         </div>
       </div>
 
+      {subView === "swarm" ? (
+        <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
+          <SwarmPanel
+            projectId={projectId}
+            agents={agents}
+            boardMessages={boardMessages}
+            latestBoardSeq={latestBoardSeq}
+            isProjectAdmin={isProjectAdmin}
+            onControlAgent={onControlAgent}
+            onPostBoardMessage={onPostBoardMessage}
+            onOpenIssueNumber={onOpenIssueNumber}
+          />
+        </div>
+      ) : (
       <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
         {usage && usage.allTime.totalTokens > 0 && (
           <div className="border-b border-neutral-100 dark:border-neutral-800/80">
@@ -463,6 +581,7 @@ export const EventLogTab = ({
           })}
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -1,5 +1,11 @@
 import type { Context, Hono } from "hono";
 import type {
+  AgentControlAction,
+  AgentErrorKind,
+  AgentRole,
+  AgentState,
+  AgentWakeMode,
+  AgentWorkspaceMode,
   ApiTokenScope,
   AssigneeType,
   IssueKind,
@@ -69,6 +75,7 @@ import {
   addIssueComment,
   appendEvent,
   appendVaultAccessLog,
+  autoSnapshotExperimentBaseline,
   buildMovieMaterialDigest,
   closeIssueByAgent,
   commitDocVersion,
@@ -91,11 +98,24 @@ import {
   openIssue,
   reassignIssue,
   reconcileWorkerRunsOnFinishCycle,
+  recordExperimentVerdict,
   resolveNotificationTargetEmail,
+  sanitizeExperimentSpec,
   saveProjectMovieHighlights,
   touchIssueWorkerRun,
   updateClaireRunStep,
 } from "./store";
+import {
+  ackAgentWakeEvents,
+  controlProjectAgent,
+  createProjectAgents,
+  getProjectLiveDelta,
+  heartbeatProjectAgent,
+  listBoardMessages,
+  listProjectAgents,
+  parkProjectAgent,
+  postBoardMessage,
+} from "./swarm";
 import {
   extractReferencedSecretNames,
   refreshStoredOAuthSecret,
@@ -153,9 +173,31 @@ const parseOptionalNumber = (raw: unknown): number | undefined => {
 };
 
 const resolveAgentIdentity = (
-  _c: AppContext,
-  _params?: Record<string, unknown>,
-): string => "claire";
+  c: AppContext,
+  params?: Record<string, unknown>,
+): string => {
+  const fromHeader = c.req.header("x-declare-agent")?.trim();
+  if (fromHeader) return sanitizeAgentName(fromHeader, "claire");
+  const fromParam =
+    typeof params?.agentName === "string" && params.agentName.trim()
+      ? params.agentName.trim()
+      : null;
+  if (fromParam) return sanitizeAgentName(fromParam, "claire");
+  return "claire";
+};
+
+const resolveExplicitAgentRole = (
+  c: AppContext,
+  params?: Record<string, unknown>,
+): string | null => {
+  const fromHeader = c.req.header("x-declare-role")?.trim().toLowerCase();
+  if (fromHeader) return fromHeader;
+  const fromParam =
+    typeof params?.agentRole === "string" && params.agentRole.trim()
+      ? params.agentRole.trim().toLowerCase()
+      : null;
+  return fromParam;
+};
 
 const resolveTurnContext = (
   c: AppContext,
@@ -467,12 +509,31 @@ export const handleAgentAction = async (
       const assigneeType = String(
         params.assigneeType ?? (sanitizedVaultRequests ? "human" : "bot"),
       ) as AssigneeType;
+      const issueKind = String(params.kind ?? "goal_blocker") as IssueKind;
+      let experimentSpec = null;
+      if (issueKind === "experiment" || params.experiment != null) {
+        const sanitizedExp = sanitizeExperimentSpec(params.experiment);
+        if (!sanitizedExp.baseline) {
+          const latestDoc = await getLatestDocVersion(c.env.DB, project.id);
+          const baseline = await autoSnapshotExperimentBaseline(
+            c.env.DB,
+            project.id,
+            latestDoc?.content ?? null,
+            sanitizedExp,
+            typeof params.baselineWidget === "string" ? params.baselineWidget : null,
+          );
+          if (baseline) {
+            sanitizedExp.baseline = baseline;
+          }
+        }
+        experimentSpec = sanitizedExp;
+      }
       const res = await openIssue(c.env.DB, {
         project,
         actor: agentName,
         title,
         body: normalizedBody,
-        kind: String(params.kind ?? "goal_blocker") as IssueKind,
+        kind: issueKind,
         tagLabel,
         tagColor,
         assigneeType,
@@ -493,6 +554,7 @@ export const handleAgentAction = async (
         vaultRequests: sanitizedVaultRequests,
         model: turnCtx.model,
         turnId: turnCtx.turnId,
+        experiment: experimentSpec,
       });
       await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
@@ -1198,7 +1260,68 @@ export const handleAgentAction = async (
       });
     }
 
+    if (actionName === "experiment_verdict") {
+      const issueRef = String(params.issueId ?? params.issueNumber ?? "").trim();
+      let resolvedIssueId = issueRef;
+      if (/^#?\d+$/.test(issueRef)) {
+        const byNum = await getIssueByNumber(
+          c.env.DB,
+          project.id,
+          Number(issueRef.replace(/^#/, "")),
+        );
+        if (!byNum) return c.json({ error: `Issue #${issueRef} not found` }, 404);
+        resolvedIssueId = byNum.id;
+      }
+      const learning = normalizeAgentMarkdown(String(params.learning ?? ""));
+      const rejected = rejectIfShellMangled(
+        { learning },
+        "dcl issue verdict <N> scale|pivot|kill --learning '...'",
+      );
+      if (rejected) return rejected;
+
+      const verdictRaw = String(params.verdict ?? "").trim().toLowerCase();
+      if (verdictRaw !== "scale" && verdictRaw !== "pivot" && verdictRaw !== "kill") {
+        return c.json(
+          { ok: false, error: "verdict must be 'scale', 'pivot', or 'kill'" },
+          400,
+        );
+      }
+
+      const res = await recordExperimentVerdict(c.env.DB, {
+        projectId: project.id,
+        issueId: resolvedIssueId,
+        verdict: verdictRaw,
+        learning,
+        actor: agentName,
+        closeIssue: params.closeIssue !== false && params.close !== false,
+        closureReceipt:
+          typeof params.closureReceipt === "string" ? params.closureReceipt : null,
+        model: turnCtx.model,
+        turnId: turnCtx.turnId,
+      });
+      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
+      await updateClaireRunStep(
+        c.env.DB,
+        project.id,
+        `Verdict ${verdictRaw.toUpperCase()} on #${res.issue.number}`,
+        null,
+        agentName,
+      );
+      return c.json({ ok: true, issue: res.issue });
+    }
+
     if (actionName === "finish_cycle") {
+      const explicitRole = resolveExplicitAgentRole(c, params);
+      if (explicitRole && explicitRole !== "coordinator") {
+        return c.json(
+          {
+            ok: false,
+            code: "coordinator_only",
+            error: `Only the coordinator may call finish_cycle (caller role: ${explicitRole}). Report back on the board instead.`,
+          },
+          403,
+        );
+      }
       const summary = String(params.summary ?? "Completed review").trim();
       const rejected = rejectIfShellMangled(
         { summary },
@@ -1508,18 +1631,36 @@ export const registerControlPlaneRoutes = (
     const { access } = admin;
     const body = (await c.req.json().catch(() => ({}))) as {
       eventId?: number;
+      eventIds?: number[];
+      agentName?: string;
       turnFinished?: boolean;
     };
-    const eventId = Number(body.eventId ?? 0);
-    if (!Number.isFinite(eventId) || eventId < 0) {
-      return c.json({ error: "Valid eventId is required" }, 400);
+    const eventIds = Array.isArray(body.eventIds)
+      ? body.eventIds
+          .map((n) => Math.floor(Number(n)))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      : [];
+    const maxEventIdFromArray = eventIds.length > 0 ? Math.max(...eventIds) : 0;
+    const rawEventId = Number(body.eventId ?? maxEventIdFromArray);
+    if (!Number.isFinite(rawEventId) || rawEventId < 0) {
+      return c.json({ error: "Valid eventId or eventIds is required" }, 400);
     }
-    const ackedEventId = await ackProjectWakeEvents(
-      c.env.DB,
-      access.project.id,
-      eventId,
-    );
-    if (body.turnFinished === true) {
+    const agentName =
+      typeof body.agentName === "string" && body.agentName.trim()
+        ? body.agentName.trim().toLowerCase()
+        : c.req.header("x-declare-agent")?.trim().toLowerCase() || null;
+
+    if (agentName) {
+      await ackAgentWakeEvents(c.env.DB, access.project.id, agentName, rawEventId);
+    }
+
+    const isCoordinatorAck =
+      !agentName || agentName === "coordinator" || agentName === "claire";
+    const ackedEventId = isCoordinatorAck
+      ? await ackProjectWakeEvents(c.env.DB, access.project.id, rawEventId)
+      : (await getProjectAgentState(c.env.DB, access.project.id)).ackedEventId;
+
+    if (body.turnFinished === true && isCoordinatorAck) {
       await finishAgentRun(c.env.DB, {
         projectId: access.project.id,
         role: "claire",
@@ -1527,7 +1668,291 @@ export const registerControlPlaneRoutes = (
         summary: "Turn completed",
       }).catch(() => {});
     }
-    return c.json({ ok: true, ackedEventId });
+    return c.json({
+      ok: true,
+      ackedEventId,
+      ...(agentName ? { agentName, agentAckedEventId: rawEventId } : {}),
+    });
+  });
+
+  // --- Lightweight Live Delta Poll (SPA fast 2s cadence) ---
+  app.get("/api/projects/:id/live", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const sinceEventId = c.req.query("sinceEventId") || null;
+    const rawBoardSeq = c.req.query("sinceBoardSeq");
+    const sinceBoardSeq =
+      rawBoardSeq != null && rawBoardSeq.trim() !== ""
+        ? Number(rawBoardSeq)
+        : null;
+    const delta = await getProjectLiveDelta(c.env.DB, access.project.id, {
+      sinceEventId,
+      sinceBoardSeq:
+        sinceBoardSeq != null && Number.isFinite(sinceBoardSeq)
+          ? sinceBoardSeq
+          : null,
+    });
+    return c.json(delta);
+  });
+
+  // --- Swarm Agents Roster, Heartbeat, Remote Control & Parking ---
+  app.get("/api/projects/:id/agents", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const agents = await listProjectAgents(c.env.DB, access.project.id);
+    return c.json({ agents });
+  });
+
+  app.post("/api/projects/:id/agents", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
+    if (access.project.status !== "active") {
+      return c.json(
+        { error: `Project is ${access.project.status}; cannot spawn workers.` },
+        409,
+      );
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      name?: string;
+      role?: AgentRole;
+      parentName?: string | null;
+      brief?: string;
+      harness?: string | null;
+      model?: string | null;
+      channel?: string | null;
+      channels?: string[] | null;
+      workspaceMode?: AgentWorkspaceMode;
+      workspaceBranch?: string | null;
+      workspacePath?: string | null;
+      tasks?: string[] | null;
+      n?: number | null;
+      count?: number | null;
+      forkFrom?: string | null;
+    };
+    const parentName =
+      body.parentName?.trim() ||
+      c.req.header("x-declare-agent")?.trim() ||
+      "coordinator";
+    try {
+      const created = await createProjectAgents(c.env.DB, {
+        projectId: access.project.id,
+        name: String(body.name ?? ""),
+        role: body.role,
+        parentName,
+        brief: String(body.brief ?? ""),
+        harness: body.harness ?? null,
+        model: body.model ?? null,
+        channel: body.channel ?? null,
+        channels: body.channels ?? null,
+        workspaceMode: body.workspaceMode,
+        workspaceBranch: body.workspaceBranch ?? null,
+        workspacePath: body.workspacePath ?? null,
+        tasks: Array.isArray(body.tasks) ? body.tasks : null,
+        count: body.count ?? body.n ?? null,
+        forkFrom: body.forkFrom ?? null,
+      });
+      return c.json(
+        {
+          ok: true,
+          agent: created.agents[0] ?? null,
+          agents: created.agents,
+          messages: created.messages,
+          wakeEvents: created.wakeEvents,
+        },
+        201,
+      );
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/projects/:id/agents/:name/heartbeat", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      role?: AgentRole;
+      harness?: string | null;
+      model?: string | null;
+      state?: AgentState;
+      activityText?: string | null;
+      lastErrorKind?: AgentErrorKind | null;
+      lastErrorDetail?: string | null;
+      quota?: Record<string, unknown> | null;
+      workspaceBranch?: string | null;
+      workspacePath?: string | null;
+      ackControlId?: number | null;
+      ackedControlId?: number | null;
+    };
+    try {
+      const agent = await heartbeatProjectAgent(c.env.DB, {
+        projectId: admin.access.project.id,
+        name: c.req.param("name"),
+        role: body.role,
+        harness: body.harness,
+        model: body.model,
+        state: body.state,
+        activityText: body.activityText,
+        lastErrorKind: body.lastErrorKind,
+        lastErrorDetail: body.lastErrorDetail,
+        quota: body.quota,
+        workspaceBranch: body.workspaceBranch,
+        workspacePath: body.workspacePath,
+        ackControlId: body.ackControlId ?? body.ackedControlId,
+      });
+      return c.json({ ok: true, agent });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/projects/:id/agents/:name/control", async (c) => {
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins or agents can control project workers.",
+    );
+    if (!admin.ok) return admin.response;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      action?: AgentControlAction;
+      model?: string | null;
+      force?: boolean;
+    };
+    const actor =
+      c.req.header("x-declare-agent")?.trim() || c.get("userEmail") || "admin";
+    try {
+      const res = await controlProjectAgent(c.env.DB, {
+        projectId: admin.access.project.id,
+        name: c.req.param("name"),
+        action: (body.action ?? "none") as AgentControlAction,
+        model: body.model ?? null,
+        force: Boolean(body.force),
+        actor,
+      });
+      return c.json({
+        ok: true,
+        agent: res.agent,
+        controlId: res.controlId,
+        wakeEvent: res.wakeEvent,
+      });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/projects/:id/agents/:name/park", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      lastReadSeq?: number | null;
+      since?: number | null;
+      wakeMode?: AgentWakeMode;
+    };
+    try {
+      const agent = await parkProjectAgent(c.env.DB, {
+        projectId: admin.access.project.id,
+        name: c.req.param("name"),
+        lastReadSeq: body.lastReadSeq ?? body.since ?? null,
+        wakeMode: body.wakeMode,
+      });
+      return c.json({ ok: true, agent });
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
+
+  // --- Persistent Swarm Message Board ---
+  app.get("/api/projects/:id/board", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const rawSince = c.req.query("since");
+    const since =
+      rawSince != null && rawSince.trim() !== "" ? Number(rawSince) : null;
+    const rawSeqs = c.req.query("seqs");
+    const seqs = rawSeqs
+      ? rawSeqs
+          .split(",")
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      : null;
+    const channel = c.req.query("channel") || null;
+    const limit = parseOptionalNumber(c.req.query("limit")) ?? 50;
+    const readerAgent = c.req.header("x-declare-agent")?.trim() || null;
+
+    const result = await listBoardMessages(c.env.DB, access.project.id, {
+      since: since != null && Number.isFinite(since) ? since : null,
+      seqs,
+      channel,
+      limit,
+      readerAgent,
+    });
+    const includeStatus = parseBoolFlag(c.req.query("status"));
+    if (includeStatus) {
+      const agents = await listProjectAgents(c.env.DB, access.project.id);
+      return c.json({ ...result, agents });
+    }
+    return c.json(result);
+  });
+
+  app.post("/api/projects/:id/board", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    if (access.project.status === "killed") {
+      return c.json({ error: "Cannot post to board on a killed project" }, 400);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      text?: string;
+      channel?: string | null;
+      issueNumber?: number | null;
+      park?: boolean;
+      wakeMode?: AgentWakeMode;
+      agent?: string | null;
+    };
+    const isAgentAuth = c.get("authType") === "token";
+    const agent = isAgentAuth
+      ? resolveAgentIdentity(c, body as Record<string, unknown>)
+      : c.get("userEmail");
+    try {
+      const res = await postBoardMessage(c.env.DB, {
+        projectId: access.project.id,
+        agent,
+        text: String(body.text ?? ""),
+        channel: body.channel ?? null,
+        issueNumber:
+          body.issueNumber != null && Number.isFinite(Number(body.issueNumber))
+            ? Math.floor(Number(body.issueNumber))
+            : null,
+        park: Boolean(body.park),
+        wakeMode: body.wakeMode,
+        skipWakes: access.project.status !== "active",
+      });
+      return c.json(
+        {
+          ok: true,
+          message: res.message,
+          wokenAgents: res.wokenAgents,
+          wakeEventIds: res.wakeEvents.map((e) => e.id),
+        },
+        201,
+      );
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
   });
 
   app.get("/api/projects/:id/events/stream", async (c) => {

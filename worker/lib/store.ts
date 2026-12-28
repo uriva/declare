@@ -3,6 +3,10 @@ import type {
   AssignedIssueSummary,
   AssigneeType,
   DocVersion,
+  ExperimentBaseline,
+  ExperimentBlastRadius,
+  ExperimentSpec,
+  ExperimentVerdict,
   HighlightFeedItem,
   HighlightKind,
   Issue,
@@ -27,6 +31,12 @@ import type {
   VaultSecret,
   VaultSecretOAuthInfo,
 } from "../../src/types";
+import { parseDocGraph } from "../../src/lib/docGraph";
+import {
+  extractDocumentWidgetCodes,
+  parseWidgetBlock,
+  type WidgetMetricData,
+} from "../../src/lib/widgetSpec";
 import { computeIssueUnread } from "../../src/lib/unread";
 import { CLAIRE_RUN_STALE_MS, WORKER_RUN_STALE_MS } from "../../src/lib/runs";
 import { formatUserHandle, isAgentAuthor } from "../../src/lib/format";
@@ -56,6 +66,7 @@ import {
   maskSecretValue,
   newId,
   randomToken,
+  sha256Hex,
   timingSafeEqual,
 } from "./crypto";
 import { compactDiffLines, summarizeDiff } from "./diff";
@@ -98,36 +109,224 @@ const mapDocVersion = (r: Row): DocVersion => ({
   createdAt: Number(r.created_at),
 });
 
-const mapIssue = (r: Row): Issue => ({
-  id: String(r.id),
-  projectId: String(r.project_id),
-  number: Number(r.number),
-  title: String(r.title),
-  body: String(r.body),
-  kind: String(r.kind) as IssueKind,
-  tagLabel: r.tag_label ? String(r.tag_label) : null,
-  tagColor: r.tag_color ? String(r.tag_color) : null,
-  status: String(r.status) as IssueStatus,
-  assigneeType: String(r.assignee_type) as AssigneeType,
-  assigneeLabel: String(r.assignee_label),
-  workerBotId: r.worker_bot_id ? String(r.worker_bot_id) : null,
-  workerConversationsLink: r.worker_conversations_link
-    ? String(r.worker_conversations_link)
-    : null,
-  parentIssueId: r.parent_issue_id ? String(r.parent_issue_id) : null,
-  docExcerpt: r.doc_excerpt ? String(r.doc_excerpt) : null,
-  proposedDocEdit: r.proposed_doc_edit ? String(r.proposed_doc_edit) : null,
-  actions: parseStoredIssueActions(r.actions_json),
-  vaultRequests: parseStoredIssueVaultRequests(r.vault_requests_json),
-  closureReceipt: r.closure_receipt ? String(r.closure_receipt) : null,
-  lastCheckedAt: r.last_checked_at ? Number(r.last_checked_at) : null,
-  nextWakeAt: r.next_wake_at ? Number(r.next_wake_at) : null,
-  createdAt: Number(r.created_at),
-  updatedAt: Number(r.updated_at),
-  closedAt: r.closed_at ? Number(r.closed_at) : null,
-  authorModel: r.author_model ? String(r.author_model) : null,
-  authorTurnId: r.author_turn_id ? String(r.author_turn_id) : null,
-});
+const parseStoredExperimentSpec = (raw: unknown): ExperimentSpec | null => {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || typeof parsed.hypothesis !== "string") {
+      return null;
+    }
+    return parsed as unknown as ExperimentSpec;
+  } catch {
+    return null;
+  }
+};
+
+export const sanitizeExperimentSpec = (
+  raw: unknown,
+  now = Date.now(),
+): ExperimentSpec => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(
+      "Experiment issues require an experiment object ({ hypothesis, lever, cheapestTest, winCriteria, killCriteria, evalAt }).",
+    );
+  }
+  const rec = raw as Record<string, unknown>;
+  const hypothesis = typeof rec.hypothesis === "string" ? rec.hypothesis.trim().slice(0, 600) : "";
+  const lever = typeof rec.lever === "string" ? rec.lever.trim().slice(0, 80) : "";
+  const cheapestTest =
+    typeof rec.cheapestTest === "string" ? rec.cheapestTest.trim().slice(0, 600) : "";
+  const winCriteria =
+    typeof rec.winCriteria === "string" ? rec.winCriteria.trim().slice(0, 400) : "";
+  const killCriteria =
+    typeof rec.killCriteria === "string" ? rec.killCriteria.trim().slice(0, 400) : "";
+
+  if (!hypothesis) throw new Error("experiment.hypothesis is required");
+  if (!lever) throw new Error("experiment.lever is required");
+  if (!cheapestTest) throw new Error("experiment.cheapestTest is required");
+  if (!winCriteria) throw new Error("experiment.winCriteria is required");
+  if (!killCriteria) throw new Error("experiment.killCriteria is required");
+
+  let evalAt: number | null = null;
+  if (typeof rec.evalAt === "number" && Number.isFinite(rec.evalAt)) {
+    evalAt = Math.floor(rec.evalAt);
+  } else if (typeof rec.evalAt === "string" && rec.evalAt.trim()) {
+    const parsed = /^\d+$/.test(rec.evalAt.trim())
+      ? Number(rec.evalAt.trim())
+      : Date.parse(rec.evalAt.trim());
+    if (Number.isFinite(parsed)) evalAt = Math.floor(parsed);
+  } else if (typeof rec.evalDays === "number" && Number.isFinite(rec.evalDays) && rec.evalDays > 0) {
+    evalAt = now + Math.round(Math.min(30, Math.max(0.05, rec.evalDays)) * 24 * 3600_000);
+  }
+  if (evalAt == null || evalAt <= now) {
+    throw new Error("experiment.evalAt must be a valid future timestamp (or positive evalDays)");
+  }
+
+  const rawBlast = String(rec.blastRadius ?? "gated").trim().toLowerCase();
+  const blastRadius: ExperimentBlastRadius = rawBlast === "auto" ? "auto" : "gated";
+  const rawVerdict = String(rec.verdict ?? "running").trim().toLowerCase();
+  const verdict: ExperimentVerdict =
+    rawVerdict === "scale" || rawVerdict === "pivot" || rawVerdict === "kill"
+      ? rawVerdict
+      : "running";
+
+  const bottleneckRef =
+    typeof rec.bottleneckRef === "string" && rec.bottleneckRef.trim()
+      ? rec.bottleneckRef.trim().slice(0, 160)
+      : null;
+  const learning =
+    typeof rec.learning === "string" && rec.learning.trim()
+      ? rec.learning.trim().slice(0, 800)
+      : null;
+
+  let baseline: ExperimentBaseline | null = null;
+  if (rec.baseline && typeof rec.baseline === "object" && !Array.isArray(rec.baseline)) {
+    const b = rec.baseline as Record<string, unknown>;
+    if (b.value !== undefined && b.value !== null && String(b.value).trim() !== "") {
+      baseline = {
+        widget: typeof b.widget === "string" && b.widget.trim() ? b.widget.trim().slice(0, 120) : null,
+        value: typeof b.value === "number" ? b.value : String(b.value).trim().slice(0, 120),
+        numericValue:
+          typeof b.numericValue === "number" && Number.isFinite(b.numericValue)
+            ? b.numericValue
+            : typeof b.value === "number" && Number.isFinite(b.value)
+              ? b.value
+              : null,
+        capturedAt:
+          typeof b.capturedAt === "number" && Number.isFinite(b.capturedAt)
+            ? Math.floor(b.capturedAt)
+            : now,
+      };
+    }
+  }
+
+  return {
+    hypothesis,
+    lever,
+    bottleneckRef,
+    blastRadius,
+    cheapestTest,
+    baseline,
+    winCriteria,
+    killCriteria,
+    evalAt,
+    verdict,
+    learning,
+    verdictAt:
+      typeof rec.verdictAt === "number" && Number.isFinite(rec.verdictAt)
+        ? Math.floor(rec.verdictAt)
+        : null,
+  };
+};
+
+export const autoSnapshotExperimentBaseline = async (
+  db: D1Database,
+  projectId: string,
+  latestDocContent: string | null,
+  experiment: ExperimentSpec,
+  preferredWidgetTitle?: string | null,
+  now = Date.now(),
+): Promise<ExperimentBaseline | null> => {
+  if (experiment.baseline) return experiment.baseline;
+  if (!latestDocContent) return null;
+
+  const graph = parseDocGraph(latestDocContent);
+  const homeCodes = extractDocumentWidgetCodes(graph.homePage?.rawMarkdown ?? latestDocContent);
+  const allCodes = homeCodes.length > 0 ? homeCodes : extractDocumentWidgetCodes(latestDocContent);
+  if (allCodes.length === 0) return null;
+
+  const cacheByHash = new Map<string, WidgetMetricData>();
+  try {
+    const { results } = await db
+      .prepare("SELECT code_hash, result_json FROM widget_cache WHERE project_id = ?")
+      .bind(projectId)
+      .all();
+    for (const raw of results as Row[]) {
+      if (typeof raw.code_hash !== "string" || typeof raw.result_json !== "string") continue;
+      try {
+        cacheByHash.set(raw.code_hash, JSON.parse(raw.result_json) as WidgetMetricData);
+      } catch {
+        // ignore invalid json
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  const targetQuery = (preferredWidgetTitle || experiment.bottleneckRef || "").trim().toLowerCase();
+  let fallback: ExperimentBaseline | null = null;
+
+  for (const rawCode of allCodes) {
+    const normalized = rawCode.replace(/\r\n/g, "\n").trim();
+    if (!normalized) continue;
+    const parsed = parseWidgetBlock(normalized);
+    const title =
+      (parsed.kind === "static" ? parsed.data.title : parsed.directives.title) ?? null;
+    let data: WidgetMetricData | null = null;
+    if (parsed.kind === "static") {
+      data = parsed.data;
+    } else {
+      const hash = await sha256Hex(normalized);
+      data = cacheByHash.get(hash) ?? null;
+    }
+    if (!data) continue;
+    const resolvedTitle = (title || data.title || "Home metric").trim();
+    const numericMatch = String(data.value ?? "").replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+    const numericValue =
+      typeof data.current === "number" && Number.isFinite(data.current)
+        ? data.current
+        : numericMatch
+          ? Number(numericMatch[0])
+          : null;
+    const snapshot: ExperimentBaseline = {
+      widget: resolvedTitle,
+      value: data.value,
+      numericValue: numericValue != null && Number.isFinite(numericValue) ? numericValue : null,
+      capturedAt: now,
+    };
+    if (!fallback) fallback = snapshot;
+    if (targetQuery && resolvedTitle.toLowerCase().includes(targetQuery)) {
+      return snapshot;
+    }
+  }
+
+  return fallback;
+};
+
+const mapIssue = (r: Row): Issue => {
+  const experiment = parseStoredExperimentSpec(r.experiment_json);
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    number: Number(r.number),
+    title: String(r.title),
+    body: String(r.body),
+    kind: String(r.kind) as IssueKind,
+    tagLabel: r.tag_label ? String(r.tag_label) : null,
+    tagColor: r.tag_color ? String(r.tag_color) : null,
+    status: String(r.status) as IssueStatus,
+    assigneeType: String(r.assignee_type) as AssigneeType,
+    assigneeLabel: String(r.assignee_label),
+    workerBotId: r.worker_bot_id ? String(r.worker_bot_id) : null,
+    workerConversationsLink: r.worker_conversations_link
+      ? String(r.worker_conversations_link)
+      : null,
+    parentIssueId: r.parent_issue_id ? String(r.parent_issue_id) : null,
+    docExcerpt: r.doc_excerpt ? String(r.doc_excerpt) : null,
+    proposedDocEdit: r.proposed_doc_edit ? String(r.proposed_doc_edit) : null,
+    actions: parseStoredIssueActions(r.actions_json),
+    vaultRequests: parseStoredIssueVaultRequests(r.vault_requests_json),
+    closureReceipt: r.closure_receipt ? String(r.closure_receipt) : null,
+    lastCheckedAt: r.last_checked_at ? Number(r.last_checked_at) : null,
+    nextWakeAt: r.next_wake_at ? Number(r.next_wake_at) : null,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+    closedAt: r.closed_at ? Number(r.closed_at) : null,
+    authorModel: r.author_model ? String(r.author_model) : null,
+    authorTurnId: r.author_turn_id ? String(r.author_turn_id) : null,
+    ...(experiment ? { experiment } : {}),
+  };
+};
 
 const mapComment = (r: Row): IssueComment => ({
   id: String(r.id),
@@ -1797,6 +1996,7 @@ export const openIssue = async (
     bypassWip?: boolean;
     model?: string | null;
     turnId?: string | null;
+    experiment?: ExperimentSpec | null;
   },
 ): Promise<{ issue: Issue; event: LedgerEvent }> => {
   if (!input.bypassWip) {
@@ -1839,13 +2039,31 @@ export const openIssue = async (
     input.assigneeType === "human"
       ? await resolveHumanAssigneeEmail(db, input.project, input.assigneeLabel)
       : input.assigneeLabel?.trim() || input.actor?.trim() || "claire";
-  const { nextWakeAt, clampedHours } = resolveNextWakeAt(
+  const experimentSpec =
+    input.kind === "experiment"
+      ? sanitizeExperimentSpec(input.experiment, now)
+      : input.experiment
+        ? sanitizeExperimentSpec(input.experiment, now)
+        : null;
+  const experimentJson = experimentSpec ? JSON.stringify(experimentSpec) : null;
+
+  const { nextWakeAt: waitNextWakeAt, clampedHours } = resolveNextWakeAt(
     input.assigneeType,
     input.waitHours,
     now,
   );
+  const nextWakeAt =
+    experimentSpec && input.assigneeType === "bot" && experimentSpec.verdict === "running"
+      ? experimentSpec.evalAt
+      : waitNextWakeAt;
 
-  const tagLabel = sanitizeTagLabel(input.tagLabel);
+  const tagLabel = sanitizeTagLabel(
+    input.tagLabel !== undefined
+      ? input.tagLabel
+      : experimentSpec
+        ? `exp:${experimentSpec.lever}`
+        : null,
+  );
   const tagColor = tagLabel ? sanitizeTagColor(input.tagColor) : null;
   const actions = sanitizeIssueActions(input.actions);
   const actionsJson = actions ? JSON.stringify(actions) : null;
@@ -1858,40 +2076,76 @@ export const openIssue = async (
   let number = 1;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      const inserted = (await db
-        .prepare(
-          `INSERT INTO issues
-           (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author_model, author_turn_id)
-           VALUES (
-             ?, ?,
-             (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
-             ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-           )
-           RETURNING number`,
-        )
-        .bind(
-          id,
-          input.project.id,
-          input.project.id,
-          input.title.trim(),
-          input.body.trim(),
-          input.kind,
-          tagLabel,
-          tagColor,
-          input.assigneeType,
-          label,
-          input.parentIssueId ?? null,
-          input.docExcerpt?.trim() || null,
-          input.proposedDocEdit?.trim() || null,
-          actionsJson,
-          nextWakeAt,
-          now,
-          now,
-          vaultRequestsJson,
-          authorModel,
-          authorTurnId,
-        )
-        .first()) as Row | null;
+      const inserted = experimentJson
+        ? ((await db
+            .prepare(
+              `INSERT INTO issues
+               (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author_model, author_turn_id, experiment_json)
+               VALUES (
+                 ?, ?,
+                 (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
+                 ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               )
+               RETURNING number`,
+            )
+            .bind(
+              id,
+              input.project.id,
+              input.project.id,
+              input.title.trim(),
+              input.body.trim(),
+              input.kind,
+              tagLabel,
+              tagColor,
+              input.assigneeType,
+              label,
+              input.parentIssueId ?? null,
+              input.docExcerpt?.trim() || null,
+              input.proposedDocEdit?.trim() || null,
+              actionsJson,
+              nextWakeAt,
+              now,
+              now,
+              vaultRequestsJson,
+              authorModel,
+              authorTurnId,
+              experimentJson,
+            )
+            .first()) as Row | null)
+        : ((await db
+            .prepare(
+              `INSERT INTO issues
+               (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author_model, author_turn_id)
+               VALUES (
+                 ?, ?,
+                 (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
+                 ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               )
+               RETURNING number`,
+            )
+            .bind(
+              id,
+              input.project.id,
+              input.project.id,
+              input.title.trim(),
+              input.body.trim(),
+              input.kind,
+              tagLabel,
+              tagColor,
+              input.assigneeType,
+              label,
+              input.parentIssueId ?? null,
+              input.docExcerpt?.trim() || null,
+              input.proposedDocEdit?.trim() || null,
+              actionsJson,
+              nextWakeAt,
+              now,
+              now,
+              vaultRequestsJson,
+              authorModel,
+              authorTurnId,
+            )
+            .first()) as Row | null);
       number = Number(inserted?.number ?? 1);
       break;
     } catch (err) {
@@ -2264,6 +2518,101 @@ const recordIssueClosure = async (
 
   const issue = (await getIssueById(db, input.projectId, input.issue.id))!;
   return { issue, event };
+};
+
+export const recordExperimentVerdict = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    issueId: string;
+    verdict: "scale" | "pivot" | "kill";
+    learning: string;
+    actor?: string;
+    closeIssue?: boolean;
+    closureReceipt?: string | null;
+    model?: string | null;
+    turnId?: string | null;
+    now?: number;
+  },
+): Promise<{ issue: Issue; event: LedgerEvent }> => {
+  const verdict = String(input.verdict ?? "").trim().toLowerCase();
+  if (verdict !== "scale" && verdict !== "pivot" && verdict !== "kill") {
+    throw new Error("verdict must be 'scale', 'pivot', or 'kill'");
+  }
+  const learning = input.learning.trim().slice(0, 800);
+  if (!learning) {
+    throw new Error("learning is required when recording an experiment verdict");
+  }
+
+  const existing = await getIssueById(db, input.projectId, input.issueId);
+  if (!existing) throw new Error(`Issue ${input.issueId} not found`);
+  if (existing.kind !== "experiment" || !existing.experiment) {
+    throw new Error(`Issue #${existing.number} is not an experiment issue`);
+  }
+
+  const now = input.now ?? Date.now();
+  const actor = input.actor?.trim() || "claire";
+  const nextExperiment: ExperimentSpec = {
+    ...existing.experiment,
+    verdict,
+    learning,
+    verdictAt: now,
+  };
+
+  await db
+    .prepare(
+      `UPDATE issues
+       SET experiment_json = ?, next_wake_at = NULL, updated_at = ?
+       WHERE id = ? AND project_id = ?`,
+    )
+    .bind(JSON.stringify(nextExperiment), now, existing.id, input.projectId)
+    .run();
+
+  const shouldClose = input.closeIssue !== false && existing.status === "open";
+  if (shouldClose) {
+    const receipt =
+      input.closureReceipt?.trim() ||
+      `verdict:${verdict} — ${learning.slice(0, 140)}`;
+    const closed = await recordIssueClosure(db, {
+      projectId: input.projectId,
+      issue: { ...existing, experiment: nextExperiment },
+      actor,
+      commentBody: `**Experiment verdict: ${verdict.toUpperCase()}**\n\n${learning}`,
+      closureReceipt: receipt,
+      eventSummary: `Experiment #${existing.number} verdict: ${verdict.toUpperCase()} — ${learning.slice(0, 100)}`,
+      model: input.model,
+      turnId: input.turnId,
+    });
+    return closed;
+  }
+
+  await addIssueComment(db, {
+    projectId: input.projectId,
+    issueId: existing.id,
+    author: actor,
+    body: `**Experiment verdict: ${verdict.toUpperCase()}**\n\n${learning}`,
+    receipt: input.closureReceipt?.trim() || `verdict:${verdict}`,
+    model: input.model,
+    turnId: input.turnId,
+  });
+
+  const event = await appendEvent(db, {
+    projectId: input.projectId,
+    actor,
+    action: "experiment.verdict",
+    summary: `Experiment #${existing.number} verdict: ${verdict.toUpperCase()} — ${learning.slice(0, 100)}`,
+    targetType: "issue",
+    targetId: existing.id,
+    metadata: {
+      issueNumber: existing.number,
+      verdict,
+      lever: nextExperiment.lever,
+      learning,
+    },
+  });
+
+  const refreshed = (await getIssueById(db, input.projectId, existing.id))!;
+  return { issue: refreshed, event };
 };
 
 export const closeIssueByClaire = async (

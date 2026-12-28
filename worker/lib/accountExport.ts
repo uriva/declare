@@ -1,10 +1,12 @@
 import type {
+  BoardMessage,
   DocVersion,
   HighlightKind,
   Issue,
   LedgerEvent,
   MovieHighlightBeat,
   MovieHighlightMetric,
+  ProjectAgent,
   ProjectMember,
   ProjectSchedule,
   ProjectStatus,
@@ -14,6 +16,7 @@ import type {
 import { buildProjectMediaUrl, MEDIA_MIME_TABLE } from "../../src/lib/media";
 import { listProjectSchedules } from "./controlPlane";
 import { listProjectSharedFiles, listSharedFilesByOwner } from "./sharedFiles";
+import { listBoardMessages, listProjectAgents } from "./swarm";
 import {
   getIssuesWithComments,
   listProjectMembers,
@@ -201,6 +204,15 @@ export interface ExportedProject {
     summary: ProjectUsageSummary;
     turns: ExportedUsageTurn[];
   };
+  agents?: ProjectAgent[];
+  boardMessages?: BoardMessage[];
+  proactiveState?: Array<{
+    kind: string;
+    targetKey: string;
+    lastFiredAt: string;
+    cooldownUntil: string;
+    fireCount: number;
+  }>;
   userState: {
     issueReads: Array<{ issueId: string; lastReadAt: number }>;
     issueSnoozes: Array<{
@@ -625,6 +637,32 @@ const fetchUserProjectState = async (
   };
 };
 
+const fetchProactiveState = async (
+  db: D1Database,
+  projectId: string,
+): Promise<NonNullable<ExportedProject["proactiveState"]>> => {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT kind, target_key, last_fired_at, cooldown_until, fire_count
+         FROM proactive_state
+         WHERE project_id = ?
+         ORDER BY last_fired_at DESC`,
+      )
+      .bind(projectId)
+      .all();
+    return (results as Row[]).map((r) => ({
+      kind: String(r.kind),
+      targetKey: String(r.target_key),
+      lastFiredAt: String(r.last_fired_at),
+      cooldownUntil: String(r.cooldown_until),
+      fireCount: Number(r.fire_count ?? 1),
+    }));
+  } catch {
+    return [];
+  }
+};
+
 export const exportAccountData = async (
   db: D1Database,
   userEmail: string,
@@ -653,6 +691,9 @@ export const exportAccountData = async (
       media,
       usageSummary,
       usageTurns,
+      agents,
+      boardResult,
+      proactiveState,
       userState,
     ] = await Promise.all([
       listProjectMembers(db, project.id),
@@ -668,6 +709,12 @@ export const exportAccountData = async (
       fetchAllMediaMetadata(db, project.id),
       getProjectUsageSummary(db, project.id, now),
       fetchAllUsageTurns(db, project.id),
+      listProjectAgents(db, project.id).catch(() => []),
+      listBoardMessages(db, project.id, { limit: 200 }).catch(() => ({
+        messages: [] as BoardMessage[],
+        latestSeq: 0,
+      })),
+      fetchProactiveState(db, project.id),
       fetchUserProjectState(db, project.id, normalizedEmail),
     ]);
 
@@ -698,6 +745,9 @@ export const exportAccountData = async (
         summary: usageSummary,
         turns: usageTurns,
       },
+      ...(agents.length > 0 ? { agents } : {}),
+      ...(boardResult.messages.length > 0 ? { boardMessages: boardResult.messages } : {}),
+      ...(proactiveState.length > 0 ? { proactiveState } : {}),
       userState,
     });
   }

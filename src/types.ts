@@ -17,7 +17,33 @@ export type IssueKind =
   | "goal_impossible"
   | "permission"
   | "underspecified"
-  | "kill_proposal";
+  | "kill_proposal"
+  | "experiment";
+
+export interface ExperimentBaseline {
+  widget?: string | null;
+  value: string | number;
+  numericValue?: number | null;
+  capturedAt: number;
+}
+
+export type ExperimentBlastRadius = "auto" | "gated";
+export type ExperimentVerdict = "running" | "scale" | "pivot" | "kill";
+
+export interface ExperimentSpec {
+  hypothesis: string;
+  lever: string;
+  bottleneckRef?: string | null;
+  blastRadius: ExperimentBlastRadius;
+  cheapestTest: string;
+  baseline?: ExperimentBaseline | null;
+  winCriteria: string;
+  killCriteria: string;
+  evalAt: number;
+  verdict: ExperimentVerdict;
+  learning?: string | null;
+  verdictAt?: number | null;
+}
 
 export type IssueStatus = "open" | "closed" | "overridden";
 export type AssigneeType = "human" | "bot";
@@ -169,6 +195,7 @@ export interface Issue {
   authorTurnId?: string | null;
   openingTurnUsage?: TurnUsageBrief | null;
   usage?: IssueUsageSummary | null;
+  experiment?: ExperimentSpec | null;
 }
 
 export interface LedgerEvent {
@@ -317,6 +344,7 @@ export interface AssignedIssueSummary {
   authorTurnId?: string | null;
   openingTurnUsage?: TurnUsageBrief | null;
   usage?: IssueUsageSummary | null;
+  experiment?: ExperimentSpec | null;
 }
 
 export interface VaultSecretOAuthInfo {
@@ -489,6 +517,7 @@ export interface WakeEvent {
   summary: string;
   payload: Record<string, unknown> | null;
   causeEventId: string | null;
+  targetAgent?: string | null;
   createdAt: number;
 }
 
@@ -666,6 +695,78 @@ export interface ProjectDetail {
   scheduledWakeups?: ScheduledWakeup[];
   latestWakeEventId?: number;
   usage?: ProjectUsageSummary;
+  agents?: ProjectAgent[];
+  boardMessages?: BoardMessage[];
+  latestBoardSeq?: number;
+}
+
+export type AgentRole =
+  | "coordinator"
+  | "ops"
+  | "strategist"
+  | "red-teamer"
+  | "experimenter"
+  | "verifier"
+  | "worker";
+
+export type AgentState = "waiting" | "working" | "stopped" | "killed";
+export type AgentWakeMode = "mentions" | "all";
+export type AgentErrorKind = "quota" | "rate_limit" | "error" | "timeout";
+export type AgentControlAction = "none" | "cancel" | "kill" | "switch_model";
+export type AgentWorkspaceMode = "inherit" | "share";
+
+export interface ProjectAgent {
+  projectId: string;
+  name: string;
+  role: AgentRole;
+  parentName: string | null;
+  brief: string | null;
+  harness: string | null;
+  model: string | null;
+  state: AgentState;
+  wakeMode: AgentWakeMode;
+  lastReadSeq: number;
+  lastPostSeq: number;
+  lastWakeId: number;
+  channels: string[];
+  workspaceMode: AgentWorkspaceMode;
+  workspaceBranch: string | null;
+  workspacePath: string | null;
+  activityText: string | null;
+  activityUpdatedAt: number | null;
+  lastErrorKind: AgentErrorKind | null;
+  lastErrorDetail: string | null;
+  quota: Record<string, unknown> | null;
+  desiredAction: AgentControlAction;
+  desiredModel: string | null;
+  controlId: number;
+  ackedControlId: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BoardMessage {
+  projectId: string;
+  seq: number;
+  channel: string;
+  agent: string;
+  text: string;
+  mentions: string[];
+  issueNumber: number | null;
+  createdAt: number;
+}
+
+export interface ProjectLiveDelta {
+  latestEventId: string | null;
+  latestEventTimestamp: number;
+  latestVersion: number;
+  latestBoardSeq: number;
+  watcherOnline: boolean;
+  connectedWatchers: AgentWatcher[];
+  runs: AgentRun[];
+  locks: ProjectLock[];
+  agents: ProjectAgent[];
+  boardMessages: BoardMessage[];
 }
 
 export type BrokenGraphKind = "widget" | "mermaid" | "model";

@@ -1,0 +1,374 @@
+import { tmpdir } from "node:os";
+import { describe, expect, it } from "vitest";
+import {
+  buildExperimentPayload,
+  buildHarnessInvocation,
+  buildManagedWorktreeSpec,
+  buildWakePrompt,
+  classifyHarnessError,
+  collectUnsupportedHarnessFlagWarnings,
+  DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES,
+  extractHarnessContextTokens,
+  findUnknownFlags,
+  formatBoardWarmContext,
+  HarnessProcessError,
+  HELP,
+  mergeWatchProjectState,
+  parseArgs,
+  resolveEffectiveTurnTimeoutMs,
+  runHarnessProcess,
+  SUBCOMMAND_HELP,
+  WatchTurnScheduler,
+  type WakeEventMsg,
+} from "../cli/declare";
+
+const mkWake = (
+  id: number,
+  kind: string,
+  summary = `Event #${id}`,
+  actor = "system",
+): WakeEventMsg => ({
+  id,
+  projectId: "prj_alpha",
+  kind,
+  actor,
+  summary,
+  payload: null,
+  createdAt: id * 1000,
+});
+
+describe("classifyHarnessError (pre-truncation) & HarnessProcessError", () => {
+  it("classifies quota_exhausted even when buried past 600 chars of stderr", () => {
+    const padding = "x".repeat(900);
+    const res = classifyHarnessError("", `${padding}\nError: Your usage quota has been exhausted for this model.`);
+    expect(res.kind).toBe("quota_exhausted");
+    expect(res.retryable).toBe(false);
+  });
+
+  it("classifies transient 429 / rate_limit separately from hard quota exhaustion", () => {
+    const res = classifyHarnessError("", "HTTP 429 Too Many Requests: rate limit exceeded, try again in 15s");
+    expect(res.kind).toBe("rate_limit");
+    expect(res.retryable).toBe(true);
+  });
+
+  it("classifies missing_thread from JSON stdout and timeout from timeoutKind", () => {
+    const jsonStdout = JSON.stringify({
+      event: "result",
+      result: { status: "ERROR", error: "Conversation sess_999 not found" },
+    });
+    expect(classifyHarnessError(jsonStdout, "", { threadId: "sess_999" }).kind).toBe(
+      "missing_thread",
+    );
+    expect(classifyHarnessError("", "", { timeoutKind: "turn" }).kind).toBe("timeout");
+    expect(classifyHarnessError("", "random syntax failure").kind).toBe("other");
+  });
+
+  it("attaches pre-truncation classification on HarnessProcessError in runHarnessProcess", async () => {
+    const script = `process.stderr.write("a".repeat(900) + "\\nError: credit balance is too low\\n"); process.exit(1);`;
+    let caught: unknown;
+    try {
+      await runHarnessProcess({
+        bin: process.execPath,
+        args: ["-e", script],
+        cwd: tmpdir(),
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(HarnessProcessError);
+    expect((caught as HarnessProcessError).classification.kind).toBe("quota_exhausted");
+    expect((caught as HarnessProcessError).classification.retryable).toBe(false);
+  });
+});
+
+describe("extractHarnessContextTokens across harnesses", () => {
+  it("extracts latest-step context tokens for claude, codex, gemini, opencode, and agy", () => {
+    const claudeStdout = [
+      JSON.stringify({
+        type: "assistant",
+        message: { usage: { input_tokens: 1200, cache_read_input_tokens: 40_000 } },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: { usage: { input_tokens: 2500, cache_read_input_tokens: 85_000 } },
+      }),
+    ].join("\n");
+    expect(extractHarnessContextTokens("claude", claudeStdout)).toBe(87_500);
+
+    const codexStdout = JSON.stringify({
+      type: "turn.completed",
+      usage: { input_tokens: 62_000, cached_input_tokens: 55_000, output_tokens: 800 },
+    });
+    expect(extractHarnessContextTokens("codex", codexStdout)).toBe(62_000);
+
+    const geminiStdout = JSON.stringify({
+      stats: { models: { "gemini-2.5-pro": { tokens: { prompt: 48_000, cached: 30_000 } } } },
+    });
+    expect(extractHarnessContextTokens("gemini", geminiStdout)).toBe(48_000);
+
+    const opencodeStdout = JSON.stringify({
+      part: { tokens: { input: 5_000, cache: { read: 33_000 } } },
+    });
+    expect(extractHarnessContextTokens("opencode", opencodeStdout)).toBe(38_000);
+
+    const agyStdout = JSON.stringify({
+      event: "step_update",
+      step_update: { state: "DONE", usage: { input_tokens: 4_000, cache_read_tokens: 91_000 } },
+    });
+    expect(extractHarnessContextTokens("agy", agyStdout)).toBe(95_000);
+  });
+});
+
+describe("buildWakePrompt proactive banners, worker role, and anti-hibernation fix", () => {
+  it("emits anti-waste banners for goal.stagnant, explore.empty_pipeline, model.stale_bet, experiment.eval_due, and swarm.stall", () => {
+    const stagnant = buildWakePrompt("prj_1", [mkWake(1, "goal.stagnant", "MRR flat 14d")]);
+    expect(stagnant).toContain("GOAL STAGNANT");
+    expect(stagnant).toContain("at least 2 raw primary data/external sources");
+    expect(stagnant).toContain("red-teamer");
+    expect(stagnant).toContain("NO brainstorming fluff");
+
+    const empty = buildWakePrompt("prj_1", [mkWake(2, "explore.empty_pipeline", "0 active experiments")]);
+    expect(empty).toContain("EMPTY EXPERIMENT PIPELINE");
+    expect(empty).toContain("dcl issue open --kind experiment");
+
+    const staleBet = buildWakePrompt("prj_1", [mkWake(3, "model.stale_bet", "Untested bet")]);
+    expect(staleBet).toContain("STALE STRATEGY BET");
+
+    const evalDue = buildWakePrompt("prj_1", [mkWake(4, "experiment.eval_due", "Eval #12")]);
+    expect(evalDue).toContain("EXPERIMENT EVALUATION DUE");
+    expect(evalDue).toContain("dcl issue verdict");
+
+    const stall = buildWakePrompt("prj_1", [mkWake(5, "swarm.stall", "@verifier unanswered")]);
+    expect(stall).toContain("SWARM STALL");
+    expect(stall).toContain("dcl worker model");
+  });
+
+  it("removes the unset-budget hibernation trap while preserving numeric budget guidance", () => {
+    const prompt = buildWakePrompt("prj_1", [mkWake(10, "manual.ping", "Check in")]);
+    expect(prompt).toContain("ONLY defer with `--wait-hours`");
+    expect(prompt).toContain('never self-hibernate when no numeric cap is set');
+    expect(prompt).not.toContain("while waiting for an unset budget confirmation");
+  });
+
+  it("tailors prompt for worker roles with warmContext and forbids dcl finish", () => {
+    const prompt = buildWakePrompt("prj_1", [mkWake(11, "board.mention", "@verifier check #4")], {
+      isNewThread: true,
+      skillPath: "/skills/SKILL.md",
+      agentName: "verifier",
+      agentRole: "verifier",
+      warmContext: "Forked warm context from `coordinator`: #4 shipped PR",
+    });
+    expect(prompt).toContain("You are worker `verifier` (role: `verifier`)");
+    expect(prompt).toContain("NEVER call `dcl finish`");
+    expect(prompt).toContain("WARM CONTEXT");
+    expect(prompt).toContain("dcl board post --project prj_1");
+  });
+});
+
+describe("flag validation, timeout defaults, fork flags, worktrees, and experiments", () => {
+  it("detects unknown flags and unsupported harness flags", () => {
+    const parsed = parseArgs(["watch", "--harness", "claude", "--modle", "opus", "--effort", "high"]);
+    expect(findUnknownFlags(parsed.flags, ["harness", "model", "effort"])).toEqual(["modle"]);
+
+    const warnings = collectUnsupportedHarnessFlagWarnings({
+      harness: "claude",
+      effort: "high",
+      worktree: "feat-x",
+    });
+    expect(warnings.some((w) => w.includes("--effort"))).toBe(true);
+    expect(warnings.some((w) => w.includes("--worktree"))).toBe(true);
+  });
+
+  it("defaults turn-timeout to 20m for non-streaming harnesses or stallTimeoutMs=0", () => {
+    expect(
+      resolveEffectiveTurnTimeoutMs({
+        stallTimeoutMs: 15 * 60_000,
+        isStreamingHarness: false,
+      }),
+    ).toBe(DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES * 60_000);
+    expect(
+      resolveEffectiveTurnTimeoutMs({
+        stallTimeoutMs: 0,
+        isStreamingHarness: true,
+      }),
+    ).toBe(DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES * 60_000);
+    expect(
+      resolveEffectiveTurnTimeoutMs({
+        rawTurnTimeout: "0",
+        stallTimeoutMs: 0,
+        isStreamingHarness: false,
+      }),
+    ).toBe(0);
+    expect(
+      resolveEffectiveTurnTimeoutMs({
+        stallTimeoutMs: 15 * 60_000,
+        isStreamingHarness: true,
+      }),
+    ).toBe(0);
+  });
+
+  it("adds native fork flags only for claude and opencode", () => {
+    const claudeFork = buildHarnessInvocation({
+      harness: "claude",
+      cwd: "/repo",
+      prompt: "inspect",
+      threadId: "sess_1",
+      forkSession: true,
+    });
+    expect(claudeFork.args).toContain("--fork-session");
+
+    const opencodeFork = buildHarnessInvocation({
+      harness: "opencode",
+      cwd: "/repo",
+      prompt: "inspect",
+      threadId: "sess_2",
+      forkSession: true,
+    });
+    expect(opencodeFork.args).toContain("--fork");
+
+    const agyNoFork = buildHarnessInvocation({
+      harness: "agy",
+      cwd: "/repo",
+      prompt: "inspect",
+      threadId: "conv_1",
+      forkSession: true,
+    });
+    expect(agyNoFork.args).not.toContain("--fork");
+    expect(agyNoFork.args).not.toContain("--fork-session");
+  });
+
+  it("builds managed worktree paths outside target repos and formats board warm context", () => {
+    const spec = buildManagedWorktreeSpec({
+      projectId: "prj_1234567890",
+      workerName: "author-1",
+      homeDir: "/home/tester",
+      shortId: "abc123",
+    });
+    expect(spec.worktreePath).toBe("/home/tester/.local/share/declare/worktrees/prj_1234567890/author-1");
+    expect(spec.branchName).toBe("dcl/12345678/author-1-abc123");
+
+    const warm = formatBoardWarmContext("coordinator", [
+      { seq: 1, agent: "coordinator", text: "Starting sprint" },
+      { seq: 2, agent: "ops", text: "Fixed CI" },
+    ]);
+    expect(warm).toContain("#1 (coordinator): Starting sprint");
+  });
+
+  it("builds and validates experiment payloads", () => {
+    const now = 1_800_000_000_000;
+    const payload = buildExperimentPayload(
+      {
+        hypothesis: "Live preview doubles activation",
+        lever: "activation",
+        "blast-radius": "auto",
+        "cheapest-test": "50/50 flag on /try",
+        "win-criteria": ">= 8% activation",
+        "kill-criteria": "< 5% activation",
+        "eval-days": "7",
+        "bottleneck-ref": "model:activation_gap",
+      },
+      now,
+    );
+    expect(payload).toEqual({
+      hypothesis: "Live preview doubles activation",
+      lever: "activation",
+      bottleneckRef: "model:activation_gap",
+      blastRadius: "auto",
+      cheapestTest: "50/50 flag on /try",
+      winCriteria: ">= 8% activation",
+      killCriteria: "< 5% activation",
+      evalAt: now + 7 * 86_400_000,
+      verdict: "running",
+    });
+
+    expect(() => buildExperimentPayload({ hypothesis: "only this" }, now)).toThrow(
+      /--kind experiment requires/,
+    );
+  });
+
+  it("merges multi-agent watch state and schedules with project-first fairness + split cancel mode", async () => {
+    const merged = mergeWatchProjectState(
+      {
+        harness: "agy",
+        threadId: "t1",
+        lastEventId: 10,
+        agents: {
+          verifier: { harness: "agy", threadId: "v1", lastEventId: 9, ackedControlId: 2 },
+        },
+      },
+      {
+        harness: "agy",
+        threadId: "t1",
+        lastEventId: 12,
+        agents: {
+          verifier: { harness: "agy", threadId: "v1", lastEventId: 11, ackedControlId: 1 },
+          ops: { harness: "agy", threadId: "o1", lastEventId: 12 },
+        },
+      },
+    );
+    expect(merged.lastEventId).toBe(12);
+    expect(merged.agents?.verifier.lastEventId).toBe(11);
+    expect(merged.agents?.verifier.ackedControlId).toBe(2);
+    expect(merged.agents?.ops.threadId).toBe("o1");
+
+    const scheduler = new WatchTurnScheduler({ maxConcurrent: 1 });
+    const hold = await scheduler.acquire({
+      projectId: "prj_a",
+      agentName: "coordinator",
+      projectLabel: "alpha",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+    let cancelMode: string | undefined;
+    hold!.setCancel((m) => {
+      cancelMode = m;
+    });
+
+    const pWorkerA = scheduler.acquire({
+      projectId: "prj_a",
+      agentName: "worker-1",
+      projectLabel: "alpha/worker-1",
+      priority: "normal",
+      reason: "board",
+      streaming: true,
+    });
+    const pCoordB = scheduler.acquire({
+      projectId: "prj_b",
+      agentName: "coordinator",
+      projectLabel: "beta",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+
+    // beta has lower project lastDispatchedSeq than alpha -> runs before alpha/worker-1!
+    expect(scheduler.snapshot().queued.map((q) => q.projectLabel)).toEqual([
+      "beta",
+      "alpha/worker-1",
+    ]);
+
+    expect(scheduler.cancelRunning("prj_a", "park", "coordinator")).toBe(true);
+    expect(cancelMode).toBe("park");
+
+    hold!.release();
+    const sB = await pCoordB;
+    expect(sB?.projectId).toBe("prj_b");
+    sB!.release();
+    const sWA = await pWorkerA;
+    expect(sWA?.agentName).toBe("worker-1");
+    sWA!.release();
+  });
+
+  it("exposes new swarm, board, lock run, and experiment commands in HELP and SUBCOMMAND_HELP", () => {
+    expect(HELP).toContain("dcl board post");
+    expect(HELP).toContain("dcl worker add");
+    expect(HELP).toContain("dcl lock run");
+    expect(HELP).toContain("dcl issue verdict");
+    expect(HELP).toContain("--fallback-models");
+    expect(SUBCOMMAND_HELP.board).toContain("dcl board park");
+    expect(SUBCOMMAND_HELP.worker).toContain("dcl worker model");
+    expect(SUBCOMMAND_HELP.lock).toContain("dcl lock run");
+    expect(SUBCOMMAND_HELP.issue).toContain("dcl issue verdict");
+  });
+});

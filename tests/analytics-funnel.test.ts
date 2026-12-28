@@ -95,6 +95,57 @@ const createFunnelMockD1 = async (opts?: {
           if (sql.includes("FROM user_billing")) {
             return null;
           }
+          if (
+            sql.includes("INSERT INTO project_agent_state") &&
+            sql.includes("ON CONFLICT(project_id)") &&
+            sql.includes("RETURNING *")
+          ) {
+            const pid = String(args[0]);
+            const wid = String(args[1]);
+            const label = String(args[2]);
+            const connectedAt = Number(args[3]);
+            const lastSeenAt = Number(args[4]);
+            const sameWatcherCutoff = Number(args[5]);
+            const staleCutoff = Number(args[6]);
+            const takeoverFlag = Number(args[7]);
+            const prev = watcherStates.get(pid);
+            if (!prev) {
+              const row = {
+                project_id: pid,
+                active_watcher_id: wid,
+                active_watcher_label: label,
+                connected_at: connectedAt,
+                last_seen_at: lastSeenAt,
+                acked_event_id: 0,
+              };
+              watcherStates.set(pid, row);
+              return { ...row };
+            }
+            const canClaim =
+              prev.active_watcher_id === null ||
+              prev.active_watcher_id === wid ||
+              prev.last_seen_at === null ||
+              prev.last_seen_at < staleCutoff ||
+              takeoverFlag === 1;
+            if (!canClaim) return null;
+            const nextConnectedAt =
+              prev.active_watcher_id === wid &&
+              prev.connected_at !== null &&
+              prev.last_seen_at !== null &&
+              prev.last_seen_at >= sameWatcherCutoff
+                ? prev.connected_at
+                : connectedAt;
+            const row = {
+              project_id: pid,
+              active_watcher_id: wid,
+              active_watcher_label: label,
+              connected_at: nextConnectedAt,
+              last_seen_at: lastSeenAt,
+              acked_event_id: prev.acked_event_id,
+            };
+            watcherStates.set(pid, row);
+            return { ...row };
+          }
           if (sql.includes("FROM project_agent_state WHERE project_id = ?")) {
             const row = watcherStates.get(String(args[0]));
             return row ? { ...row } : null;

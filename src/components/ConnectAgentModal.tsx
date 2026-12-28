@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   Bot,
   Check,
@@ -10,6 +11,9 @@ import {
   Loader2,
   Lock,
   Plus,
+  Skull,
+  Sparkles,
+  Square,
   Terminal,
   Trash2,
   User,
@@ -17,12 +21,13 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { formatTimestamp } from "../lib/format";
+import { formatModelShort, formatTimestamp } from "../lib/format";
 import type {
   AgentWatcher,
   ApiTokenInfo,
   ApiTokenScope,
   Project,
+  ProjectAgent,
   ProjectLock,
   ProjectMemberRole,
   ProjectSchedule,
@@ -41,6 +46,11 @@ interface ConnectAgentModalProps {
   checkingConnection?: boolean;
   webhooks?: ProjectWebhook[];
   schedules?: ProjectSchedule[];
+  agents?: ProjectAgent[];
+  onControlAgent?: (
+    name: string,
+    input: { action: "cancel" | "kill" | "switch_model"; model?: string },
+  ) => Promise<void>;
   onClose: () => void;
   onChanged: () => void;
 }
@@ -115,6 +125,8 @@ export const ConnectAgentModal = ({
   checkingConnection = false,
   webhooks = [],
   schedules = [],
+  agents = [],
+  onControlAgent,
   onClose,
   onChanged,
 }: ConnectAgentModalProps) => {
@@ -128,6 +140,9 @@ export const ConnectAgentModal = ({
   const [showDetails, setShowDetails] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [switchingAgent, setSwitchingAgent] = useState<string | null>(null);
+  const [modelDraft, setModelDraft] = useState("");
+  const [busyControlKey, setBusyControlKey] = useState<string | null>(null);
   const [installOs, setInstallOs] = useState<"unix" | "windows">(() => {
     if (typeof navigator !== "undefined") {
       const ua = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
@@ -243,6 +258,33 @@ export const ConnectAgentModal = ({
     }
   };
 
+  const handleControlAgent = async (
+    name: string,
+    input: { action: "cancel" | "kill" | "switch_model"; model?: string },
+  ) => {
+    if (!project || busyControlKey) return;
+    setError(null);
+    setBusyControlKey(`${name}:${input.action}`);
+    try {
+      if (onControlAgent) {
+        await onControlAgent(name, input);
+      } else {
+        await api.controlProjectAgent(project.id, name, input);
+        onChanged();
+      }
+      if (input.action === "switch_model") {
+        setSwitchingAgent(null);
+        setModelDraft("");
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not send agent control",
+      );
+    } finally {
+      setBusyControlKey(null);
+    }
+  };
+
   const installCmd =
     installOs === "windows"
       ? `irm ${origin}/install.ps1 | iex`
@@ -263,7 +305,12 @@ export const ConnectAgentModal = ({
   ).length;
   const isProjectAdmin = !project || viewerRole === "admin";
 
+  const liveAgents = agents.filter((a) => a.state !== "killed");
+
   const manageSummaryParts = [
+    liveAgents.length > 0
+      ? `${liveAgents.length} ${liveAgents.length === 1 ? "agent" : "agents"}`
+      : null,
     tokens.length > 0
       ? `${tokens.length} ${tokens.length === 1 ? "token" : "tokens"}`
       : null,
@@ -816,6 +863,161 @@ export const ConnectAgentModal = ({
                 </p>
               ) : (
                 <>
+                  {/* Active agents & remote controls */}
+                  {project && liveAgents.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-mono uppercase tracking-wider text-neutral-400">
+                        Active agents
+                      </div>
+                      <div className="space-y-2">
+                        {liveAgents.map((agent) => {
+                          const isWorking = agent.state === "working";
+                          const isQuota = agent.lastErrorKind === "quota";
+                          const isSwitching = switchingAgent === agent.name;
+                          const isBusy =
+                            busyControlKey?.startsWith(`${agent.name}:`) ??
+                            false;
+                          return (
+                            <div
+                              key={agent.name}
+                              className={`px-3 py-2.5 rounded-xl border text-xs space-y-2 ${
+                                isQuota
+                                  ? "border-amber-300/80 dark:border-amber-700/70 bg-amber-50/40 dark:bg-amber-950/15"
+                                  : "border-neutral-200 dark:border-neutral-800"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                      isWorking
+                                        ? "bg-emerald-500 animate-pulse"
+                                        : agent.state === "stopped"
+                                          ? "bg-amber-500"
+                                          : "bg-neutral-400"
+                                    }`}
+                                  />
+                                  <span className="font-mono font-medium text-neutral-900 dark:text-neutral-100 truncate">
+                                    {agent.name}
+                                  </span>
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
+                                    {agent.role}
+                                  </span>
+                                  {agent.model && (
+                                    <span className="font-mono text-[11px] text-neutral-400 truncate">
+                                      {formatModelShort(agent.model)}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="font-mono text-[11px] text-neutral-400 shrink-0">
+                                  {agent.state}
+                                </span>
+                              </div>
+
+                              {isQuota && (
+                                <div className="flex items-center gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">
+                                    {agent.lastErrorDetail || "Quota exhausted"}
+                                  </span>
+                                </div>
+                              )}
+
+                              {isProjectAdmin && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {isWorking && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        void handleControlAgent(agent.name, {
+                                          action: "cancel",
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer disabled:opacity-40"
+                                    >
+                                      <Square className="w-2.5 h-2.5" />
+                                      Cancel
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      if (isSwitching) {
+                                        setSwitchingAgent(null);
+                                        setModelDraft("");
+                                      } else {
+                                        setSwitchingAgent(agent.name);
+                                        setModelDraft(
+                                          agent.desiredModel ??
+                                            agent.model ??
+                                            "",
+                                        );
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer disabled:opacity-40"
+                                  >
+                                    <Sparkles className="w-2.5 h-2.5" />
+                                    Switch model
+                                  </button>
+                                  {agent.role !== "coordinator" && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() =>
+                                        void handleControlAgent(agent.name, {
+                                          action: "kill",
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer disabled:opacity-40"
+                                    >
+                                      <Skull className="w-2.5 h-2.5" />
+                                      Kill
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              {isSwitching && isProjectAdmin && (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const nextModel = modelDraft.trim();
+                                    if (!nextModel) return;
+                                    void handleControlAgent(agent.name, {
+                                      action: "switch_model",
+                                      model: nextModel,
+                                    });
+                                  }}
+                                  className="flex items-center gap-1.5"
+                                >
+                                  <input
+                                    type="text"
+                                    value={modelDraft}
+                                    onChange={(e) =>
+                                      setModelDraft(e.target.value)
+                                    }
+                                    placeholder="model name…"
+                                    autoFocus
+                                    className="flex-1 min-w-0 px-2.5 py-1 text-[11px] font-mono rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                                  />
+                                  <button
+                                    type="submit"
+                                    disabled={!modelDraft.trim() || isBusy}
+                                    className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-40 cursor-pointer shrink-0"
+                                  >
+                                    Apply
+                                  </button>
+                                </form>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Active tokens */}
                   {(loading || tokens.length > 0) && (
                     <div className="space-y-2">

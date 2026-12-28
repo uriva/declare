@@ -63,6 +63,56 @@ const createLockMockDb = () => {
       const exec = (args: unknown[]) => ({
         async first() {
           if (
+            sql.includes("INSERT INTO project_locks") &&
+            sql.includes("ON CONFLICT(project_id, scope)") &&
+            sql.includes("RETURNING *")
+          ) {
+            const projectId = String(args[0]);
+            const scope = String(args[1]);
+            const owner = String(args[2]);
+            const note = args[3] == null ? null : String(args[3]);
+            const acquiredAt = Number(args[4]);
+            const updatedAt = Number(args[5]);
+            const expiresAt = Number(args[6]);
+            const nowCheck = Number(args[7]);
+            const expiryCheck = Number(args[8]);
+            const forceFlag = Number(args[9]);
+            const key = `${projectId}::${scope}`;
+            const existing = rows.get(key);
+            if (!existing) {
+              const row = {
+                project_id: projectId,
+                scope,
+                owner,
+                note,
+                acquired_at: acquiredAt,
+                updated_at: updatedAt,
+                expires_at: expiresAt,
+              };
+              rows.set(key, row);
+              return { ...row };
+            }
+            const canUpdate =
+              existing.expires_at <= expiryCheck ||
+              existing.owner === owner ||
+              forceFlag === 1;
+            if (!canUpdate) return null;
+            const nextRow = {
+              project_id: projectId,
+              scope,
+              owner,
+              note: note ?? existing.note,
+              acquired_at:
+                existing.expires_at > nowCheck && existing.owner === owner
+                  ? existing.acquired_at
+                  : acquiredAt,
+              updated_at: updatedAt,
+              expires_at: expiresAt,
+            };
+            rows.set(key, nextRow);
+            return { ...nextRow };
+          }
+          if (
             sql.includes("FROM project_locks WHERE project_id = ? AND scope = ?")
           ) {
             return rows.get(`${args[0]}::${args[1]}`) ?? null;
@@ -669,6 +719,57 @@ describe("single-agent project lease & server-side event cursor", () => {
       prepare(sql: string) {
         const exec = (args: unknown[]) => ({
           async first() {
+            if (
+              sql.includes("INSERT INTO project_agent_state") &&
+              sql.includes("ON CONFLICT(project_id)") &&
+              sql.includes("RETURNING *")
+            ) {
+              const pid = String(args[0]);
+              const wid = String(args[1]);
+              const label = String(args[2]);
+              const connectedAt = Number(args[3]);
+              const lastSeenAt = Number(args[4]);
+              const sameWatcherCutoff = Number(args[5]);
+              const staleCutoff = Number(args[6]);
+              const takeoverFlag = Number(args[7]);
+              const prev = stateRows.get(pid);
+              if (!prev) {
+                const row = {
+                  project_id: pid,
+                  active_watcher_id: wid,
+                  active_watcher_label: label,
+                  connected_at: connectedAt,
+                  last_seen_at: lastSeenAt,
+                  acked_event_id: 0,
+                };
+                stateRows.set(pid, row);
+                return { ...row };
+              }
+              const canClaim =
+                prev.active_watcher_id === null ||
+                prev.active_watcher_id === wid ||
+                prev.last_seen_at === null ||
+                prev.last_seen_at < staleCutoff ||
+                takeoverFlag === 1;
+              if (!canClaim) return null;
+              const nextConnectedAt =
+                prev.active_watcher_id === wid &&
+                prev.connected_at !== null &&
+                prev.last_seen_at !== null &&
+                prev.last_seen_at >= sameWatcherCutoff
+                  ? prev.connected_at
+                  : connectedAt;
+              const row = {
+                project_id: pid,
+                active_watcher_id: wid,
+                active_watcher_label: label,
+                connected_at: nextConnectedAt,
+                last_seen_at: lastSeenAt,
+                acked_event_id: prev.acked_event_id,
+              };
+              stateRows.set(pid, row);
+              return { ...row };
+            }
             if (sql.includes("FROM project_agent_state WHERE project_id = ?")) {
               return stateRows.get(String(args[0])) ?? null;
             }

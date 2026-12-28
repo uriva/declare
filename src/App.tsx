@@ -30,7 +30,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api, isProjectLimitError } from "./api";
+import { api, ApiError, isProjectLimitError } from "./api";
 import { startBillingActivationPoll } from "./lib/billingPoll";
 import {
   identifyAnalyticsUser,
@@ -42,8 +42,10 @@ import {
 import type {
   AssignedIssueSummary,
   BillingStatus,
+  BoardMessage,
   HighlightFeedItem,
   ProjectDetail,
+  ProjectLiveDelta,
   ProjectSummary,
   SharedFile,
 } from "./types";
@@ -122,7 +124,7 @@ import { LiveActivityBadge } from "./components/LiveActivityBadge";
 import { NextWakeupBadge } from "./components/NextWakeupBadge";
 import { IssuesTab } from "./components/IssuesTab";
 import { VaultTab } from "./components/VaultTab";
-import { EventLogTab } from "./components/EventLogTab";
+import { EventLogTab, type EventLogSubView } from "./components/EventLogTab";
 import { NewProjectModal } from "./components/NewProjectModal";
 import { RenameProjectModal } from "./components/RenameProjectModal";
 import { CollaboratorsModal } from "./components/CollaboratorsModal";
@@ -301,12 +303,15 @@ export const App = () => {
   const [selectedEventId, setSelectedEventId] = useState<string | null>(
     initialRoute.eventId ?? null,
   );
+  const [logSubView, setLogSubView] = useState<EventLogSubView>("events");
   const pendingProjectRef = useRef<string | null>(initialRoute.projectRef);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const detailRef = useRef<ProjectDetail | null>(null);
   detailRef.current = detail;
   const [detailError, setDetailError] = useState<string | null>(null);
   const refreshInFlightRef = useRef(false);
+  const livePollInFlightRef = useRef(false);
+  const liveEndpointUnsupportedRef = useRef(false);
   const detailCacheRef = useRef<ProjectDetailCache>(new Map());
   const prefetchInFlightRef = useRef<Set<string>>(new Set());
   const pendingRepliesRef = useRef<Map<string, PendingIssueReply>>(new Map());
@@ -802,6 +807,184 @@ export const App = () => {
     [loadDetail, loadProjects],
   );
 
+  const pollProjectLive = useCallback(
+    (id: string | null) => {
+      if (!id || livePollInFlightRef.current || refreshInFlightRef.current) {
+        return;
+      }
+      if (liveEndpointUnsupportedRef.current) {
+        refreshActiveProject(id);
+        return;
+      }
+
+      const currentDetail =
+        detailRef.current && detailRef.current.project.id === id
+          ? detailRef.current
+          : null;
+      const sinceEventId = currentDetail?.events[0]?.id ?? undefined;
+      const currentLatestBoardSeq =
+        currentDetail?.latestBoardSeq ??
+        currentDetail?.boardMessages?.reduce(
+          (maxSeq, msg) => Math.max(maxSeq, msg.seq),
+          0,
+        ) ??
+        0;
+
+      livePollInFlightRef.current = true;
+      void api
+        .fetchProjectLive(id, {
+          sinceEventId,
+          sinceBoardSeq: currentLatestBoardSeq > 0 ? currentLatestBoardSeq : undefined,
+        })
+        .then((delta: ProjectLiveDelta) => {
+          if (selectedIdRef.current !== id) return;
+          const latestDetail =
+            detailRef.current && detailRef.current.project.id === id
+              ? detailRef.current
+              : null;
+
+          const mergeLiveDelta = (prev: ProjectDetail): ProjectDetail => {
+            const existingMsgs = prev.boardMessages ?? [];
+            const incomingMsgs = delta.boardMessages ?? [];
+            let mergedMsgs = existingMsgs;
+            if (incomingMsgs.length > 0) {
+              const bySeq = new Map<number, BoardMessage>();
+              for (const m of existingMsgs) bySeq.set(m.seq, m);
+              for (const m of incomingMsgs) bySeq.set(m.seq, m);
+              mergedMsgs = Array.from(bySeq.values())
+                .sort((a, b) => a.seq - b.seq)
+                .slice(-300);
+            }
+            const nextLatestBoardSeq = Math.max(
+              prev.latestBoardSeq ?? 0,
+              delta.latestBoardSeq ?? 0,
+              mergedMsgs.length > 0 ? mergedMsgs[mergedMsgs.length - 1].seq : 0,
+            );
+            const nextConnectedWatchers = Array.isArray(delta.connectedWatchers)
+              ? delta.connectedWatchers
+              : delta.watcherOnline
+                ? (prev.connectedWatchers ?? [])
+                : [];
+            return {
+              ...prev,
+              connectedWatchers: nextConnectedWatchers,
+              runs: Array.isArray(delta.runs) ? delta.runs : prev.runs,
+              locks: Array.isArray(delta.locks) ? delta.locks : prev.locks,
+              agents: Array.isArray(delta.agents) ? delta.agents : prev.agents,
+              boardMessages: mergedMsgs,
+              latestBoardSeq: nextLatestBoardSeq,
+            };
+          };
+
+          setDetail((prev) =>
+            prev && prev.project.id === id ? mergeLiveDelta(prev) : prev,
+          );
+          updateCachedProjectDetail(detailCacheRef.current, id, mergeLiveDelta);
+
+          const currentEventId = latestDetail?.events[0]?.id ?? null;
+          const currentVersion = latestDetail?.versions[0]?.version ?? 0;
+          const eventAdvanced = Boolean(
+            delta.latestEventId && delta.latestEventId !== currentEventId,
+          );
+          const versionAdvanced =
+            typeof delta.latestVersion === "number" &&
+            delta.latestVersion > currentVersion;
+
+          if (!latestDetail || eventAdvanced || versionAdvanced) {
+            refreshActiveProject(id);
+          }
+        })
+        .catch((err) => {
+          if (err instanceof ApiError && err.status === 404) {
+            liveEndpointUnsupportedRef.current = true;
+            refreshActiveProject(id);
+          }
+          // ignore transient network errors
+        })
+        .finally(() => {
+          livePollInFlightRef.current = false;
+        });
+    },
+    [refreshActiveProject],
+  );
+
+  const handleControlAgent = useCallback(
+    async (
+      projectId: string,
+      name: string,
+      input: { action: "cancel" | "kill" | "switch_model"; model?: string },
+    ) => {
+      const res = await api.controlProjectAgent(projectId, name, input);
+      if (res.agent) {
+        const updatedAgent = res.agent;
+        const applyAgent = (prev: ProjectDetail): ProjectDetail => {
+          const existing = prev.agents ?? [];
+          const hasExisting = existing.some(
+            (a) => a.name === updatedAgent.name,
+          );
+          const nextAgents = hasExisting
+            ? existing.map((a) =>
+                a.name === updatedAgent.name ? updatedAgent : a,
+              )
+            : [...existing, updatedAgent];
+          return { ...prev, agents: nextAgents };
+        };
+        setDetail((prev) =>
+          prev && prev.project.id === projectId ? applyAgent(prev) : prev,
+        );
+        updateCachedProjectDetail(
+          detailCacheRef.current,
+          projectId,
+          applyAgent,
+        );
+      }
+      flash(
+        input.action === "cancel"
+          ? `Cancelled turn for ${name}`
+          : input.action === "kill"
+            ? `Sent kill signal to ${name}`
+            : `Switching ${name} to ${input.model ?? "new model"}`,
+      );
+      pollProjectLive(projectId);
+    },
+    [flash, pollProjectLive],
+  );
+
+  const handlePostBoardMessage = useCallback(
+    async (
+      projectId: string,
+      input: { text: string; channel?: string; issueNumber?: number },
+    ) => {
+      const res = await api.postProjectBoard(projectId, input);
+      if (res.message) {
+        const posted = res.message;
+        const appendBoard = (prev: ProjectDetail): ProjectDetail => {
+          const bySeq = new Map<number, BoardMessage>();
+          for (const m of prev.boardMessages ?? []) bySeq.set(m.seq, m);
+          bySeq.set(posted.seq, posted);
+          const merged = Array.from(bySeq.values())
+            .sort((a, b) => a.seq - b.seq)
+            .slice(-300);
+          return {
+            ...prev,
+            boardMessages: merged,
+            latestBoardSeq: Math.max(prev.latestBoardSeq ?? 0, posted.seq),
+          };
+        };
+        setDetail((prev) =>
+          prev && prev.project.id === projectId ? appendBoard(prev) : prev,
+        );
+        updateCachedProjectDetail(
+          detailCacheRef.current,
+          projectId,
+          appendBoard,
+        );
+      }
+      pollProjectLive(projectId);
+    },
+    [pollProjectLive],
+  );
+
   const loadSharedFiles = useCallback(async () => {
     setSharedFilesLoading(true);
     try {
@@ -868,12 +1051,17 @@ export const App = () => {
   const hasConnectedWatcher =
     detail?.project.status === "active" &&
     (detail.connectedWatchers?.length ?? 0) > 0;
-  const hasRunningAgents = hasLiveAgentActivity(
-    detail?.runs ?? [],
-    detail?.locks ?? [],
-    hasConnectedWatcher,
-    clockNow,
-  );
+  const hasRunningAgents =
+    hasLiveAgentActivity(
+      detail?.runs ?? [],
+      detail?.locks ?? [],
+      hasConnectedWatcher,
+      clockNow,
+    ) ||
+    Boolean(
+      hasConnectedWatcher &&
+        detail?.agents?.some((a) => a.state === "working"),
+    );
 
   const latestDetailEventId = detail?.events[0]?.id ?? null;
   const detailProjectId = detail?.project.id ?? null;
@@ -1157,14 +1345,10 @@ export const App = () => {
     }
 
     if (!selectedId) return;
-    const intervalMs = isWaitingForWatcher
-      ? 1000
-      : hasRunningAgents
-        ? 2000
-        : 4000;
+    const intervalMs = isWaitingForWatcher ? 1000 : 2000;
     const timer = setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      refreshActiveProject(selectedId);
+      pollProjectLive(selectedId);
     }, intervalMs);
 
     const onVisibilityOrFocus = () => {
@@ -1188,6 +1372,7 @@ export const App = () => {
     isCrossProjectView,
     hasRunningAgents,
     isWaitingForWatcher,
+    pollProjectLive,
     refreshActiveProject,
     loadProjects,
     loadUnifiedFeed,
@@ -3935,6 +4120,17 @@ export const App = () => {
                     runs={liveActiveRuns}
                     locks={liveActiveLocks}
                     events={activeDetail.events}
+                    agents={
+                      hasActiveConnectedWatcher
+                        ? (activeDetail.agents ?? [])
+                        : (activeDetail.agents ?? []).filter(
+                            (a) => a.lastErrorKind === "quota",
+                          )
+                    }
+                    isProjectAdmin={isProjectAdmin}
+                    onControlAgent={(name, input) =>
+                      handleControlAgent(project.id, name, input)
+                    }
                     onOpenIssueNumber={(num) => {
                       setActiveTab("issues");
                       setSelectedIssueNumber(num);
@@ -3942,6 +4138,7 @@ export const App = () => {
                       refreshActiveProject(project.id);
                     }}
                     onOpenEvent={(eventId) => {
+                      setLogSubView("events");
                       setActiveTab("events");
                       setSelectedIssueNumber(null);
                       setSelectedEventId(eventId);
@@ -3949,7 +4146,14 @@ export const App = () => {
                         eventId,
                       });
                     }}
-                    onOpenLog={() => navigateTab("events")}
+                    onOpenLog={() => {
+                      setLogSubView("events");
+                      navigateTab("events");
+                    }}
+                    onOpenSwarm={() => {
+                      setLogSubView("swarm");
+                      navigateTab("events");
+                    }}
                   />
                   <div className="hidden md:flex items-center">
                     <NextWakeupBadge
@@ -4350,13 +4554,32 @@ export const App = () => {
 
             {activeTab === "events" && (
               <EventLogTab
+                projectId={project.id}
                 projectSlug={project.slug}
                 events={activeDetail.events}
                 runs={liveActiveRuns}
+                agents={activeDetail.agents ?? []}
+                boardMessages={activeDetail.boardMessages ?? []}
+                latestBoardSeq={activeDetail.latestBoardSeq ?? 0}
+                isProjectAdmin={isProjectAdmin}
                 highlights={activeDetail.highlights}
                 movieHighlights={activeDetail.movieHighlights}
                 usage={activeDetail.usage}
                 focusEventId={selectedEventId}
+                subView={logSubView}
+                onSubViewChange={setLogSubView}
+                onControlAgent={(name, input) =>
+                  handleControlAgent(project.id, name, input)
+                }
+                onPostBoardMessage={(input) =>
+                  handlePostBoardMessage(project.id, input)
+                }
+                onOpenIssueNumber={(num) => {
+                  setActiveTab("issues");
+                  setSelectedIssueNumber(num);
+                  syncUrl(project.slug, "issues", num, "push");
+                  refreshActiveProject(project.id);
+                }}
                 onCopyEventLink={() => flash("Copied link to log event")}
               />
             )}
@@ -4638,6 +4861,12 @@ export const App = () => {
           checkingConnection={project ? isWaitingForWatcher : false}
           webhooks={project ? (detail?.webhooks ?? []) : []}
           schedules={project ? (detail?.schedules ?? []) : []}
+          agents={project ? (detail?.agents ?? []) : []}
+          onControlAgent={
+            project
+              ? (name, input) => handleControlAgent(project.id, name, input)
+              : undefined
+          }
           onClose={() => setShowConnectAgentModal(false)}
           onChanged={() => {
             if (project) void loadDetail(project.id, false);

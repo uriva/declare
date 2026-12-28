@@ -274,6 +274,7 @@ const mapWakeEvent = (r: Row): WakeEvent => ({
     ? (JSON.parse(String(r.payload_json)) as Record<string, unknown>)
     : null,
   causeEventId: r.cause_event_id ? String(r.cause_event_id) : null,
+  ...(r.target_agent ? { targetAgent: String(r.target_agent) } : {}),
   createdAt: Number(r.created_at),
 });
 
@@ -286,28 +287,75 @@ export const enqueueWakeEvent = async (
     summary: string;
     payload?: Record<string, unknown> | null;
     causeEventId?: string | null;
+    targetAgent?: string | null;
     now?: number;
   },
 ): Promise<WakeEvent> => {
   const now = input.now ?? Date.now();
   const payloadJson = input.payload ? JSON.stringify(input.payload) : null;
-  const row = (await db
-    .prepare(
-      `INSERT INTO wake_events
-       (project_id, kind, actor, summary, payload_json, cause_event_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       RETURNING *`,
-    )
-    .bind(
-      input.projectId,
-      input.kind,
-      input.actor,
-      input.summary.trim().slice(0, 500),
-      payloadJson,
-      input.causeEventId ?? null,
-      now,
-    )
-    .first()) as Row | null;
+  const targetAgent =
+    typeof input.targetAgent === "string" && input.targetAgent.trim()
+      ? input.targetAgent.trim().toLowerCase().slice(0, 40)
+      : null;
+  let row: Row | null = null;
+  if (targetAgent) {
+    try {
+      row = (await db
+        .prepare(
+          `INSERT INTO wake_events
+           (project_id, kind, actor, summary, payload_json, cause_event_id, target_agent, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING *`,
+        )
+        .bind(
+          input.projectId,
+          input.kind,
+          input.actor,
+          input.summary.trim().slice(0, 500),
+          payloadJson,
+          input.causeEventId ?? null,
+          targetAgent,
+          now,
+        )
+        .first()) as Row | null;
+    } catch {
+      row = (await db
+        .prepare(
+          `INSERT INTO wake_events
+           (project_id, kind, actor, summary, payload_json, cause_event_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           RETURNING *`,
+        )
+        .bind(
+          input.projectId,
+          input.kind,
+          input.actor,
+          input.summary.trim().slice(0, 500),
+          payloadJson,
+          input.causeEventId ?? null,
+          now,
+        )
+        .first()) as Row | null;
+    }
+  } else {
+    row = (await db
+      .prepare(
+        `INSERT INTO wake_events
+         (project_id, kind, actor, summary, payload_json, cause_event_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         RETURNING *`,
+      )
+      .bind(
+        input.projectId,
+        input.kind,
+        input.actor,
+        input.summary.trim().slice(0, 500),
+        payloadJson,
+        input.causeEventId ?? null,
+        now,
+      )
+      .first()) as Row | null;
+  }
   if (!row) {
     return {
       id: 0,
@@ -317,6 +365,7 @@ export const enqueueWakeEvent = async (
       summary: input.summary.trim().slice(0, 500),
       payload: input.payload ?? null,
       causeEventId: input.causeEventId ?? null,
+      ...(targetAgent ? { targetAgent } : {}),
       createdAt: now,
     };
   }
@@ -370,6 +419,7 @@ export const checkExternalWakeStorm = async (
   input: {
     projectId: string;
     actor: string;
+    kind?: string;
     now?: number;
     windowMs?: number;
     threshold?: number;
@@ -380,6 +430,9 @@ export const checkExternalWakeStorm = async (
   recentCount: number;
   shouldAlert: boolean;
 }> => {
+  if (input.kind === "agent.control") {
+    return { throttled: false, recentCount: 0, shouldAlert: false };
+  }
   const now = input.now ?? Date.now();
   const windowMs = input.windowMs ?? WAKE_STORM_WINDOW_MS;
   const threshold = input.threshold ?? WAKE_STORM_THRESHOLD;
@@ -389,7 +442,7 @@ export const checkExternalWakeStorm = async (
     .prepare(
       `SELECT COUNT(*) AS cnt
        FROM wake_events
-       WHERE project_id = ? AND actor = ? AND kind != 'wake.storm_detected' AND created_at >= ?`,
+       WHERE project_id = ? AND actor = ? AND kind NOT IN ('wake.storm_detected', 'agent.control') AND created_at >= ?`,
     )
     .bind(input.projectId, input.actor, now - windowMs)
     .first()) as { cnt?: number } | null;
@@ -475,6 +528,50 @@ export const acquireProjectLock = async (
   const ttlSeconds = clampLockTtlSeconds(input.ttlSeconds);
   const now = input.now ?? Date.now();
   const expiresAt = now + ttlSeconds * 1000;
+  const forceFlag = input.force ? 1 : 0;
+
+  // Atomic SQLite CAS upsert: acquires iff no row exists, existing lease expired,
+  // caller already owns it, or force=true.
+  const casRow = (await db
+    .prepare(
+      `INSERT INTO project_locks
+       (project_id, scope, owner, note, acquired_at, updated_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, scope) DO UPDATE SET
+         owner = excluded.owner,
+         note = COALESCE(excluded.note, project_locks.note),
+         acquired_at = CASE
+           WHEN project_locks.expires_at > ? AND project_locks.owner = excluded.owner
+             THEN project_locks.acquired_at
+           ELSE excluded.acquired_at
+         END,
+         updated_at = excluded.updated_at,
+         expires_at = excluded.expires_at
+       WHERE project_locks.expires_at <= ?
+          OR project_locks.owner = excluded.owner
+          OR ? = 1
+       RETURNING *`,
+    )
+    .bind(
+      input.projectId,
+      scope,
+      owner,
+      note,
+      now,
+      now,
+      expiresAt,
+      now,
+      now,
+      forceFlag,
+    )
+    .first()) as Row | null;
+
+  if (casRow) {
+    return {
+      acquired: true,
+      lock: mapLock(casRow),
+    };
+  }
 
   const existingRow = (await db
     .prepare(
@@ -485,52 +582,12 @@ export const acquireProjectLock = async (
 
   if (existingRow) {
     const existing = mapLock(existingRow);
-    const activeByOther =
-      existing.expiresAt > now && existing.owner !== owner;
-    if (activeByOther && !input.force) {
-      return {
-        acquired: false,
-        lock: existing,
-        heldBy: existing,
-      };
-    }
-
-    const acquiredAt =
-      existing.expiresAt > now && existing.owner === owner
-        ? existing.acquiredAt
-        : now;
-
-    await db
-      .prepare(
-        `UPDATE project_locks
-         SET owner = ?, note = ?, acquired_at = ?, updated_at = ?, expires_at = ?
-         WHERE project_id = ? AND scope = ?`,
-      )
-      .bind(owner, note ?? existing.note, acquiredAt, now, expiresAt, input.projectId, scope)
-      .run();
-
     return {
-      acquired: true,
-      lock: {
-        projectId: input.projectId,
-        scope,
-        owner,
-        note: note ?? existing.note,
-        acquiredAt,
-        updatedAt: now,
-        expiresAt,
-      },
+      acquired: false,
+      lock: existing,
+      heldBy: existing,
     };
   }
-
-  await db
-    .prepare(
-      `INSERT INTO project_locks
-       (project_id, scope, owner, note, acquired_at, updated_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(input.projectId, scope, owner, note, now, now, expiresAt)
-    .run();
 
   return {
     acquired: true,
@@ -1339,22 +1396,63 @@ export const claimProjectWatcher = async (
   const label = sanitizeAgentName(input.label, "claire");
   const now = input.now ?? Date.now();
   const ttlMs = input.ttlMs ?? WATCHER_ONLINE_TTL_MS;
+  const staleCutoff = now - ttlMs;
+  const takeoverFlag = input.takeover ? 1 : 0;
 
-  const current = await getProjectAgentState(db, input.projectId);
-  const heldByOther =
-    Boolean(current.activeWatcherId) &&
-    current.activeWatcherId !== watcherId &&
-    current.lastSeenAt != null &&
-    current.lastSeenAt >= now - ttlMs;
+  const prev = await getProjectAgentState(db, input.projectId);
+  const wasActiveSameWatcher =
+    prev.activeWatcherId === watcherId &&
+    prev.connectedAt != null &&
+    prev.lastSeenAt != null &&
+    prev.lastSeenAt >= staleCutoff;
 
-  if (heldByOther && !input.takeover) {
+  // Atomic SQLite CAS upsert: claims iff no active watcher, same watcher,
+  // previous watcher expired (last_seen_at < staleCutoff), or takeover=true.
+  const casRow = (await db
+    .prepare(
+      `INSERT INTO project_agent_state
+       (project_id, active_watcher_id, active_watcher_label, connected_at, last_seen_at, acked_event_id)
+       VALUES (?, ?, ?, ?, ?, 0)
+       ON CONFLICT(project_id) DO UPDATE SET
+         active_watcher_id = excluded.active_watcher_id,
+         active_watcher_label = excluded.active_watcher_label,
+         connected_at = CASE
+           WHEN project_agent_state.active_watcher_id = excluded.active_watcher_id
+            AND project_agent_state.connected_at IS NOT NULL
+            AND project_agent_state.last_seen_at IS NOT NULL
+            AND project_agent_state.last_seen_at >= ?
+             THEN project_agent_state.connected_at
+           ELSE excluded.connected_at
+         END,
+         last_seen_at = excluded.last_seen_at
+       WHERE project_agent_state.active_watcher_id IS NULL
+          OR project_agent_state.active_watcher_id = excluded.active_watcher_id
+          OR project_agent_state.last_seen_at IS NULL
+          OR project_agent_state.last_seen_at < ?
+          OR ? = 1
+       RETURNING *`,
+    )
+    .bind(
+      input.projectId,
+      watcherId,
+      label,
+      now,
+      now,
+      staleCutoff,
+      staleCutoff,
+      takeoverFlag,
+    )
+    .first()) as Row | null;
+
+  if (!casRow) {
+    const current = await getProjectAgentState(db, input.projectId);
     return {
       claimed: false,
       isNewConnection: false,
       state: current,
       activeWatcher: {
         projectId: input.projectId,
-        watcherId: current.activeWatcherId!,
+        watcherId: current.activeWatcherId ?? "unknown",
         label: current.activeWatcherLabel || "claire",
         connectedAt: current.connectedAt ?? now,
         lastSeenAt: current.lastSeenAt ?? now,
@@ -1362,46 +1460,11 @@ export const claimProjectWatcher = async (
     };
   }
 
-  const isActiveSameWatcher =
-    current.activeWatcherId === watcherId &&
-    current.connectedAt != null &&
-    current.lastSeenAt != null &&
-    current.lastSeenAt >= now - ttlMs;
-  const connectedAt = isActiveSameWatcher ? current.connectedAt! : now;
-  const isNewConnection = !isActiveSameWatcher;
-
-  await db
-    .prepare(
-      `INSERT INTO project_agent_state
-       (project_id, active_watcher_id, active_watcher_label, connected_at, last_seen_at, acked_event_id)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(project_id) DO UPDATE SET
-         active_watcher_id = excluded.active_watcher_id,
-         active_watcher_label = excluded.active_watcher_label,
-         connected_at = excluded.connected_at,
-         last_seen_at = excluded.last_seen_at`,
-    )
-    .bind(
-      input.projectId,
-      watcherId,
-      label,
-      connectedAt,
-      now,
-      current.ackedEventId,
-    )
-    .run();
-
+  const nextState = mapAgentState(casRow);
   return {
     claimed: true,
-    isNewConnection,
-    state: {
-      projectId: input.projectId,
-      activeWatcherId: watcherId,
-      activeWatcherLabel: label,
-      connectedAt,
-      lastSeenAt: now,
-      ackedEventId: current.ackedEventId,
-    },
+    isNewConnection: !wasActiveSameWatcher,
+    state: nextState,
   };
 };
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -35,13 +35,30 @@ interface CliConfig {
   lastProjectIds?: string[];
 }
 
-export interface WatchProjectState {
+export interface WatchAgentState {
   harness?: SupportedHarness;
+  model?: string;
   threadId?: string;
   lastEventId: number;
   agyStepCursors?: Record<string, number>;
   threadTurns?: number;
   lastTurnAt?: number;
+  ackedControlId?: number;
+  workspacePath?: string;
+  workspaceBranch?: string;
+  repoPath?: string;
+}
+
+export interface WatchProjectState {
+  harness?: SupportedHarness;
+  model?: string;
+  threadId?: string;
+  lastEventId: number;
+  agyStepCursors?: Record<string, number>;
+  threadTurns?: number;
+  lastTurnAt?: number;
+  ackedControlId?: number;
+  agents?: Record<string, WatchAgentState>;
 }
 
 export type WatchStateMap = Record<string, WatchProjectState>;
@@ -54,6 +71,8 @@ export const DEFAULT_MAX_IDLE_MINUTES = 30;
 export const DEFAULT_MAX_TURNS = 12;
 export const DEFAULT_STALL_WARN_MS = 3 * 60_000;
 export const DEFAULT_STALL_TIMEOUT_MINUTES = 15;
+export const DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES = 20;
+export const DEFAULT_ACTIVITY_HEARTBEAT_MS = 3_000;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 
 const loadConfig = (configPath = CONFIG_PATH): Partial<CliConfig> => {
@@ -290,10 +309,10 @@ const loadWatchState = (statePath = WATCH_STATE_PATH): WatchStateMap => {
   }
 };
 
-export const mergeWatchProjectState = (
-  disk: WatchProjectState | undefined,
-  next: WatchProjectState,
-): WatchProjectState => {
+const mergeWatchAgentState = (
+  disk: WatchAgentState | undefined,
+  next: WatchAgentState,
+): WatchAgentState => {
   const sameThread = Boolean(disk?.threadId && disk.threadId === next.threadId);
   let mergedCursors: Record<string, number> | undefined;
   if (sameThread && (disk?.agyStepCursors || next.agyStepCursors)) {
@@ -312,14 +331,54 @@ export const mergeWatchProjectState = (
   const mergedLastTurnAt = sameThread
     ? Math.max(disk?.lastTurnAt ?? 0, next.lastTurnAt ?? 0)
     : (next.lastTurnAt ?? 0);
+  const mergedAckedControlId = Math.max(
+    disk?.ackedControlId ?? 0,
+    next.ackedControlId ?? 0,
+  );
 
   return {
     ...(next.harness ? { harness: next.harness } : {}),
+    ...(next.model ? { model: next.model } : {}),
     ...(next.threadId ? { threadId: next.threadId } : {}),
     lastEventId: Math.max(disk?.lastEventId ?? 0, next.lastEventId),
     ...(mergedCursors ? { agyStepCursors: mergedCursors } : {}),
     ...(mergedTurns > 0 ? { threadTurns: mergedTurns } : {}),
     ...(mergedLastTurnAt > 0 ? { lastTurnAt: mergedLastTurnAt } : {}),
+    ...(mergedAckedControlId > 0 ? { ackedControlId: mergedAckedControlId } : {}),
+    ...(next.workspacePath ? { workspacePath: next.workspacePath } : {}),
+    ...(next.workspaceBranch ? { workspaceBranch: next.workspaceBranch } : {}),
+    ...(next.repoPath ? { repoPath: next.repoPath } : {}),
+  };
+};
+
+export const mergeWatchProjectState = (
+  disk: WatchProjectState | undefined,
+  next: WatchProjectState,
+): WatchProjectState => {
+  const base = mergeWatchAgentState(disk, next);
+  let mergedAgents: Record<string, WatchAgentState> | undefined;
+  if (disk?.agents || next.agents) {
+    mergedAgents = {};
+    const names = new Set([
+      ...Object.keys(disk?.agents ?? {}),
+      ...Object.keys(next.agents ?? {}),
+    ]);
+    for (const name of names) {
+      const d = disk?.agents?.[name];
+      const n = next.agents?.[name];
+      if (n) {
+        mergedAgents[name] = mergeWatchAgentState(d, n);
+      } else if (d) {
+        mergedAgents[name] = { ...d };
+      }
+    }
+    if (Object.keys(mergedAgents).length === 0) {
+      mergedAgents = undefined;
+    }
+  }
+  return {
+    ...base,
+    ...(mergedAgents ? { agents: mergedAgents } : {}),
   };
 };
 
@@ -388,6 +447,16 @@ const strFlag = (flags: Record<string, string | boolean>, ...names: string[]): s
 const boolFlag = (flags: Record<string, string | boolean>, ...names: string[]): boolean =>
   names.some((name) => flags[name] === true || flags[name] === "true");
 
+export const findUnknownFlags = (
+  flags: Record<string, string | boolean>,
+  knownFlags: Iterable<string>,
+): string[] => {
+  const known = new Set(knownFlags);
+  return Object.keys(flags)
+    .filter((k) => !known.has(k))
+    .sort();
+};
+
 const resolveConnection = (flags: Record<string, string | boolean>) => {
   const saved = loadConfig();
   const url = (
@@ -407,6 +476,10 @@ const resolveConnection = (flags: Record<string, string | boolean>) => {
     strFlag(flags, "as", "agent", "agent-name") ||
     process.env.DECLARE_AGENT ||
     undefined;
+  const agentRole =
+    strFlag(flags, "as-role") ||
+    process.env.DECLARE_ROLE ||
+    undefined;
 
   if (!url) {
     throw new Error(
@@ -418,7 +491,7 @@ const resolveConnection = (flags: Record<string, string | boolean>) => {
       "Missing API token. Run `dcl login --url https://... --token dcl_...` or set DECLARE_TOKEN.",
     );
   }
-  return { url, token, projectId, agentName };
+  return { url, token, projectId, agentName, agentRole };
 };
 
 const requireProjectId = (projectId: string): string => {
@@ -462,17 +535,22 @@ export const extractWakeIssueNumbers = (events: WakeEventMsg[]): number[] => {
 };
 
 const apiCall = async <T = unknown>(
-  conn: { url: string; token: string; agentName?: string },
+  conn: { url: string; token: string; agentName?: string; agentRole?: string },
   path: string,
-  init?: { method?: string; body?: unknown },
+  init?: { method?: string; body?: unknown; agentName?: string; agentRole?: string },
 ): Promise<T> => {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${conn.token}`,
     "Content-Type": "application/json",
     ...buildTurnHeaders(),
   };
-  if (conn.agentName) {
-    headers["X-Declare-Agent"] = conn.agentName;
+  const effectiveAgent = init?.agentName ?? conn.agentName;
+  const effectiveRole = init?.agentRole ?? conn.agentRole;
+  if (effectiveAgent) {
+    headers["X-Declare-Agent"] = effectiveAgent;
+  }
+  if (effectiveRole) {
+    headers["X-Declare-Role"] = effectiveRole;
   }
   const res = await fetch(`${conn.url}${path}`, {
     method: init?.method ?? (init?.body !== undefined ? "POST" : "GET"),
@@ -719,6 +797,7 @@ export interface WakeEventMsg {
   actor: string;
   summary: string;
   payload: Record<string, unknown> | null;
+  targetAgent?: string | null;
   createdAt: number;
 }
 
@@ -936,6 +1015,9 @@ export const buildWakePrompt = (
     inlineSkillText?: string | null;
     skillUpdated?: boolean;
     interruptedEvents?: WakeEventMsg[];
+    agentName?: string;
+    agentRole?: string;
+    warmContext?: string | null;
   },
 ): string => {
   const lines = events.map(
@@ -945,16 +1027,20 @@ export const buildWakePrompt = (
   const interruptedLines = interrupted.map(
     (e) => `- [#${e.id} ${e.kind}] (${e.actor}) ${e.summary}`,
   );
-  const hasStorm = [...interrupted, ...events].some(
-    (e) => e.kind === "wake.storm_detected",
+  const allEvents = [...interrupted, ...events];
+  const hasStorm = allEvents.some((e) => e.kind === "wake.storm_detected");
+  const hasBrokenGraph = allEvents.some((e) => e.kind === "graph.broken");
+  const hasMetricAnomaly = allEvents.some((e) => e.kind === "metric.anomaly");
+  const hasGoalStagnant = allEvents.some((e) => e.kind === "goal.stagnant");
+  const hasEmptyPipeline = allEvents.some(
+    (e) => e.kind === "explore.empty_pipeline",
   );
-  const hasBrokenGraph = [...interrupted, ...events].some(
-    (e) => e.kind === "graph.broken",
+  const hasStaleBet = allEvents.some((e) => e.kind === "model.stale_bet");
+  const hasExperimentEvalDue = allEvents.some(
+    (e) => e.kind === "experiment.eval_due",
   );
-  const hasMetricAnomaly = [...interrupted, ...events].some(
-    (e) => e.kind === "metric.anomaly",
-  );
-  const hasMedia = [...interrupted, ...events].some((e) => {
+  const hasSwarmStall = allEvents.some((e) => e.kind === "swarm.stall");
+  const hasMedia = allEvents.some((e) => {
     if (e.summary.includes("/media/med_")) return true;
     if (!e.payload) return false;
     try {
@@ -963,6 +1049,13 @@ export const buildWakePrompt = (
       return false;
     }
   });
+  const isWorker =
+    Boolean(options?.agentRole && options.agentRole !== "coordinator") ||
+    Boolean(
+      options?.agentName &&
+        options.agentName !== "coordinator" &&
+        options.agentName !== "claire",
+    );
   const base = [
     ...(interruptedLines.length > 0
       ? [
@@ -970,6 +1063,13 @@ export const buildWakePrompt = (
           ...interruptedLines,
           "",
           `Review the new update(s) below right away: stop, adjust, or continue whatever was in progress (run \`dcl state --project ${projectId}\` to inspect active locks and current state).`,
+          "",
+        ]
+      : []),
+    ...(options?.warmContext?.trim()
+      ? [
+          "WARM CONTEXT (board-seeded handoff from parent):",
+          options.warmContext.trim(),
           "",
         ]
       : []),
@@ -994,16 +1094,52 @@ export const buildWakePrompt = (
           "",
         ]
       : []),
-    `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, schedules, and \`usage\` (run \`dcl usage --project ${projectId} --hours 24\` for turn-by-turn detail), and handle these updates following the \`declare\` skill.`,
-    ...(hasMedia
+    ...(hasGoalStagnant
       ? [
-          "Attached media detected: download and visually inspect any `/api/projects/.../media/...` items with `dcl media download <mediaId-or-url>` before replying.",
+          `GOAL STAGNANT (anti-waste bottleneck hunt): A core Goal metric has flatlined or declined over the trailing window. Cite at least 2 raw primary data/external sources outside \`# Strategy\` (live analytics/funnels, user chats/transcripts, Stripe data, or live competitor/channel teardown). If \`# Strategy\` flatlined or the last 2 experiments in the same lever failed, spawn a fresh-context \`red-teamer\` worker (\`dcl worker add red-teamer --role red-teamer --brief ...\`) to challenge the current strategy and force an orthogonal lever. Ship either a concrete falsifiable \`dcl issue open --kind experiment\` or a data-backed pivot — NO brainstorming fluff.`,
+          "",
         ]
       : []),
-    "Work the most important, highest-impact items first, align with the owner on a numeric daily uncached token budget by declare's usage formula (`uncachedTokens = inputTokens + outputTokens` — never Low/Medium/High or Light/Steady/Fast labels; ask them to set one if unset and uncached token burn is meaningful), and if trailing uncached token burn (`last24h.uncachedTokens` / `last7d.uncachedTokensPerDay`, not cached `totalTokens`) approaches or exceeds that budget, time yourself into the future (`--wait-hours` on deferred issues or a one-shot `dcl schedule create --in-hours <N>`) instead of churning through lower-priority backlog.",
-    "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents, and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
-    "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
-    'When updating the State document, never write relative-time prose ("in the last 7 days", "this week", "last month"), undated live counts, or ephemeral PR/queue chatter — put live numbers in `widget` blocks / `{{live_...}}` model placeholders and anchor historical findings to explicit calendar dates.',
+    ...(hasEmptyPipeline
+      ? [
+          `EMPTY EXPERIMENT PIPELINE: An unmet Goal has zero active experiments. Identify the single highest-leverage bottleneck from live data and launch 1 concrete, falsifiable \`dcl issue open --kind experiment\` with baseline, \`winCriteria\`, \`killCriteria\`, and \`evalDays\` (execute autonomously if within \`# Autonomous Experiment Guardrails\`, otherwise open 1 crisp gated approval).`,
+          "",
+        ]
+      : []),
+    ...(hasStaleBet
+      ? [
+          `STALE STRATEGY BET: A high-risk assumption or open gap in the project's strategy model has remained untested for >7 days. Gather live data or run the cheapest falsifiable experiment (\`dcl issue open --kind experiment\`) to verify or disprove it now, then update the model/strategy with verified facts.`,
+          "",
+        ]
+      : []),
+    ...(hasExperimentEvalDue
+      ? [
+          `EXPERIMENT EVALUATION DUE: Compare live widget/product metrics directly against the experiment's \`baseline\`, \`winCriteria\`, and \`killCriteria\`. Record an explicit verdict via \`dcl issue verdict <N> scale|pivot|kill --learning "..." [--close --closure-receipt "..."]\` and commit the dated 2-line learning to \`# Strategy\`.`,
+          "",
+        ]
+      : []),
+    ...(hasSwarmStall
+      ? [
+          `SWARM STALL: A worker or \`@mention\` on the board is stalled. Inspect \`dcl board read --project ${projectId}\` and \`dcl worker status --project ${projectId}\`, unblock the cited \`#seq\` / worker (or hot-switch its model via \`dcl worker model\`), and keep work moving.`,
+          "",
+        ]
+      : []),
+    ...(isWorker
+      ? [
+          `Run \`dcl board read --project ${projectId}\` (and \`dcl state --project ${projectId}\` if needed), execute your assigned slice cleanly, post concise verifiable results via \`dcl board post --project ${projectId}\` citing \`#seq\` (start final handoff with \`@coordinator [done]\` or tag your next peer directly), and end your turn to park at zero cost. NEVER call \`dcl finish\`.`,
+        ]
+      : [
+          `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, schedules, and \`usage\` (run \`dcl usage --project ${projectId} --hours 24\` for turn-by-turn detail), and handle these updates following the \`declare\` skill.`,
+          ...(hasMedia
+            ? [
+                "Attached media detected: download and visually inspect any `/api/projects/.../media/...` items with `dcl media download <mediaId-or-url>` before replying.",
+              ]
+            : []),
+          "Work the most important, highest-impact items first, align with the owner on a numeric daily uncached token budget by declare's usage formula (`uncachedTokens = inputTokens + outputTokens` — never Low/Medium/High or Light/Steady/Fast labels). ONLY defer with `--wait-hours` or a one-shot `dcl schedule create --in-hours <N>` when a concrete numeric daily uncached token budget IS set in the document and trailing uncached token burn (`last24h.uncachedTokens` / `last7d.uncachedTokensPerDay`, not cached `totalTokens`) approaches or exceeds that cap — never self-hibernate when no numeric cap is set or the owner chose \"No daily token cap\".",
+          "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents or `dcl worker add` workers (`--workspace share` for isolated git worktrees), and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
+          "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
+          'When updating the State document, never write relative-time prose ("in the last 7 days", "this week", "last month"), undated live counts, or ephemeral PR/queue chatter — put live numbers in `widget` blocks / `{{live_...}}` model placeholders and anchor historical findings to explicit calendar dates.',
+        ]),
   ];
 
   const skillPath = options?.skillPath ?? resolveSkillPath();
@@ -1029,9 +1165,13 @@ export const buildWakePrompt = (
     return base.join("\n");
   }
 
+  const identityLine = isWorker
+    ? `You are worker \`${options?.agentName ?? "worker"}\` (role: \`${options?.agentRole ?? "worker"}\`) for project \`${projectId}\`. Coordinate via \`dcl board\` and NEVER call \`dcl finish\`.`
+    : `You are the coordinator agent (\`claire\`) for project \`${projectId}\`.`;
+
   if (options.inlineSkillText) {
     return [
-      `You are the coordinator agent (\`claire\`) for project \`${projectId}\`.`,
+      identityLine,
       `Follow these \`declare\` skill instructions strictly:`,
       "",
       options.inlineSkillText.trim(),
@@ -1043,7 +1183,7 @@ export const buildWakePrompt = (
   }
 
   return [
-    `You are the coordinator agent (\`claire\`) for project \`${projectId}\`.`,
+    identityLine,
     `First, read and strictly follow the \`declare\` skill at \`${skillPath}\` (or load the installed \`declare\` skill).`,
     "",
     ...base,
@@ -1504,11 +1644,12 @@ export const buildHarnessInvocation = (opts: {
   cwd: string;
   prompt: string;
   threadId?: string;
+  forkSession?: boolean;
   worktree?: string;
   model?: string;
   effort?: string;
 }): { bin: string; args: string[]; stdin?: string } => {
-  const { harness, cwd, prompt, threadId, worktree, model, effort } = opts;
+  const { harness, cwd, prompt, threadId, forkSession, worktree, model, effort } = opts;
   switch (harness) {
     case "agy": {
       const args = [
@@ -1543,6 +1684,9 @@ export const buildHarnessInvocation = (opts: {
       }
       if (threadId) {
         args.push("--resume", threadId);
+        if (forkSession) {
+          args.push("--fork-session");
+        }
       }
       return { bin: "claude", args };
     }
@@ -1570,6 +1714,9 @@ export const buildHarnessInvocation = (opts: {
       }
       if (threadId) {
         args.push("--session", threadId);
+        if (forkSession) {
+          args.push("--fork");
+        }
       } else if (worktree) {
         args.push("--worktree", worktree);
       }
@@ -1587,6 +1734,63 @@ export const buildHarnessInvocation = (opts: {
       return { bin: "t3", args };
     }
   }
+};
+
+export const HARNESS_SUPPORTS_NATIVE_FORK = new Set<SupportedHarness>([
+  "claude",
+  "opencode",
+]);
+
+export const collectUnsupportedHarnessFlagWarnings = (opts: {
+  harness: SupportedHarness | null;
+  effort?: string;
+  worktree?: string;
+  model?: string;
+  fallbackModels?: string[];
+  explicitStallTimeout?: boolean;
+  isCustomCmd?: boolean;
+}): string[] => {
+  const warnings: string[] = [];
+  if (opts.isCustomCmd || !opts.harness) return warnings;
+  const h = opts.harness;
+  if (opts.effort && h !== "agy") {
+    warnings.push(
+      `--effort "${opts.effort}" is only supported by harness "agy" and will be ignored by "${h}".`,
+    );
+  }
+  if (opts.worktree && h !== "opencode" && h !== "t3") {
+    warnings.push(
+      `--worktree "${opts.worktree}" is only forwarded to "opencode"/"t3" and will be ignored by "${h}" (use \`dcl worker add --workspace share\` for CLI-managed git worktrees across all harnesses).`,
+    );
+  }
+  if ((opts.model || (opts.fallbackModels && opts.fallbackModels.length > 0)) && !HARNESS_SUPPORTS_MODEL.has(h)) {
+    warnings.push(
+      `--model / --fallback-models are not supported by harness "${h}" and will be ignored.`,
+    );
+  }
+  if (opts.explicitStallTimeout && !STREAMING_HARNESSES.has(h)) {
+    warnings.push(
+      `--stall-timeout only applies to streaming harnesses (${Array.from(STREAMING_HARNESSES).join(", ")}); "${h}" uses --turn-timeout instead.`,
+    );
+  }
+  return warnings;
+};
+
+export const resolveEffectiveTurnTimeoutMs = (opts: {
+  rawTurnTimeout?: string;
+  stallTimeoutMs: number;
+  isStreamingHarness: boolean;
+}): number => {
+  if (opts.rawTurnTimeout !== undefined && opts.rawTurnTimeout.trim() !== "") {
+    const parsed = Number(opts.rawTurnTimeout);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.round(parsed * 60_000);
+    }
+  }
+  if (!opts.isStreamingHarness || opts.stallTimeoutMs === 0) {
+    return DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES * 60_000;
+  }
+  return 0;
 };
 
 const MODEL_LIST_HARNESSES = new Set<SupportedHarness>(["agy", "opencode"]);
@@ -1974,6 +2178,160 @@ export const extractHarnessActivityFromLine = (
   return null;
 };
 
+export type HarnessErrorKind =
+  | "quota_exhausted"
+  | "rate_limit"
+  | "missing_thread"
+  | "timeout"
+  | "other";
+
+export interface HarnessErrorClassification {
+  kind: HarnessErrorKind;
+  detail: string;
+  retryable: boolean;
+}
+
+const QUOTA_EXHAUSTED_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bquota\s+(?:has\s+been\s+)?(?:exhausted|exceeded|depleted|reached|limit)\b/i,
+  /\b(?:exceeded|reached|hit|out\s+of)\s+(?:your\s+)?(?:current\s+|daily\s+|weekly\s+|monthly\s+)?(?:api\s+|usage\s+|model\s+)?quota\b/i,
+  /\binsufficient[_\s-]?quota\b/i,
+  /\bcredit\s+balance\s+is\s+too\s+low\b/i,
+  /\bbilling[_\s-]?hard[_\s-]?limit\b/i,
+  /\b(?:usage|daily|weekly|monthly|plan|spend)\s+limit\s+(?:reached|exceeded)\b/i,
+  /\bno\s+remaining\s+(?:quota|credits?)\b/i,
+  /\bresource[_\s-]?exhausted\b[^\n]{0,160}\b(?:quota|credit|limit|exhausted)\b/i,
+];
+
+const RATE_LIMIT_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:http\s*)?429\b/i,
+  /\brate[_\s-]?limit(?:ed|s|\s+exceeded)?\b/i,
+  /\btoo\s+many\s+requests\b/i,
+  /\boverloaded(?:_error)?\b/i,
+  /\b(?:at|over)\s+capacity\b/i,
+  /\btry\s+again\s+in\s+\d/i,
+];
+
+const TIMEOUT_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
+  /\btimed?\s*out\b/i,
+  /\betimedout\b/i,
+  /\bdeadline[_\s-]?exceeded\b/i,
+];
+
+export const classifyHarnessError = (
+  rawStdout: string,
+  rawStderr: string,
+  opts?: { threadId?: string; timeoutKind?: "stall" | "turn" },
+): HarnessErrorClassification => {
+  const jsonErr = detectHarnessJsonError(rawStdout) ?? "";
+  const combined = [jsonErr, rawStderr, rawStdout].filter(Boolean).join("\n");
+  const detail = (jsonErr || rawStderr.trim() || rawStdout.trim()).slice(0, 600);
+
+  if (opts?.timeoutKind) {
+    return { kind: "timeout", detail: detail || `turn ${opts.timeoutKind} timeout`, retryable: true };
+  }
+  if (isMissingThreadError(combined, opts?.threadId)) {
+    return { kind: "missing_thread", detail, retryable: true };
+  }
+  for (const re of QUOTA_EXHAUSTED_PATTERNS) {
+    if (re.test(combined)) {
+      return { kind: "quota_exhausted", detail, retryable: false };
+    }
+  }
+  for (const re of RATE_LIMIT_PATTERNS) {
+    if (re.test(combined)) {
+      return { kind: "rate_limit", detail, retryable: true };
+    }
+  }
+  for (const re of TIMEOUT_ERROR_PATTERNS) {
+    if (re.test(combined)) {
+      return { kind: "timeout", detail, retryable: true };
+    }
+  }
+  return { kind: "other", detail, retryable: true };
+};
+
+export class HarnessProcessError extends Error {
+  readonly classification: HarnessErrorClassification;
+  readonly rawStdout: string;
+  readonly rawStderr: string;
+  readonly exitCode: number | null;
+
+  constructor(
+    message: string,
+    opts: {
+      classification: HarnessErrorClassification;
+      rawStdout: string;
+      rawStderr: string;
+      exitCode: number | null;
+    },
+  ) {
+    super(message);
+    this.name = "HarnessProcessError";
+    this.classification = opts.classification;
+    this.rawStdout = opts.rawStdout;
+    this.rawStderr = opts.rawStderr;
+    this.exitCode = opts.exitCode;
+  }
+}
+
+export const snapshotAgyQuota = async (
+  timeoutMs = 5_000,
+): Promise<Record<string, unknown> | null> => {
+  const resolvedBin = findExecutable("agy");
+  if (!resolvedBin) return null;
+  return await new Promise((resolvePromise) => {
+    let stdout = "";
+    let settled = false;
+    const finish = (val: Record<string, unknown> | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(val);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(resolvedBin, ["usage", "--json"], {
+        stdio: ["ignore", "pipe", "ignore"],
+        env: buildHarnessEnv(resolvedBin),
+        windowsHide: true,
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      finish(null);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.on("error", () => finish(null));
+    child.on("close", (code) => {
+      if (code !== 0 || !stdout.trim()) {
+        finish(null);
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdout.trim());
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          finish(parsed as Record<string, unknown>);
+          return;
+        }
+        finish({ raw: parsed });
+      } catch {
+        finish(null);
+      }
+    });
+  });
+};
+
 export interface HarnessProcessResult {
   stdout: string;
   stderr: string;
@@ -2017,6 +2375,7 @@ export const runHarnessProcess = async (opts: {
   args: string[];
   cwd: string;
   stdin?: string;
+  threadId?: string;
   extraEnv?: Record<string, string | undefined>;
   onStdoutLine?: (line: string) => void;
   onActivity?: (info: { bytes: number; stream: "stdout" | "stderr" }) => void;
@@ -2181,6 +2540,9 @@ export const runHarnessProcess = async (opts: {
           interrupted: false,
         });
       } else {
+        const classification = classifyHarnessError(stdout, stderr, {
+          threadId: opts.threadId,
+        });
         const jsonErr = detectHarnessJsonError(stdout);
         const stderrTrim = stderr.trim();
         const stdoutTrim = stdout.trim();
@@ -2200,8 +2562,14 @@ export const runHarnessProcess = async (opts: {
           detail = (stderrTrim || stdoutTrim).slice(0, 600);
         }
         rejectPromise(
-          new Error(
+          new HarnessProcessError(
             `${opts.bin} exited with code ${code}${detail ? `: ${detail}` : ""}`,
+            {
+              classification,
+              rawStdout: stdout,
+              rawStderr: stderr,
+              exitCode: code,
+            },
           ),
         );
       }
@@ -2628,6 +2996,84 @@ export const extractHarnessUsageFromStdout = (
     costUsd,
     subagentCount: 0,
   };
+};
+
+export const extractHarnessContextTokens = (
+  harness: SupportedHarness,
+  stdout: string,
+): number => {
+  const objs = parseJsonObjects(stdout);
+  if (objs.length === 0) return 0;
+
+  let latestCtx = 0;
+  if (harness === "claude") {
+    for (const obj of objs) {
+      if (obj.type === "assistant" && obj.message && typeof obj.message === "object") {
+        const u = (obj.message as Record<string, unknown>).usage as Record<string, unknown> | undefined;
+        if (u && typeof u === "object") {
+          const ctx = numOrZero(u.input_tokens) + numOrZero(u.cache_read_input_tokens);
+          if (ctx > 0) latestCtx = ctx;
+        }
+      }
+    }
+    if (latestCtx === 0) {
+      for (const obj of objs) {
+        if (obj.type === "result" && obj.usage && typeof obj.usage === "object") {
+          const u = obj.usage as Record<string, unknown>;
+          const ctx = numOrZero(u.input_tokens) + numOrZero(u.cache_read_input_tokens);
+          if (ctx > 0) latestCtx = ctx;
+        }
+      }
+    }
+  } else if (harness === "codex") {
+    for (const obj of objs) {
+      if ((obj.type === "turn.completed" || obj.usage) && obj.usage && typeof obj.usage === "object") {
+        const u = obj.usage as Record<string, unknown>;
+        const rawIn = numOrZero(u.input_tokens);
+        const cached = numOrZero(u.cached_input_tokens);
+        const ctx = Math.max(rawIn, cached);
+        if (ctx > 0) latestCtx = ctx;
+      }
+    }
+  } else if (harness === "gemini") {
+    for (const obj of objs) {
+      const stats = obj.stats as Record<string, unknown> | undefined;
+      const models = stats?.models as Record<string, Record<string, unknown>> | undefined;
+      if (models && typeof models === "object") {
+        for (const mData of Object.values(models)) {
+          const tok = mData?.tokens as Record<string, unknown> | undefined;
+          if (!tok || typeof tok !== "object") continue;
+          const ctx = Math.max(numOrZero(tok.prompt ?? tok.input), numOrZero(tok.cached));
+          if (ctx > 0) latestCtx = ctx;
+        }
+      }
+    }
+  } else if (harness === "opencode") {
+    for (const obj of objs) {
+      const part = (obj.part ?? obj) as Record<string, unknown>;
+      const tok = part.tokens as Record<string, unknown> | undefined;
+      if (tok && typeof tok === "object") {
+        const cache = tok.cache as Record<string, unknown> | undefined;
+        const ctx = numOrZero(tok.input) + numOrZero(cache?.read);
+        if (ctx > 0) latestCtx = ctx;
+      }
+    }
+  } else if (harness === "agy") {
+    for (const obj of objs) {
+      const u =
+        obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object"
+          ? ((obj.step_update as Record<string, unknown>).usage as Record<string, unknown> | undefined)
+          : obj.event === "result" && obj.result && typeof obj.result === "object"
+            ? ((obj.result as Record<string, unknown>).usage as Record<string, unknown> | undefined)
+            : (obj.usage as Record<string, unknown> | undefined);
+      if (u && typeof u === "object") {
+        const ctx = numOrZero(u.input_tokens) + numOrZero(u.cache_read_tokens ?? u.cached_tokens);
+        if (ctx > 0) latestCtx = ctx;
+      }
+    }
+  }
+
+  return latestCtx;
 };
 
 const SUBAGENT_CONVERSATION_RE =
@@ -3118,9 +3564,11 @@ export const resolveWatchConcurrency = (opts: {
 };
 
 export type WatchTurnPriority = "high" | "normal";
+export type WatchCancelMode = "park" | "retry";
 
 export interface WatchRunningTurnInfo {
   projectId: string;
+  agentName?: string;
   projectLabel: string;
   priority: WatchTurnPriority;
   reason: string;
@@ -3133,6 +3581,7 @@ export interface WatchRunningTurnInfo {
 
 export interface WatchQueuedTurnInfo {
   projectId: string;
+  agentName?: string;
   projectLabel: string;
   priority: WatchTurnPriority;
   reason: string;
@@ -3148,29 +3597,38 @@ export interface WatchSchedulerSnapshot {
 
 export interface WatchTurnSlot {
   projectId: string;
+  agentName?: string;
   startedAt: number;
   waitedMs: number;
   updateActivity(activity: string): void;
   markOutput(): void;
-  setCancel(fn: (() => void) | null): void;
+  setCancel(fn: ((mode?: WatchCancelMode) => void) | null): void;
   release(): void;
 }
 
 interface InternalRunningTurn extends WatchRunningTurnInfo {
-  cancel: (() => void) | null;
+  slotKey: string;
+  cancel: ((mode?: WatchCancelMode) => void) | null;
 }
 
 interface InternalQueuedTurn extends WatchQueuedTurnInfo {
+  slotKey: string;
   streaming: boolean;
   resolve: (slot: WatchTurnSlot | null) => void;
   cleanupAbort?: () => void;
 }
+
+const makeSchedulerSlotKey = (projectId: string, agentName?: string): string =>
+  agentName && agentName !== "coordinator"
+    ? `${projectId}:${agentName}`
+    : projectId;
 
 export class WatchTurnScheduler {
   private maxConcurrent: number;
   private paused = false;
   private dispatchSeq = 0;
   private lastDispatchedSeq = new Map<string, number>();
+  private agentDispatchedSeq = new Map<string, number>();
   private running = new Map<string, InternalRunningTurn>();
   private queued: InternalQueuedTurn[] = [];
   private onChange?: (snapshot: WatchSchedulerSnapshot) => void;
@@ -3219,9 +3677,13 @@ export class WatchTurnScheduler {
       const pA = a.priority === "high" ? 0 : 1;
       const pB = b.priority === "high" ? 0 : 1;
       if (pA !== pB) return pA - pB;
-      const seqA = this.lastDispatchedSeq.get(a.projectId) ?? 0;
-      const seqB = this.lastDispatchedSeq.get(b.projectId) ?? 0;
-      if (seqA !== seqB) return seqA - seqB;
+      // Project-first round-robin fairness so one multi-worker project never starves other projects
+      const projSeqA = this.lastDispatchedSeq.get(a.projectId) ?? 0;
+      const projSeqB = this.lastDispatchedSeq.get(b.projectId) ?? 0;
+      if (projSeqA !== projSeqB) return projSeqA - projSeqB;
+      const agentSeqA = this.agentDispatchedSeq.get(a.slotKey) ?? 0;
+      const agentSeqB = this.agentDispatchedSeq.get(b.slotKey) ?? 0;
+      if (agentSeqA !== agentSeqB) return agentSeqA - agentSeqB;
       return a.enqueuedAt - b.enqueuedAt;
     });
   }
@@ -3231,9 +3693,12 @@ export class WatchTurnScheduler {
     const now = Date.now();
     this.dispatchSeq += 1;
     this.lastDispatchedSeq.set(entry.projectId, this.dispatchSeq);
+    this.agentDispatchedSeq.set(entry.slotKey, this.dispatchSeq);
 
     const runningInfo: InternalRunningTurn = {
+      slotKey: entry.slotKey,
       projectId: entry.projectId,
+      ...(entry.agentName ? { agentName: entry.agentName } : {}),
       projectLabel: entry.projectLabel,
       priority: entry.priority,
       reason: entry.reason,
@@ -3244,18 +3709,19 @@ export class WatchTurnScheduler {
       stallWarned: false,
       cancel: null,
     };
-    this.running.set(entry.projectId, runningInfo);
+    this.running.set(entry.slotKey, runningInfo);
 
     let released = false;
     const slot: WatchTurnSlot = {
       projectId: entry.projectId,
+      ...(entry.agentName ? { agentName: entry.agentName } : {}),
       startedAt: now,
       waitedMs: Math.max(0, now - entry.enqueuedAt),
       updateActivity: (activity: string) => {
         if (released) return;
         const clean = activity.trim();
         if (!clean) return;
-        const cur = this.running.get(entry.projectId);
+        const cur = this.running.get(entry.slotKey);
         if (!cur) return;
         cur.lastOutputAt = Date.now();
         cur.stallWarned = false;
@@ -3266,7 +3732,7 @@ export class WatchTurnScheduler {
       },
       markOutput: () => {
         if (released) return;
-        const cur = this.running.get(entry.projectId);
+        const cur = this.running.get(entry.slotKey);
         if (!cur) return;
         const wasWarned = cur.stallWarned;
         cur.lastOutputAt = Date.now();
@@ -3275,13 +3741,13 @@ export class WatchTurnScheduler {
       },
       setCancel: (fn) => {
         if (released) return;
-        const cur = this.running.get(entry.projectId);
+        const cur = this.running.get(entry.slotKey);
         if (cur) cur.cancel = fn;
       },
       release: () => {
         if (released) return;
         released = true;
-        this.running.delete(entry.projectId);
+        this.running.delete(entry.slotKey);
         this.pump();
         this.emitChange();
       },
@@ -3300,6 +3766,7 @@ export class WatchTurnScheduler {
 
   acquire(req: {
     projectId: string;
+    agentName?: string;
     projectLabel: string;
     priority: WatchTurnPriority;
     reason: string;
@@ -3312,16 +3779,19 @@ export class WatchTurnScheduler {
     }) => void;
   }): Promise<WatchTurnSlot | null> {
     if (req.signal?.aborted) return Promise.resolve(null);
+    const slotKey = makeSchedulerSlotKey(req.projectId, req.agentName);
     if (
-      this.running.has(req.projectId) ||
-      this.queued.some((q) => q.projectId === req.projectId)
+      this.running.has(slotKey) ||
+      this.queued.some((q) => q.slotKey === slotKey)
     ) {
       return Promise.resolve(null);
     }
 
     return new Promise<WatchTurnSlot | null>((resolvePromise) => {
       const entry: InternalQueuedTurn = {
+        slotKey,
         projectId: req.projectId,
+        ...(req.agentName ? { agentName: req.agentName } : {}),
         projectLabel: req.projectLabel,
         priority: req.priority,
         reason: req.reason,
@@ -3361,8 +3831,16 @@ export class WatchTurnScheduler {
     });
   }
 
-  promote(projectId: string, priority: WatchTurnPriority, reason?: string): boolean {
-    const entry = this.queued.find((q) => q.projectId === projectId);
+  promote(
+    projectId: string,
+    priority: WatchTurnPriority,
+    reason?: string,
+    agentName?: string,
+  ): boolean {
+    const slotKey = makeSchedulerSlotKey(projectId, agentName);
+    const entry =
+      this.queued.find((q) => q.slotKey === slotKey) ??
+      (!agentName ? this.queued.find((q) => q.projectId === projectId) : undefined);
     if (!entry) return false;
     let changed = false;
     if (priority === "high" && entry.priority !== "high") {
@@ -3380,18 +3858,28 @@ export class WatchTurnScheduler {
     return changed;
   }
 
-  markStallWarned(projectId: string): boolean {
-    const cur = this.running.get(projectId);
+  markStallWarned(projectId: string, agentName?: string): boolean {
+    const slotKey = makeSchedulerSlotKey(projectId, agentName);
+    const cur = this.running.get(slotKey);
     if (!cur || cur.stallWarned) return false;
     cur.stallWarned = true;
     this.emitChange();
     return true;
   }
 
-  cancelRunning(projectId: string): boolean {
-    const cur = this.running.get(projectId);
+  cancelRunning(
+    projectId: string,
+    mode?: WatchCancelMode,
+    agentName?: string,
+  ): boolean {
+    const slotKey = makeSchedulerSlotKey(projectId, agentName);
+    const cur =
+      this.running.get(slotKey) ??
+      (!agentName
+        ? Array.from(this.running.values()).find((r) => r.projectId === projectId)
+        : undefined);
     if (!cur?.cancel) return false;
-    cur.cancel();
+    cur.cancel(mode);
     return true;
   }
 
@@ -3402,6 +3890,7 @@ export class WatchTurnScheduler {
       paused: this.paused,
       running: Array.from(this.running.values()).map((r) => ({
         projectId: r.projectId,
+        ...(r.agentName ? { agentName: r.agentName } : {}),
         projectLabel: r.projectLabel,
         priority: r.priority,
         reason: r.reason,
@@ -3413,6 +3902,7 @@ export class WatchTurnScheduler {
       })),
       queued: this.queued.map((q) => ({
         projectId: q.projectId,
+        ...(q.agentName ? { agentName: q.agentName } : {}),
         projectLabel: q.projectLabel,
         priority: q.priority,
         reason: q.reason,
@@ -3524,7 +4014,7 @@ export const formatWatchStatusLines = (opts: {
     } else {
       lines.push(
         truncateAnsiVisible(
-          `  ${ANSI.dim}+/- concurrency (${snapshot.maxConcurrent}) · p ${snapshot.paused ? "resume" : "pause"} · k cancel turn · s status · Ctrl+C quit${ANSI.reset}`,
+          `  ${ANSI.dim}+/- concurrency (${snapshot.maxConcurrent}) · p ${snapshot.paused ? "resume" : "pause"} · k cancel · r retry · s status · Ctrl+C quit${ANSI.reset}`,
           maxWidth,
         ),
       );
@@ -3608,6 +4098,7 @@ class WatchStatusDisplay {
   private lastMemSampleAt = 0;
   private cachedMemPercent: number | null = null;
   private cancelPickerUntil = 0;
+  private cancelPickerMode: WatchCancelMode = "park";
   private started = false;
   private stopped = false;
   private keyListenerAttached = false;
@@ -3736,10 +4227,15 @@ class WatchStatusDisplay {
           const idx = Number(key) - 1;
           const snap = this.scheduler.snapshot();
           const target = snap.running[idx];
+          const mode = this.cancelPickerMode;
           this.cancelPickerUntil = 0;
           if (target) {
-            this.log(`[dcl watch] cancelling active turn on ${target.projectLabel}...`);
-            this.scheduler.cancelRunning(target.projectId);
+            this.log(
+              mode === "retry"
+                ? `[dcl watch] cancelling & retrying active turn on ${target.projectLabel}...`
+                : `[dcl watch] cancelling & parking active turn on ${target.projectLabel}...`,
+            );
+            this.scheduler.cancelRunning(target.projectId, mode, target.agentName);
           } else {
             this.renderFooter();
           }
@@ -3765,15 +4261,21 @@ class WatchStatusDisplay {
         );
       } else if (key === "s" || key === "S") {
         this.printSnapshot();
-      } else if (key === "k" || key === "K") {
+      } else if (key === "k" || key === "K" || key === "r" || key === "R") {
+        const mode: WatchCancelMode = key === "r" || key === "R" ? "retry" : "park";
         const snap = this.scheduler.snapshot();
         if (snap.running.length === 0) {
           this.log("[dcl watch] no active turns to cancel");
         } else if (snap.running.length === 1) {
           const target = snap.running[0];
-          this.log(`[dcl watch] cancelling active turn on ${target.projectLabel}...`);
-          this.scheduler.cancelRunning(target.projectId);
+          this.log(
+            mode === "retry"
+              ? `[dcl watch] cancelling & retrying active turn on ${target.projectLabel}...`
+              : `[dcl watch] cancelling & parking active turn on ${target.projectLabel}...`,
+          );
+          this.scheduler.cancelRunning(target.projectId, mode, target.agentName);
         } else {
+          this.cancelPickerMode = mode;
           this.cancelPickerUntil = Date.now() + 10_000;
           this.renderFooter();
         }
@@ -3791,7 +4293,7 @@ class WatchStatusDisplay {
         if (!r.streaming || r.stallWarned) continue;
         const quietMs = now - r.lastOutputAt;
         if (quietMs >= this.stallWarnMs) {
-          if (this.scheduler.markStallWarned(r.projectId)) {
+          if (this.scheduler.markStallWarned(r.projectId, r.agentName)) {
             this.log(
               `[dcl watch:${r.projectLabel}] warning: no output for ${formatWatchDuration(quietMs)} (last: ${r.activity || "starting"}) — turn may be stalled`,
             );
@@ -3876,6 +4378,7 @@ const dispatchToHarness = async (opts: {
   harness: SupportedHarness;
   cwd: string;
   threadId?: string;
+  forkSession?: boolean;
   worktree?: string;
   model?: string;
   effort?: string;
@@ -3890,6 +4393,7 @@ const dispatchToHarness = async (opts: {
 }): Promise<{
   threadId?: string;
   stdout: string;
+  stderr: string;
   interrupted: boolean;
   timeoutKind?: "stall" | "turn";
 }> => {
@@ -3900,6 +4404,7 @@ const dispatchToHarness = async (opts: {
     args: inv.args,
     cwd: opts.cwd,
     stdin: inv.stdin,
+    threadId: opts.threadId,
     extraEnv: opts.extraEnv,
     stallTimeoutMs: opts.stallTimeoutMs,
     turnTimeoutMs: opts.turnTimeoutMs,
@@ -3930,21 +4435,36 @@ const dispatchToHarness = async (opts: {
       return {
         threadId: id || undefined,
         stdout: res.stdout,
+        stderr: res.stderr,
         interrupted: false,
       };
     }
     return {
       threadId: id || undefined,
       stdout: res.stdout,
+      stderr: res.stderr,
       interrupted: true,
       ...(res.timeoutKind ? { timeoutKind: res.timeoutKind } : {}),
     };
   }
   const jsonErr = detectHarnessJsonError(res.stdout);
   if (jsonErr) {
-    throw new Error(`${opts.harness} error: ${jsonErr}`);
+    const classification = classifyHarnessError(res.stdout, res.stderr, {
+      threadId: opts.threadId,
+    });
+    throw new HarnessProcessError(`${opts.harness} error: ${jsonErr}`, {
+      classification,
+      rawStdout: res.stdout,
+      rawStderr: res.stderr,
+      exitCode: res.exitCode,
+    });
   }
-  return { threadId: id || undefined, stdout: res.stdout, interrupted: false };
+  return {
+    threadId: id || undefined,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    interrupted: false,
+  };
 };
 
 const dispatchToCustomCmd = async (opts: {
@@ -4068,8 +4588,201 @@ const dispatchToCustomCmd = async (opts: {
   });
 };
 
+const sanitizeFsSegment = (raw: string): string =>
+  raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64) || "default";
+
+export const getManagedWorktreeBaseDir = (home = homedir()): string =>
+  join(home, ".local", "share", "declare", "worktrees");
+
+export const buildManagedWorktreeSpec = (opts: {
+  projectId: string;
+  workerName: string;
+  homeDir?: string;
+  shortId?: string;
+}): { worktreePath: string; branchName: string } => {
+  const projSeg = sanitizeFsSegment(opts.projectId);
+  const workerSeg = sanitizeFsSegment(opts.workerName);
+  const projShort = projSeg.replace(/^prj_/, "").slice(0, 8) || "proj";
+  const suffix = (opts.shortId ?? randomUUID().slice(0, 6)).replace(/[^a-z0-9]/gi, "").slice(0, 8);
+  const worktreePath = join(
+    getManagedWorktreeBaseDir(opts.homeDir),
+    projSeg,
+    workerSeg,
+  );
+  const branchName = `dcl/${projShort}/${workerSeg}-${suffix}`;
+  return { worktreePath, branchName };
+};
+
+export const resolveGitRepoRoot = (startDir: string): string | null => {
+  const res = spawnSync("git", ["-C", resolve(startDir), "rev-parse", "--show-toplevel"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (res.status !== 0) return null;
+  const top = (res.stdout ?? "").trim();
+  return top ? resolve(top) : null;
+};
+
+export const createManagedWorktree = (opts: {
+  repoPath: string;
+  projectId: string;
+  workerName: string;
+  homeDir?: string;
+  shortId?: string;
+}): { repoPath: string; worktreePath: string; branchName: string } => {
+  const repoRoot = resolveGitRepoRoot(opts.repoPath);
+  if (!repoRoot) {
+    throw new Error(
+      `Cannot create isolated git worktree: "${opts.repoPath}" is not inside a git repository. Pass --repo <path-to-git-repo>.`,
+    );
+  }
+  const spec = buildManagedWorktreeSpec({
+    projectId: opts.projectId,
+    workerName: opts.workerName,
+    homeDir: opts.homeDir,
+    shortId: opts.shortId,
+  });
+  if (existsSync(spec.worktreePath)) {
+    throw new Error(
+      `Managed worktree already exists at ${spec.worktreePath}. Kill or clean up the previous worker first.`,
+    );
+  }
+  mkdirSync(dirname(spec.worktreePath), { recursive: true });
+  const res = spawnSync(
+    "git",
+    ["-C", repoRoot, "worktree", "add", "-b", spec.branchName, spec.worktreePath, "HEAD"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  if (res.status !== 0) {
+    const detail = (res.stderr || res.stdout || "").trim();
+    throw new Error(`Failed to create git worktree at ${spec.worktreePath}: ${detail}`);
+  }
+  return {
+    repoPath: repoRoot,
+    worktreePath: spec.worktreePath,
+    branchName: spec.branchName,
+  };
+};
+
+export const checkWorktreeClean = (
+  worktreePath: string,
+): { clean: boolean; dirtyFiles: string[]; unmergedCommits: number; reason?: string } => {
+  if (!existsSync(worktreePath)) {
+    return { clean: true, dirtyFiles: [], unmergedCommits: 0 };
+  }
+  const statusRes = spawnSync(
+    "git",
+    ["-C", worktreePath, "status", "--porcelain"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  if (statusRes.status !== 0) {
+    return {
+      clean: false,
+      dirtyFiles: [],
+      unmergedCommits: 0,
+      reason: (statusRes.stderr || "git status failed").trim(),
+    };
+  }
+  const dirtyFiles = (statusRes.stdout ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Check for commits on HEAD not reachable from any other branch/remote
+  const unmergedRes = spawnSync(
+    "git",
+    ["-C", worktreePath, "rev-list", "--count", "HEAD", "--not", "--remotes", "--branches=main", "--branches=master"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const unmergedCommits =
+    unmergedRes.status === 0 ? Math.max(0, Number.parseInt((unmergedRes.stdout ?? "").trim(), 10) || 0) : 0;
+
+  if (dirtyFiles.length > 0 || unmergedCommits > 0) {
+    const parts: string[] = [];
+    if (dirtyFiles.length > 0) parts.push(`${dirtyFiles.length} uncommitted change(s)`);
+    if (unmergedCommits > 0) parts.push(`${unmergedCommits} unmerged commit(s)`);
+    return {
+      clean: false,
+      dirtyFiles,
+      unmergedCommits,
+      reason: `Worktree at ${worktreePath} has ${parts.join(" and ")}. Land/commit or pass --force to discard.`,
+    };
+  }
+  return { clean: true, dirtyFiles: [], unmergedCommits: 0 };
+};
+
+export const removeManagedWorktree = (opts: {
+  repoPath?: string;
+  worktreePath: string;
+  force?: boolean;
+}): { removed: boolean; error?: string } => {
+  if (!existsSync(opts.worktreePath)) {
+    return { removed: false };
+  }
+  if (!opts.force) {
+    const check = checkWorktreeClean(opts.worktreePath);
+    if (!check.clean) {
+      return { removed: false, error: check.reason || "Worktree is dirty" };
+    }
+  }
+  const gitCommonRes = spawnSync(
+    "git",
+    ["-C", opts.worktreePath, "rev-parse", "--git-common-dir"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const commonDir =
+    gitCommonRes.status === 0 && gitCommonRes.stdout.trim()
+      ? resolve(opts.worktreePath, gitCommonRes.stdout.trim())
+      : null;
+  const repoDir = opts.repoPath
+    ? resolve(opts.repoPath)
+    : commonDir
+      ? dirname(commonDir)
+      : opts.worktreePath;
+  const args = ["-C", repoDir, "worktree", "remove"];
+  if (opts.force) args.push("--force");
+  args.push(opts.worktreePath);
+  const res = spawnSync("git", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (res.status !== 0) {
+    const detail = (res.stderr || res.stdout || "").trim();
+    return { removed: false, error: detail || "git worktree remove failed" };
+  }
+  spawnSync("git", ["-C", repoDir, "worktree", "prune"], {
+    encoding: "utf8",
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  return { removed: true };
+};
+
+export const formatBoardWarmContext = (
+  parentName: string,
+  messages: ReadonlyArray<{ seq: number; agent: string; channel?: string; text: string }>,
+  maxMessages = 8,
+): string | null => {
+  const relevant = messages
+    .filter((m) => m.agent === parentName || m.text.includes(`@${parentName}`))
+    .slice(-maxMessages);
+  const chosen = relevant.length > 0 ? relevant : messages.slice(-Math.min(5, maxMessages));
+  if (chosen.length === 0) return null;
+  return [
+    `Forked warm context from \`${parentName}\` (recent board posts):`,
+    ...chosen.map((m) => {
+      const snippet = m.text.replace(/\s+/g, " ").trim().slice(0, 320);
+      return `- #${m.seq} (${m.agent}${m.channel && m.channel !== "main" ? ` #${m.channel}` : ""}): ${snippet}`;
+    }),
+  ].join("\n");
+};
+
 interface WatchSingleProjectOpts {
-  conn: { url: string; token: string; agentName?: string };
+  conn: { url: string; token: string; agentName?: string; agentRole?: string };
   projectId: string;
   projectLabel: string;
   harness: SupportedHarness | null;
@@ -4077,6 +4790,7 @@ interface WatchSingleProjectOpts {
   cwd: string;
   worktree?: string;
   model?: string;
+  fallbackModels?: string[];
   effort?: string;
   maxContextTokens: number;
   maxIdleMinutes: number;
@@ -4106,10 +4820,57 @@ interface ActiveTurnState {
   threadId?: string;
   controller: HarnessProcessController | null;
   interruptRequested: boolean;
-  cancelKind: "none" | "human_interrupt" | "manual_cancel" | "shutdown";
+  cancelKind:
+    | "none"
+    | "human_interrupt"
+    | "manual_park"
+    | "manual_retry"
+    | "control_cancel"
+    | "control_kill"
+    | "shutdown";
   interruptTimer: ReturnType<typeof setTimeout> | null;
   interruptDueAt: number | null;
   waitThreadTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface RemoteProjectAgentInfo {
+  name: string;
+  role?: string;
+  model?: string | null;
+  state?: string;
+  workspaceMode?: "inherit" | "share";
+  workspaceBranch?: string | null;
+  workspacePath?: string | null;
+  desiredAction?: string;
+  desiredModel?: string | null;
+  controlId?: number;
+  ackedControlId?: number;
+}
+
+interface AgentRuntime {
+  name: string;
+  role: string;
+  isCoordinator: boolean;
+  state: WatchAgentState;
+  model?: string;
+  fallbackModels: string[];
+  fallbackIndex: number;
+  wakeQueue: WatchWakeQueue;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  flushDueAt: number | null;
+  waitingForSlot: boolean;
+  flushing: boolean;
+  consecutiveFailures: number;
+  quotaHalted: boolean;
+  killed: boolean;
+  activeTurn: ActiveTurnState | null;
+  pendingInterruptedEvents: WakeEventMsg[];
+  seenSkillRevision: number;
+  forkFrom?: string;
+  forkUsed: boolean;
+  lastHeartbeatAt: number;
+  pendingActivityText: string | null;
+  heartbeatTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const mergeWakeEventsChronological = (
@@ -4148,7 +4909,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     customCmd,
     cwd,
     worktree,
-    model,
+    model: defaultModel,
+    fallbackModels = [],
     effort,
     maxContextTokens,
     maxIdleMinutes,
@@ -4170,8 +4932,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     log,
   } = opts;
   let takeoverOnConnect = opts.takeoverOnConnect;
-  let seenSkillRevision = 0;
-  const prefix = `[dcl watch:${projectLabel}]`;
+  const basePrefix = `[dcl watch:${projectLabel}]`;
   const isStreamingHarness = Boolean(!customCmd && harness && STREAMING_HARNESSES.has(harness));
 
   const projectState: WatchProjectState = stateMap[projectId] ?? {
@@ -4192,17 +4953,210 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     delete projectState.lastTurnAt;
   }
 
-  const wakeQueue = new WatchWakeQueue();
-  let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  let flushDueAt: number | null = null;
-  let waitingForSlot = false;
-  let flushing = false;
   let stopped = false;
-  let consecutiveFailures = 0;
-  let activeTurn: ActiveTurnState | null = null;
-  let pendingInterruptedEvents: WakeEventMsg[] = [];
+  const runtimes = new Map<string, AgentRuntime>();
 
-  const clearActiveTurnTimers = (turn: ActiveTurnState | null = activeTurn) => {
+  const agentPrefix = (rt: AgentRuntime): string =>
+    rt.isCoordinator ? basePrefix : `[dcl watch:${projectLabel}/${rt.name}]`;
+
+  const persistState = (rt: AgentRuntime) => {
+    if (rt.isCoordinator) {
+      projectState.harness = rt.state.harness;
+      projectState.model = rt.model;
+      projectState.threadId = rt.state.threadId;
+      projectState.lastEventId = Math.max(projectState.lastEventId, rt.state.lastEventId);
+      projectState.agyStepCursors = rt.state.agyStepCursors;
+      projectState.threadTurns = rt.state.threadTurns;
+      projectState.lastTurnAt = rt.state.lastTurnAt;
+      projectState.ackedControlId = rt.state.ackedControlId;
+    } else {
+      projectState.agents = projectState.agents ?? {};
+      projectState.agents[rt.name] = {
+        ...rt.state,
+        ...(rt.model ? { model: rt.model } : {}),
+      };
+      projectState.lastEventId = Math.max(projectState.lastEventId, rt.state.lastEventId);
+    }
+    stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+  };
+
+  const sendAgentHeartbeat = (
+    rt: AgentRuntime,
+    payload: {
+      state?: "waiting" | "working" | "stopped" | "killed";
+      activityText?: string | null;
+      lastErrorKind?: "quota" | "rate_limit" | "error" | "timeout" | null;
+      lastErrorDetail?: string | null;
+      quota?: Record<string, unknown> | null;
+      ackControlId?: number;
+      model?: string | null;
+      threadId?: string | null;
+    },
+  ): Promise<unknown> => {
+    return apiCall(
+      conn,
+      `/api/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(rt.name)}/heartbeat`,
+      {
+        agentName: rt.name,
+        agentRole: rt.role,
+        body: {
+          ...(payload.state !== undefined ? { state: payload.state } : {}),
+          ...(harness ? { harness } : {}),
+          ...(payload.model !== undefined
+            ? { model: payload.model }
+            : rt.model
+              ? { model: rt.model }
+              : {}),
+          ...(payload.activityText !== undefined
+            ? { activityText: payload.activityText }
+            : {}),
+          ...(payload.lastErrorKind !== undefined
+            ? { lastErrorKind: payload.lastErrorKind }
+            : {}),
+          ...(payload.lastErrorDetail !== undefined
+            ? { lastErrorDetail: payload.lastErrorDetail }
+            : {}),
+          ...(payload.quota !== undefined ? { quota: payload.quota } : {}),
+          ...(payload.ackControlId !== undefined
+            ? { ackControlId: payload.ackControlId }
+            : {}),
+          ...(payload.threadId !== undefined
+            ? { threadId: payload.threadId }
+            : rt.state.threadId
+              ? { threadId: rt.state.threadId }
+              : {}),
+        },
+      },
+    ).catch(() => {});
+  };
+
+  const queueActivityHeartbeat = (rt: AgentRuntime, activityText: string) => {
+    rt.pendingActivityText = activityText;
+    const now = Date.now();
+    const elapsed = now - rt.lastHeartbeatAt;
+    if (elapsed >= DEFAULT_ACTIVITY_HEARTBEAT_MS) {
+      rt.lastHeartbeatAt = now;
+      if (rt.heartbeatTimer) {
+        clearTimeout(rt.heartbeatTimer);
+        rt.heartbeatTimer = null;
+      }
+      void sendAgentHeartbeat(rt, { state: "working", activityText });
+      return;
+    }
+    if (!rt.heartbeatTimer) {
+      rt.heartbeatTimer = setTimeout(() => {
+        rt.heartbeatTimer = null;
+        if (stopped || signal.aborted || !rt.activeTurn) return;
+        rt.lastHeartbeatAt = Date.now();
+        void sendAgentHeartbeat(rt, {
+          state: "working",
+          activityText: rt.pendingActivityText ?? "working",
+        });
+      }, DEFAULT_ACTIVITY_HEARTBEAT_MS - elapsed);
+      rt.heartbeatTimer.unref?.();
+    }
+  };
+
+  const clearAgentHeartbeatTimer = (rt: AgentRuntime) => {
+    if (rt.heartbeatTimer) {
+      clearTimeout(rt.heartbeatTimer);
+      rt.heartbeatTimer = null;
+    }
+    rt.pendingActivityText = null;
+  };
+
+  const getOrCreateRuntime = (
+    rawName?: string | null,
+    meta?: Partial<RemoteProjectAgentInfo> & { forkFrom?: string },
+  ): AgentRuntime => {
+    const clean = (rawName ?? "").trim();
+    const name = !clean || clean === "claire" ? "coordinator" : clean;
+    const existing = runtimes.get(name);
+    if (existing) {
+      if (meta?.role) existing.role = meta.role;
+      if (meta?.model && !existing.model) existing.model = meta.model;
+      if (meta?.workspacePath) existing.state.workspacePath = meta.workspacePath;
+      if (meta?.workspaceBranch) existing.state.workspaceBranch = meta.workspaceBranch;
+      if (meta?.forkFrom && !existing.forkFrom) existing.forkFrom = meta.forkFrom;
+      return existing;
+    }
+    const isCoordinator = name === "coordinator";
+    const savedAgent: WatchAgentState = isCoordinator
+      ? {
+          harness: projectState.harness,
+          model: projectState.model,
+          threadId: projectState.threadId,
+          lastEventId: projectState.lastEventId,
+          agyStepCursors: projectState.agyStepCursors,
+          threadTurns: projectState.threadTurns,
+          lastTurnAt: projectState.lastTurnAt,
+          ackedControlId: projectState.ackedControlId,
+        }
+      : {
+          ...(projectState.agents?.[name] ?? { lastEventId: projectState.lastEventId }),
+        };
+    if (harness && savedAgent.harness && savedAgent.harness !== harness) {
+      delete savedAgent.threadId;
+      delete savedAgent.agyStepCursors;
+      delete savedAgent.threadTurns;
+      delete savedAgent.lastTurnAt;
+    }
+    if (harness) savedAgent.harness = harness;
+    if (meta?.workspacePath) savedAgent.workspacePath = meta.workspacePath;
+    if (meta?.workspaceBranch) savedAgent.workspaceBranch = meta.workspaceBranch;
+    const initialModel =
+      meta?.model?.trim() ||
+      savedAgent.model?.trim() ||
+      defaultModel ||
+      undefined;
+    const rt: AgentRuntime = {
+      name,
+      role: meta?.role || (isCoordinator ? "coordinator" : "worker"),
+      isCoordinator,
+      state: savedAgent,
+      model: initialModel,
+      fallbackModels: [...fallbackModels],
+      fallbackIndex: 0,
+      wakeQueue: new WatchWakeQueue(),
+      flushTimer: null,
+      flushDueAt: null,
+      waitingForSlot: false,
+      flushing: false,
+      consecutiveFailures: 0,
+      quotaHalted: false,
+      killed: meta?.state === "killed",
+      activeTurn: null,
+      pendingInterruptedEvents: [],
+      seenSkillRevision: 0,
+      forkFrom: meta?.forkFrom,
+      forkUsed: Boolean(savedAgent.threadId),
+      lastHeartbeatAt: 0,
+      pendingActivityText: null,
+      heartbeatTimer: null,
+    };
+    runtimes.set(name, rt);
+    return rt;
+  };
+
+  const coordRuntime = getOrCreateRuntime("coordinator", { role: "coordinator" });
+
+  const hydrateRemoteAgents = async () => {
+    try {
+      const res = (await apiCall(
+        conn,
+        `/api/projects/${encodeURIComponent(projectId)}/agents`,
+      )) as { agents?: RemoteProjectAgentInfo[] };
+      for (const a of res.agents ?? []) {
+        if (!a?.name) continue;
+        const rt = getOrCreateRuntime(a.name, a);
+        if (a.state === "killed") rt.killed = true;
+      }
+    } catch {
+      // ignore on older servers without /agents endpoint
+    }
+  };
+
+  const clearActiveTurnTimers = (turn: ActiveTurnState | null) => {
     if (!turn) return;
     if (turn.interruptTimer) {
       clearTimeout(turn.interruptTimer);
@@ -4215,7 +5169,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     }
   };
 
-  const executeActiveTurnInterrupt = (turn: ActiveTurnState) => {
+  const executeActiveTurnInterrupt = (rt: AgentRuntime, turn: ActiveTurnState) => {
     if (stopped || signal.aborted) return;
     clearActiveTurnTimers(turn);
     turn.interruptRequested = true;
@@ -4227,19 +5181,21 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       ? ` on thread ${turn.threadId.slice(0, 8)}`
       : "";
     log(
-      `${prefix} interrupting active ${turn.harness} turn${threadNote} for new human update...`,
+      `${agentPrefix(rt)} interrupting active ${turn.harness} turn${threadNote} for new human update...`,
     );
     turn.controller.interrupt();
   };
 
-  const requestActiveTurnInterrupt = (delayMs: number) => {
-    const turn = activeTurn;
+  const requestActiveTurnInterrupt = (rt: AgentRuntime, delayMs: number) => {
+    // Scope human interrupts strictly to coordinator turns so workers aren't killed by general human replies
+    if (!rt.isCoordinator) return;
+    const turn = rt.activeTurn;
     if (!turn || !interruptEnabled || stopped || signal.aborted) return;
     if (!supportsMidTurnInterrupt(turn.harness, Boolean(turn.threadId))) return;
     if (turn.controller?.wasInterrupted()) return;
     if (turn.interruptRequested) {
       if (turn.threadId && turn.controller) {
-        executeActiveTurnInterrupt(turn);
+        executeActiveTurnInterrupt(rt, turn);
       }
       return;
     }
@@ -4257,9 +5213,9 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     turn.interruptTimer = setTimeout(() => {
       turn.interruptTimer = null;
       turn.interruptDueAt = null;
-      if (activeTurn !== turn || stopped || signal.aborted) return;
+      if (rt.activeTurn !== turn || stopped || signal.aborted) return;
       if (turn.threadId) {
-        executeActiveTurnInterrupt(turn);
+        executeActiveTurnInterrupt(rt, turn);
         return;
       }
       turn.interruptRequested = true;
@@ -4269,57 +5225,184 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         INTERRUPT_THREAD_WAIT_MS - (Date.now() - turn.startedAt),
       );
       if (remainingWaitMs === 0) {
-        executeActiveTurnInterrupt(turn);
+        executeActiveTurnInterrupt(rt, turn);
         return;
       }
       turn.waitThreadTimer = setTimeout(() => {
         turn.waitThreadTimer = null;
-        if (activeTurn !== turn || stopped || signal.aborted) return;
-        executeActiveTurnInterrupt(turn);
+        if (rt.activeTurn !== turn || stopped || signal.aborted) return;
+        executeActiveTurnInterrupt(rt, turn);
       }, remainingWaitMs);
       turn.waitThreadTimer.unref?.();
     }, clampedDelay);
   };
 
-  const bindProjectThread = (discoveredThreadId: string) => {
-    if (!discoveredThreadId || discoveredThreadId === projectState.threadId) {
+  const bindAgentThread = (rt: AgentRuntime, discoveredThreadId: string) => {
+    if (!discoveredThreadId || discoveredThreadId === rt.state.threadId) {
       return;
     }
-    projectState.threadId = discoveredThreadId;
-    delete projectState.agyStepCursors;
-    projectState.threadTurns = 0;
-    log(`${prefix} bound -> ${harness} thread ${discoveredThreadId}`);
-    stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+    rt.state.threadId = discoveredThreadId;
+    delete rt.state.agyStepCursors;
+    rt.state.threadTurns = 0;
+    log(`${agentPrefix(rt)} bound -> ${harness} thread ${discoveredThreadId}`);
+    persistState(rt);
   };
 
   const stopLocal = () => {
     stopped = true;
-    flushDueAt = null;
-    if (flushTimer) {
-      clearTimeout(flushTimer);
-      flushTimer = null;
-    }
-    if (activeTurn) {
-      activeTurn.cancelKind = "shutdown";
-      clearActiveTurnTimers(activeTurn);
-      activeTurn.controller?.interrupt();
+    for (const rt of runtimes.values()) {
+      rt.flushDueAt = null;
+      if (rt.flushTimer) {
+        clearTimeout(rt.flushTimer);
+        rt.flushTimer = null;
+      }
+      clearAgentHeartbeatTimer(rt);
+      if (rt.activeTurn) {
+        rt.activeTurn.cancelKind = "shutdown";
+        clearActiveTurnTimers(rt.activeTurn);
+        rt.activeTurn.controller?.interrupt();
+      }
     }
   };
   signal.addEventListener("abort", stopLocal, { once: true });
 
-  const flushBatch = async () => {
-    if (stopped || flushing || waitingForSlot || !wakeQueue.hasPending()) return;
+  const scheduleFlush = (rt: AgentRuntime, delayMs = debounceMs) => {
+    if (stopped || signal.aborted || rt.killed || rt.quotaHalted) return;
+    const dueAt = Date.now() + delayMs;
+    if (rt.flushTimer && rt.flushDueAt !== null && rt.flushDueAt <= dueAt) {
+      return;
+    }
+    if (rt.flushTimer) clearTimeout(rt.flushTimer);
+    rt.flushDueAt = dueAt;
+    rt.flushTimer = setTimeout(() => {
+      rt.flushTimer = null;
+      rt.flushDueAt = null;
+      void flushBatch(rt);
+    }, delayMs);
+  };
 
-    waitingForSlot = true;
-    const pendingPreview = wakeQueue.peekPending();
-    const priority: WatchTurnPriority = wakeQueue.hasInterruptingPending()
-      ? "high"
-      : "normal";
+  const handleControlWake = async (rt: AgentRuntime, wake: WakeEventMsg) => {
+    const payload = (wake.payload ?? {}) as Record<string, unknown>;
+    const action = String(payload.action ?? "").trim();
+    const controlId = Number(payload.controlId ?? 0);
+    const force = Boolean(payload.force);
+    const desiredModel =
+      typeof payload.model === "string" && payload.model.trim()
+        ? payload.model.trim()
+        : undefined;
+
+    if (controlId > 0 && (rt.state.ackedControlId ?? 0) >= controlId) {
+      // Idempotently ignore replayed control event on SSE reconnect
+      return;
+    }
+    if (controlId > 0) {
+      rt.state.ackedControlId = controlId;
+    }
+    rt.state.lastEventId = Math.max(rt.state.lastEventId, wake.id);
+    persistState(rt);
+
+    if (action === "cancel") {
+      log(`${agentPrefix(rt)} control: cancelling active turn (parking without requeue)...`);
+      if (rt.activeTurn) {
+        clearActiveTurnTimers(rt.activeTurn);
+        rt.activeTurn.cancelKind = "control_cancel";
+        rt.activeTurn.controller?.interrupt();
+      }
+      await sendAgentHeartbeat(rt, {
+        state: "waiting",
+        activityText: null,
+        ...(controlId > 0 ? { ackControlId: controlId } : {}),
+      });
+    } else if (action === "kill") {
+      log(`${agentPrefix(rt)} control: killing agent...`);
+      rt.killed = true;
+      if (rt.flushTimer) {
+        clearTimeout(rt.flushTimer);
+        rt.flushTimer = null;
+      }
+      if (rt.activeTurn) {
+        clearActiveTurnTimers(rt.activeTurn);
+        rt.activeTurn.cancelKind = "control_kill";
+        rt.activeTurn.controller?.interrupt();
+      }
+      if (rt.state.workspacePath) {
+        const rm = removeManagedWorktree({
+          repoPath: rt.state.repoPath,
+          worktreePath: rt.state.workspacePath,
+          force,
+        });
+        if (rm.removed) {
+          log(`${agentPrefix(rt)} removed managed worktree ${rt.state.workspacePath}`);
+          delete rt.state.workspacePath;
+          delete rt.state.workspaceBranch;
+          persistState(rt);
+        } else if (rm.error) {
+          log(`${agentPrefix(rt)} warning: kept worktree (${rm.error})`);
+        }
+      }
+      await sendAgentHeartbeat(rt, {
+        state: "killed",
+        activityText: null,
+        ...(controlId > 0 ? { ackControlId: controlId } : {}),
+      });
+    } else if (action === "switch_model" && desiredModel) {
+      const prevModel = rt.model ?? "(default)";
+      rt.model = desiredModel;
+      rt.quotaHalted = false;
+      rt.consecutiveFailures = 0;
+      persistState(rt);
+      log(
+        `${agentPrefix(rt)} control: hot-switched model ${prevModel} -> ${desiredModel}${rt.state.threadId ? ` (keeping thread ${rt.state.threadId.slice(0, 8)})` : ""}`,
+      );
+      await sendAgentHeartbeat(rt, {
+        state: rt.activeTurn ? "working" : "waiting",
+        model: desiredModel,
+        lastErrorKind: null,
+        lastErrorDetail: null,
+        ...(controlId > 0 ? { ackControlId: controlId } : {}),
+      });
+      if (!rt.activeTurn && !rt.flushing && rt.wakeQueue.hasPending()) {
+        scheduleFlush(rt, 100);
+      }
+    }
+
+    await apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
+      agentName: rt.name,
+      agentRole: rt.role,
+      body: {
+        eventId: wake.id,
+        eventIds: [wake.id],
+        agentName: rt.name,
+        turnFinished: !rt.activeTurn && !rt.wakeQueue.hasPending(),
+      },
+    }).catch(() => {});
+  };
+
+  const flushBatch = async (rt: AgentRuntime) => {
+    if (
+      stopped ||
+      rt.killed ||
+      rt.quotaHalted ||
+      rt.flushing ||
+      rt.waitingForSlot ||
+      !rt.wakeQueue.hasPending()
+    ) {
+      return;
+    }
+
+    rt.waitingForSlot = true;
+    const pendingPreview = rt.wakeQueue.peekPending();
+    const priority: WatchTurnPriority =
+      rt.isCoordinator && rt.wakeQueue.hasInterruptingPending()
+        ? "high"
+        : "normal";
     const reason = describeWakeReason(pendingPreview);
+    const slotLabel = rt.isCoordinator ? projectLabel : `${projectLabel}/${rt.name}`;
 
     const slot = await scheduler.acquire({
       projectId,
-      projectLabel,
+      agentName: rt.name,
+      projectLabel: slotLabel,
       priority,
       reason,
       streaming: isStreamingHarness,
@@ -4335,24 +5418,24 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
               ? " — queue paused"
               : "";
         log(
-          `${prefix} queued (#${position}/${totalQueued}${prioTag}; waiting for slot${runningNote})`,
+          `${agentPrefix(rt)} queued (#${position}/${totalQueued}${prioTag}; waiting for slot${runningNote})`,
         );
       },
     });
-    waitingForSlot = false;
+    rt.waitingForSlot = false;
     if (!slot) return;
 
-    if (stopped || signal.aborted || !wakeQueue.hasPending()) {
+    if (stopped || signal.aborted || rt.killed || !rt.wakeQueue.hasPending()) {
       slot.release();
       return;
     }
 
-    const batch = wakeQueue.takeBatch(projectState.lastEventId);
+    const batch = rt.wakeQueue.takeBatch(rt.state.lastEventId);
     if (batch.length === 0) {
       slot.release();
       return;
     }
-    flushing = true;
+    rt.flushing = true;
     let resolveTurnDone: () => void = () => {};
     const turnDonePromise = new Promise<void>((res) => {
       resolveTurnDone = res;
@@ -4360,72 +5443,113 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     activeTurnPromises?.add(turnDonePromise);
     let wasInterruptedForPending = false;
     let retriedMissingThread = false;
+    let switchedFallbackModel = false;
     let currentTurn: ActiveTurnState | null = null;
     let attemptedThreadId: string | undefined;
 
     try {
+      const effectiveExplicitThread = rt.isCoordinator ? explicitThreadId : undefined;
+
+      // Refresh worker metadata on first turn for non-coordinator agents (worktree/model/fork)
+      if (!rt.isCoordinator && !rt.state.threadId) {
+        await hydrateRemoteAgents();
+      }
+
       // Rotate missing, oversized, stale/idle, or turn-capped thread before dispatching
-      if (!customCmd && projectState.threadId && !explicitThreadId) {
+      if (!customCmd && rt.state.threadId && !effectiveExplicitThread) {
         const threadMissing =
-          harness === "agy" ? isAgyThreadMissing(projectState.threadId) : false;
-        const canRotateForLimits = pendingInterruptedEvents.length === 0;
+          harness === "agy" ? isAgyThreadMissing(rt.state.threadId) : false;
+        const canRotateForLimits = rt.pendingInterruptedEvents.length === 0;
         const existingCtx =
           canRotateForLimits && !threadMissing && harness === "agy"
-            ? getAgyThreadContextTokens(projectState.threadId)
+            ? getAgyThreadContextTokens(rt.state.threadId)
             : 0;
         const lastActiveAt =
           canRotateForLimits && !threadMissing
-            ? (projectState.lastTurnAt ??
+            ? (rt.state.lastTurnAt ??
                 (harness === "agy"
-                  ? getAgyThreadMtimeMs(projectState.threadId)
+                  ? getAgyThreadMtimeMs(rt.state.threadId)
                   : undefined))
             : undefined;
         const rotateReason = shouldRotateWatchThread({
           hasThread: true,
-          explicitThreadId,
+          explicitThreadId: effectiveExplicitThread,
           threadMissing,
           contextTokens: canRotateForLimits ? existingCtx : 0,
           maxContextTokens: canRotateForLimits ? maxContextTokens : 0,
-          threadTurns: canRotateForLimits ? projectState.threadTurns : 0,
+          threadTurns: canRotateForLimits ? rt.state.threadTurns : 0,
           maxTurns: canRotateForLimits ? maxTurns : 0,
           lastTurnAt: lastActiveAt,
           maxIdleMinutes: canRotateForLimits ? maxIdleMinutes : 0,
         });
         if (rotateReason) {
           log(
-            `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${rotateReason}); starting fresh`,
+            `${agentPrefix(rt)} rotating thread ${rt.state.threadId.slice(0, 8)} (${rotateReason}); starting fresh`,
           );
-          delete projectState.threadId;
-          delete projectState.agyStepCursors;
-          delete projectState.threadTurns;
-          delete projectState.lastTurnAt;
+          delete rt.state.threadId;
+          delete rt.state.agyStepCursors;
+          delete rt.state.threadTurns;
+          delete rt.state.lastTurnAt;
           if (threadMissing) {
-            pendingInterruptedEvents = [];
-            stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+            rt.pendingInterruptedEvents = [];
+            persistState(rt);
           }
         }
       }
 
       await syncSkill(false);
-      const isNewThread = !projectState.threadId;
-      const skillUpdated = !isNewThread && skillSyncState.revision > seenSkillRevision;
-      seenSkillRevision = skillSyncState.revision;
+      const isNewThread = !rt.state.threadId;
+      const skillUpdated = !isNewThread && skillSyncState.revision > rt.seenSkillRevision;
+      rt.seenSkillRevision = skillSyncState.revision;
       const skillPath = resolveSkillPath();
       const inlineSkillText =
         inlineSkill && existsSync(skillPath) ? readFileSync(skillPath, "utf8") : null;
+
+      // Optional fork support: native --fork / --fork-session on claude/opencode + universal Board-Seeded Warm Start
+      let dispatchThreadId = rt.state.threadId;
+      let forkSession = false;
+      let warmContext: string | null = null;
+      if (isNewThread && rt.forkFrom && !rt.forkUsed) {
+        rt.forkUsed = true;
+        const parentRt = runtimes.get(rt.forkFrom);
+        const parentThreadId =
+          parentRt?.state.threadId ??
+          (rt.forkFrom === "coordinator"
+            ? projectState.threadId
+            : projectState.agents?.[rt.forkFrom]?.threadId);
+        if (harness && parentThreadId && HARNESS_SUPPORTS_NATIVE_FORK.has(harness)) {
+          dispatchThreadId = parentThreadId;
+          forkSession = true;
+        }
+        try {
+          const boardRes = (await apiCall(
+            conn,
+            `/api/projects/${encodeURIComponent(projectId)}/board?limit=20`,
+          )) as {
+            messages?: Array<{ seq: number; agent: string; channel?: string; text: string }>;
+          };
+          warmContext = formatBoardWarmContext(rt.forkFrom, boardRes.messages ?? []);
+        } catch {
+          // ignore if board fetch fails
+        }
+      }
+
       const prompt = buildWakePrompt(projectId, batch, {
         isNewThread,
         skillPath,
         inlineSkillText,
         skillUpdated,
-        interruptedEvents: pendingInterruptedEvents,
+        interruptedEvents: rt.pendingInterruptedEvents,
+        agentName: rt.name,
+        agentRole: rt.role,
+        warmContext,
       });
-      attemptedThreadId = !customCmd ? projectState.threadId : undefined;
+      attemptedThreadId = !customCmd ? dispatchThreadId : undefined;
       const turn: ActiveTurnState = {
         batch,
         startedAt: Date.now(),
         harness: customCmd ? null : harness,
-        threadId: projectState.threadId,
+        threadId: dispatchThreadId,
         controller: null,
         interruptRequested: false,
         cancelKind: "none",
@@ -4434,14 +5558,18 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         waitThreadTimer: null,
       };
       currentTurn = turn;
-      activeTurn = turn;
-      slot.setCancel(() => {
-        if (activeTurn !== turn) return;
+      rt.activeTurn = turn;
+      slot.setCancel((mode = "park") => {
+        if (rt.activeTurn !== turn) return;
         clearActiveTurnTimers(turn);
-        turn.cancelKind = "manual_cancel";
+        turn.cancelKind = mode === "retry" ? "manual_retry" : "manual_park";
         turn.controller?.interrupt();
       });
 
+      const effectiveCwd =
+        rt.state.workspacePath && existsSync(rt.state.workspacePath)
+          ? rt.state.workspacePath
+          : cwd;
       const maxId = batch[batch.length - 1].id;
       const startedAt = turn.startedAt;
       const turnId = `turn_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
@@ -4455,9 +5583,18 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         snap.maxConcurrent > 1 || snap.queued.length > 0
           ? ` [${snap.running.length}/${snap.maxConcurrent}]`
           : "";
+      const activeModel = rt.model;
       log(
-        `${prefix} waking ${customCmd ? "custom cmd" : harness} with ${batch.length} event(s) (up to #${maxId})${waitedNote}${slotNote}...`,
+        `${agentPrefix(rt)} waking ${customCmd ? "custom cmd" : harness}${activeModel ? ` (${activeModel})` : ""} with ${batch.length} event(s) (up to #${maxId})${waitedNote}${slotNote}...`,
       );
+      rt.lastHeartbeatAt = Date.now();
+      void sendAgentHeartbeat(rt, {
+        state: "working",
+        activityText: "starting",
+        lastErrorKind: null,
+        lastErrorDetail: null,
+      });
+
       let turnUsage: ExtractedTurnUsage | null = null;
       let rootContextTokens = 0;
       let resInterrupted = false;
@@ -4465,19 +5602,26 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       if (customCmd) {
         const customRes = await dispatchToCustomCmd({
           cmd: customCmd,
-          cwd,
+          cwd: effectiveCwd,
           projectId,
           events: batch,
           prompt,
           turnId,
-          model,
+          model: activeModel,
           turnTimeoutMs,
           onOutput: () => slot.markOutput(),
-          onLog: (line) => log(`${prefix} ${line}`),
+          onLog: (line) => log(`${agentPrefix(rt)} ${line}`),
           onSpawn: (controller) => {
-            if (activeTurn !== turn) return;
+            if (rt.activeTurn !== turn) return;
             turn.controller = controller;
-            if (stopped || signal.aborted || turn.cancelKind === "manual_cancel") {
+            if (
+              stopped ||
+              signal.aborted ||
+              turn.cancelKind === "manual_park" ||
+              turn.cancelKind === "manual_retry" ||
+              turn.cancelKind === "control_cancel" ||
+              turn.cancelKind === "control_kill"
+            ) {
               controller.interrupt();
             }
           },
@@ -4487,128 +5631,187 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       } else if (harness) {
         const res = await dispatchToHarness({
           harness,
-          cwd,
-          threadId: projectState.threadId,
-          worktree,
-          model,
+          cwd: effectiveCwd,
+          threadId: dispatchThreadId,
+          forkSession,
+          worktree: rt.isCoordinator ? worktree : undefined,
+          model: activeModel,
           effort,
           prompt,
           extraEnv: {
             DECLARE_TURN_ID: turnId,
             DECLARE_HARNESS: harness,
-            DECLARE_MODEL: model,
+            DECLARE_MODEL: activeModel,
+            DECLARE_AGENT: rt.name,
+            DECLARE_ROLE: rt.role,
+            ...(rt.state.workspacePath ? { DECLARE_WORKSPACE: rt.state.workspacePath } : {}),
           },
           stallTimeoutMs: isStreamingHarness ? stallTimeoutMs : 0,
           turnTimeoutMs,
           onOutput: () => slot.markOutput(),
-          onActivityLabel: (label) => slot.updateActivity(label),
+          onActivityLabel: (label) => {
+            slot.updateActivity(label);
+            queueActivityHeartbeat(rt, label);
+          },
           onSpawn: (controller) => {
-            if (activeTurn !== turn) return;
+            if (rt.activeTurn !== turn) return;
             turn.controller = controller;
             if (
               stopped ||
               signal.aborted ||
-              turn.cancelKind === "manual_cancel" ||
+              turn.cancelKind === "manual_park" ||
+              turn.cancelKind === "manual_retry" ||
+              turn.cancelKind === "control_cancel" ||
+              turn.cancelKind === "control_kill" ||
               (turn.interruptRequested && turn.threadId)
             ) {
               if (
                 stopped ||
                 signal.aborted ||
-                turn.cancelKind === "manual_cancel"
+                turn.cancelKind !== "none"
               ) {
                 controller.interrupt();
               } else {
-                executeActiveTurnInterrupt(turn);
+                executeActiveTurnInterrupt(rt, turn);
               }
             }
           },
           onThreadId: (discoveredId) => {
-            bindProjectThread(discoveredId);
-            if (activeTurn !== turn) return;
+            bindAgentThread(rt, discoveredId);
+            if (rt.activeTurn !== turn) return;
             turn.threadId = discoveredId;
             if (turn.interruptRequested) {
-              executeActiveTurnInterrupt(turn);
+              executeActiveTurnInterrupt(rt, turn);
             }
           },
         });
         resInterrupted = res.interrupted;
         resTimeoutKind = res.timeoutKind;
         if (res.threadId) {
-          bindProjectThread(res.threadId);
+          bindAgentThread(rt, res.threadId);
         }
         const stdoutUsage = extractHarnessUsageFromStdout(harness, res.stdout);
         let transcriptUsage: ExtractedTurnUsage | null = null;
-        if (harness === "agy" && projectState.threadId) {
+        if (harness === "agy" && rt.state.threadId) {
           const agyRes = collectAgyTranscriptUsageDelta(
-            projectState.threadId,
-            projectState.agyStepCursors ?? {},
+            rt.state.threadId,
+            rt.state.agyStepCursors ?? {},
           );
-          projectState.agyStepCursors = agyRes.nextCursors;
+          rt.state.agyStepCursors = agyRes.nextCursors;
           rootContextTokens = agyRes.rootContextTokens;
           transcriptUsage = agyRes.usage;
+        }
+        if (rootContextTokens === 0) {
+          rootContextTokens = extractHarnessContextTokens(harness, res.stdout);
         }
         turnUsage = resolveWatchTurnUsage({
           harness,
           stdoutUsage,
           transcriptUsage,
-          fallbackModel: model,
+          fallbackModel: activeModel,
         });
       }
       clearActiveTurnTimers(turn);
-      if (activeTurn === turn) {
-        activeTurn = null;
+      clearAgentHeartbeatTimer(rt);
+      if (rt.activeTurn === turn) {
+        rt.activeTurn = null;
       }
 
       const durationMs = Date.now() - startedAt;
       const elapsedSec = (durationMs / 1000).toFixed(1);
-      const usageThreadId = projectState.threadId ?? null;
+      const usageThreadId = rt.state.threadId ?? null;
 
       if (resInterrupted) {
         if (stopped || signal.aborted || turn.cancelKind === "shutdown") {
-          wakeQueue.requeueBatch(batch, projectState.lastEventId);
+          rt.wakeQueue.requeueBatch(batch, rt.state.lastEventId);
+          return;
+        }
+        if (
+          turn.cancelKind === "manual_park" ||
+          turn.cancelKind === "control_cancel" ||
+          turn.cancelKind === "control_kill"
+        ) {
+          rt.consecutiveFailures = 0;
+          rt.state.lastEventId = Math.max(rt.state.lastEventId, maxId);
+          rt.wakeQueue.completeBatch(batch, rt.state.lastEventId);
+          persistState(rt);
+          log(
+            `${agentPrefix(rt)} turn cancelled (${turn.cancelKind}) after ${elapsedSec}s — parked without requeuing ${batch.length} event(s)`,
+          );
+          await Promise.all([
+            sendAgentHeartbeat(rt, {
+              state: turn.cancelKind === "control_kill" ? "killed" : "waiting",
+              activityText: null,
+            }),
+            apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
+              agentName: rt.name,
+              agentRole: rt.role,
+              body: {
+                eventId: rt.state.lastEventId,
+                eventIds: batch.map((e) => e.id),
+                agentName: rt.name,
+                turnFinished: true,
+              },
+            }).catch(() => {}),
+          ]);
           return;
         }
         if (resTimeoutKind === "stall") {
-          consecutiveFailures += 1;
+          rt.consecutiveFailures += 1;
           log(
-            `${prefix} turn stalled after ${elapsedSec}s (no output for ${formatWatchDuration(stallTimeoutMs)}) — killed and requeuing ${batch.length} event(s)`,
+            `${agentPrefix(rt)} turn stalled after ${elapsedSec}s (no output for ${formatWatchDuration(stallTimeoutMs)}) — killed and requeuing ${batch.length} event(s)`,
           );
-          wakeQueue.requeueBatch(batch, projectState.lastEventId);
+          void sendAgentHeartbeat(rt, {
+            state: "waiting",
+            activityText: null,
+            lastErrorKind: "timeout",
+            lastErrorDetail: `stalled after ${formatWatchDuration(stallTimeoutMs)} silence`,
+          });
+          rt.wakeQueue.requeueBatch(batch, rt.state.lastEventId);
           return;
         }
         if (resTimeoutKind === "turn") {
-          consecutiveFailures += 1;
+          rt.consecutiveFailures += 1;
           log(
-            `${prefix} turn hit timeout (${formatWatchDuration(turnTimeoutMs)}) — killed and requeuing ${batch.length} event(s)`,
+            `${agentPrefix(rt)} turn hit timeout (${formatWatchDuration(turnTimeoutMs)}) — killed and requeuing ${batch.length} event(s)`,
           );
-          wakeQueue.requeueBatch(batch, projectState.lastEventId);
+          void sendAgentHeartbeat(rt, {
+            state: "waiting",
+            activityText: null,
+            lastErrorKind: "timeout",
+            lastErrorDetail: `hit turn timeout (${formatWatchDuration(turnTimeoutMs)})`,
+          });
+          rt.wakeQueue.requeueBatch(batch, rt.state.lastEventId);
           return;
         }
-        if (turn.cancelKind === "manual_cancel") {
-          consecutiveFailures += 1;
+        if (turn.cancelKind === "manual_retry") {
+          rt.consecutiveFailures += 1;
           log(
-            `${prefix} turn cancelled by user after ${elapsedSec}s — requeuing ${batch.length} event(s)`,
+            `${agentPrefix(rt)} turn cancelled by user after ${elapsedSec}s — requeuing ${batch.length} event(s)`,
           );
-          wakeQueue.requeueBatch(batch, projectState.lastEventId);
+          void sendAgentHeartbeat(rt, { state: "waiting", activityText: null });
+          rt.wakeQueue.requeueBatch(batch, rt.state.lastEventId);
           return;
         }
-        consecutiveFailures = 0;
-        if (projectState.threadId && wakeQueue.hasPending()) {
+        rt.consecutiveFailures = 0;
+        if (rt.state.threadId && rt.wakeQueue.hasPending()) {
           log(
-            `${prefix} turn interrupted in ${elapsedSec}s on thread ${projectState.threadId.slice(0, 8)}; resuming with queued update(s)...`,
+            `${agentPrefix(rt)} turn interrupted in ${elapsedSec}s on thread ${rt.state.threadId.slice(0, 8)}; resuming with queued update(s)...`,
           );
-          pendingInterruptedEvents = mergeWakeEventsChronological(
-            pendingInterruptedEvents,
+          rt.pendingInterruptedEvents = mergeWakeEventsChronological(
+            rt.pendingInterruptedEvents,
             batch,
           ).slice(-5);
-          wakeQueue.completeBatch(batch, maxId);
-          projectState.lastTurnAt = Date.now();
-          stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+          rt.wakeQueue.completeBatch(batch, maxId);
+          rt.state.lastTurnAt = Date.now();
+          persistState(rt);
           if (turnUsage) {
             await apiCall(
               conn,
               `/api/projects/${encodeURIComponent(projectId)}/usage`,
               {
+                agentName: rt.name,
+                agentRole: rt.role,
                 body: {
                   harness: turnUsage.harness,
                   model: turnUsage.model,
@@ -4630,15 +5833,15 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           return;
         }
         log(
-          `${prefix} turn interrupted before thread bound; requeuing ${batch.length} event(s)...`,
+          `${agentPrefix(rt)} turn interrupted before thread bound; requeuing ${batch.length} event(s)...`,
         );
-        wakeQueue.requeueBatch(batch, projectState.lastEventId);
+        rt.wakeQueue.requeueBatch(batch, rt.state.lastEventId);
         wasInterruptedForPending = true;
         return;
       }
 
-      consecutiveFailures = 0;
-      pendingInterruptedEvents = [];
+      rt.consecutiveFailures = 0;
+      rt.pendingInterruptedEvents = [];
       const usageNote = turnUsage
         ? ` · ${formatCompactTokens(turnUsage.inputTokens + turnUsage.outputTokens)} in/out${
             turnUsage.cacheReadTokens > 0
@@ -4647,43 +5850,55 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           }`
         : "";
       log(
-        `${prefix} turn finished in ${elapsedSec}s (up to #${maxId})${usageNote}`,
+        `${agentPrefix(rt)} turn finished in ${elapsedSec}s (up to #${maxId})${usageNote}`,
       );
-      if (!customCmd && projectState.threadId) {
-        projectState.threadTurns = (projectState.threadTurns ?? 0) + 1;
-        projectState.lastTurnAt = Date.now();
+      if (!customCmd && rt.state.threadId) {
+        rt.state.threadTurns = (rt.state.threadTurns ?? 0) + 1;
+        rt.state.lastTurnAt = Date.now();
         const postRotateReason = shouldRotateWatchThread({
           hasThread: true,
-          explicitThreadId,
-          hasPendingWakes: wakeQueue.hasPending(),
+          explicitThreadId: effectiveExplicitThread,
+          hasPendingWakes: rt.wakeQueue.hasPending(),
           contextTokens: rootContextTokens,
           maxContextTokens,
-          threadTurns: projectState.threadTurns,
+          threadTurns: rt.state.threadTurns,
           maxTurns,
           maxIdleMinutes: 0,
         });
         if (postRotateReason) {
           log(
-            `${prefix} rotating thread ${projectState.threadId.slice(0, 8)} (${postRotateReason}); next wake starts fresh`,
+            `${agentPrefix(rt)} rotating thread ${rt.state.threadId.slice(0, 8)} (${postRotateReason}); next wake starts fresh`,
           );
-          delete projectState.threadId;
-          delete projectState.agyStepCursors;
-          delete projectState.threadTurns;
-          delete projectState.lastTurnAt;
+          delete rt.state.threadId;
+          delete rt.state.agyStepCursors;
+          delete rt.state.threadTurns;
+          delete rt.state.lastTurnAt;
         }
       }
-      projectState.lastEventId = Math.max(projectState.lastEventId, maxId);
-      wakeQueue.completeBatch(batch, projectState.lastEventId);
-      stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+      rt.state.lastEventId = Math.max(rt.state.lastEventId, maxId);
+      rt.wakeQueue.completeBatch(batch, rt.state.lastEventId);
+      persistState(rt);
       await Promise.all([
+        sendAgentHeartbeat(rt, {
+          state: "waiting",
+          activityText: null,
+          lastErrorKind: null,
+          lastErrorDetail: null,
+        }),
         apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
+          agentName: rt.name,
+          agentRole: rt.role,
           body: {
-            eventId: projectState.lastEventId,
-            turnFinished: !wakeQueue.hasPending(),
+            eventId: rt.state.lastEventId,
+            eventIds: batch.map((e) => e.id),
+            agentName: rt.name,
+            turnFinished: !rt.wakeQueue.hasPending(),
           },
         }).catch(() => {}),
         turnUsage
           ? apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/usage`, {
+              agentName: rt.name,
+              agentRole: rt.role,
               body: {
                 harness: turnUsage.harness,
                 model: turnUsage.model,
@@ -4703,78 +5918,118 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       ]);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      const classification =
+        err instanceof HarnessProcessError
+          ? err.classification
+          : classifyHarnessError("", errMsg, { threadId: attemptedThreadId });
+      const effectiveExplicitThread = rt.isCoordinator ? explicitThreadId : undefined;
+
       if (
         !customCmd &&
         attemptedThreadId &&
-        !explicitThreadId &&
-        isMissingThreadError(errMsg, attemptedThreadId)
+        !effectiveExplicitThread &&
+        classification.kind === "missing_thread"
       ) {
-        delete projectState.threadId;
-        delete projectState.agyStepCursors;
-        delete projectState.threadTurns;
-        delete projectState.lastTurnAt;
-        pendingInterruptedEvents = [];
-        stateMap[projectId] = saveWatchProjectState(projectId, projectState);
-        consecutiveFailures = 0;
+        delete rt.state.threadId;
+        delete rt.state.agyStepCursors;
+        delete rt.state.threadTurns;
+        delete rt.state.lastTurnAt;
+        rt.pendingInterruptedEvents = [];
+        persistState(rt);
+        rt.consecutiveFailures = 0;
         retriedMissingThread = true;
         log(
-          `${prefix} saved ${harness} thread ${attemptedThreadId.slice(0, 8)} is missing or invalid; resetting to a fresh thread and retrying...`,
+          `${agentPrefix(rt)} saved ${harness} thread ${attemptedThreadId.slice(0, 8)} is missing or invalid; resetting to a fresh thread and retrying...`,
         );
+      } else if (classification.kind === "quota_exhausted") {
+        const quota = harness === "agy" ? await snapshotAgyQuota() : null;
+        const nextFallback = rt.fallbackModels[rt.fallbackIndex];
+        if (nextFallback && !customCmd && harness && HARNESS_SUPPORTS_MODEL.has(harness)) {
+          rt.fallbackIndex += 1;
+          const prevModel = rt.model ?? "(default)";
+          rt.model = nextFallback;
+          rt.consecutiveFailures = 0;
+          switchedFallbackModel = true;
+          persistState(rt);
+          log(
+            `${agentPrefix(rt)} quota exhausted on ${prevModel}; auto-switching to fallback model ${nextFallback}${rt.state.threadId ? ` (keeping thread ${rt.state.threadId.slice(0, 8)})` : ""}...`,
+          );
+          await sendAgentHeartbeat(rt, {
+            state: "waiting",
+            model: nextFallback,
+            activityText: null,
+            lastErrorKind: "quota",
+            lastErrorDetail: classification.detail,
+            ...(quota ? { quota } : {}),
+          });
+        } else {
+          rt.quotaHalted = true;
+          log(
+            `${agentPrefix(rt)} quota exhausted (${classification.detail}) — halting retries; switch model via UI or \`dcl worker model ${rt.name} <model>\` to resume.`,
+          );
+          await sendAgentHeartbeat(rt, {
+            state: "waiting",
+            activityText: null,
+            lastErrorKind: "quota",
+            lastErrorDetail: classification.detail,
+            ...(quota ? { quota } : {}),
+          });
+        }
       } else {
-        consecutiveFailures += 1;
-        log(`${prefix} dispatch failed: ${errMsg}`);
+        rt.consecutiveFailures += 1;
+        log(`${agentPrefix(rt)} dispatch failed (${classification.kind}): ${errMsg}`);
+        await sendAgentHeartbeat(rt, {
+          state: "waiting",
+          activityText: null,
+          lastErrorKind:
+            classification.kind === "rate_limit"
+              ? "rate_limit"
+              : classification.kind === "timeout"
+                ? "timeout"
+                : "error",
+          lastErrorDetail: classification.detail,
+        });
       }
-      wakeQueue.requeueBatch(batch, projectState.lastEventId);
+      rt.wakeQueue.requeueBatch(batch, rt.state.lastEventId);
     } finally {
+      clearAgentHeartbeatTimer(rt);
       if (currentTurn) {
         clearActiveTurnTimers(currentTurn);
-        if (activeTurn === currentTurn) {
-          activeTurn = null;
+        if (rt.activeTurn === currentTurn) {
+          rt.activeTurn = null;
         }
       }
       slot.setCancel(null);
       slot.release();
-      flushing = false;
+      rt.flushing = false;
       activeTurnPromises?.delete(turnDonePromise);
       resolveTurnDone();
-      if (wakeQueue.hasPending() && !stopped && !signal.aborted) {
-        const delay =
-          consecutiveFailures > 0
-            ? Math.min(60_000, Math.max(debounceMs, 5_000) * 2 ** (consecutiveFailures - 1))
+      if (rt.wakeQueue.hasPending() && !stopped && !signal.aborted && !rt.killed && !rt.quotaHalted) {
+        const delay = switchedFallbackModel
+          ? 1_000
+          : rt.consecutiveFailures > 0
+            ? Math.min(60_000, Math.max(debounceMs, 5_000) * 2 ** (rt.consecutiveFailures - 1))
             : wasInterruptedForPending || retriedMissingThread
               ? 100
-              : wakeQueue.hasInterruptingPending()
+              : rt.isCoordinator && rt.wakeQueue.hasInterruptingPending()
                 ? Math.min(debounceMs, 250)
-                : computeWakeDebounceMs(wakeQueue.peekPending(), debounceMs);
-        scheduleFlush(delay);
+                : computeWakeDebounceMs(rt.wakeQueue.peekPending(), debounceMs);
+        scheduleFlush(rt, delay);
       }
     }
   };
 
-  const scheduleFlush = (delayMs = debounceMs) => {
-    if (stopped || signal.aborted) return;
-    const dueAt = Date.now() + delayMs;
-    if (flushTimer && flushDueAt !== null && flushDueAt <= dueAt) {
-      return;
-    }
-    if (flushTimer) clearTimeout(flushTimer);
-    flushDueAt = dueAt;
-    flushTimer = setTimeout(() => {
-      flushTimer = null;
-      flushDueAt = null;
-      void flushBatch();
-    }, delayMs);
-  };
-
   log(
-    `${prefix} attached (${
+    `${basePrefix} attached (${
       customCmd
         ? "custom cmd"
-        : projectState.threadId
-          ? `${harness}, thread ${projectState.threadId}`
+        : coordRuntime.state.threadId
+          ? `${harness}, thread ${coordRuntime.state.threadId}`
           : `${harness}, auto-thread`
     })`,
   );
+
+  await hydrateRemoteAgents();
 
   const watcherId = `${hostname()}-${projectId}`.slice(0, 120);
   const watcherLabel = conn.agentName || hostname();
@@ -4782,7 +6037,11 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
 
   while (!stopped && !signal.aborted) {
     try {
-      const streamCursor = wakeQueue.streamCursor(projectState.lastEventId);
+      let streamCursor = projectState.lastEventId;
+      for (const rt of runtimes.values()) {
+        const c = rt.wakeQueue.streamCursor(rt.state.lastEventId);
+        if (c > streamCursor) streamCursor = c;
+      }
       const streamParams = new URLSearchParams({
         watcherId,
         watcherLabel,
@@ -4837,39 +6096,68 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           if (evName === "evicted") {
             stopLocal();
             log(
-              `${prefix} disconnected: ${String(parsed.reason ?? "another watcher took over")}`,
+              `${basePrefix} disconnected: ${String(parsed.reason ?? "another watcher took over")}`,
             );
             return;
           }
           if (evName === "connected") {
             const latestId = Number(parsed.latestId ?? 0);
-            if (latestId > projectState.lastEventId && wakeQueue.isIdle()) {
+            const allIdle = Array.from(runtimes.values()).every((r) => r.wakeQueue.isIdle());
+            if (latestId > projectState.lastEventId && allIdle) {
               projectState.lastEventId = latestId;
-              stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+              coordRuntime.state.lastEventId = Math.max(coordRuntime.state.lastEventId, latestId);
+              persistState(coordRuntime);
             }
             return;
           }
           if (evName === "wake") {
             const wake = parsed as unknown as WakeEventMsg;
-            if (wakeQueue.enqueue(wake, projectState.lastEventId)) {
-              if (activeTurn && isInterruptingWake(wake)) {
+            const payloadRec = (wake.payload ?? {}) as Record<string, unknown>;
+            const targetName =
+              wake.targetAgent ||
+              (typeof payloadRec.targetAgent === "string" ? payloadRec.targetAgent : undefined) ||
+              (typeof payloadRec.agentName === "string" ? payloadRec.agentName : undefined) ||
+              "coordinator";
+            const rt = getOrCreateRuntime(targetName, {
+              role: typeof payloadRec.role === "string" ? payloadRec.role : undefined,
+              model: typeof payloadRec.model === "string" ? payloadRec.model : undefined,
+              workspacePath:
+                typeof payloadRec.workspacePath === "string"
+                  ? payloadRec.workspacePath
+                  : undefined,
+              workspaceBranch:
+                typeof payloadRec.workspaceBranch === "string"
+                  ? payloadRec.workspaceBranch
+                  : undefined,
+              forkFrom:
+                typeof payloadRec.forkFrom === "string" ? payloadRec.forkFrom : undefined,
+            });
+            if (wake.kind === "agent.control") {
+              void handleControlWake(rt, wake);
+              return;
+            }
+            if (rt.killed) return;
+            if (rt.wakeQueue.enqueue(wake, rt.state.lastEventId)) {
+              if (rt.isCoordinator && rt.activeTurn && isInterruptingWake(wake)) {
                 requestActiveTurnInterrupt(
+                  rt,
                   computeInterruptCoalesceMs(
                     [wake],
                     DEFAULT_INTERRUPT_COALESCE_MS,
                     debounceMs,
                   ),
                 );
-              } else if (waitingForSlot) {
-                if (isInterruptingWake(wake)) {
+              } else if (rt.waitingForSlot) {
+                if (rt.isCoordinator && isInterruptingWake(wake)) {
                   scheduler.promote(
                     projectId,
                     "high",
-                    describeWakeReason(wakeQueue.peekPending()),
+                    describeWakeReason(rt.wakeQueue.peekPending()),
+                    rt.name,
                   );
                 }
-              } else if (!flushing) {
-                scheduleFlush(computeWakeDebounceMs([wake], debounceMs));
+              } else if (!rt.flushing) {
+                scheduleFlush(rt, computeWakeDebounceMs([wake], debounceMs));
               }
             }
           }
@@ -4904,11 +6192,11 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         if (throwOnConflict) {
           throw new Error(cleanMsg);
         }
-        log(`${prefix} skipped: ${cleanMsg}`);
+        log(`${basePrefix} skipped: ${cleanMsg}`);
         return;
       }
       log(
-        `${prefix} stream disconnected (${msg}), reconnecting in ${Math.round(retryMs / 1000)}s...`,
+        `${basePrefix} stream disconnected (${msg}), reconnecting in ${Math.round(retryMs / 1000)}s...`,
       );
       await sleepWithAbort(retryMs, signal);
       retryMs = Math.min(30_000, Math.round(retryMs * 1.6));
@@ -5836,14 +7124,72 @@ const runWatchLoop = async (
     Number.isFinite(parsedStallTimeout) && parsedStallTimeout >= 0
       ? Math.round(parsedStallTimeout * 60_000)
       : DEFAULT_STALL_TIMEOUT_MINUTES * 60_000;
+  const isStreamingWatchHarness = Boolean(
+    !customCmd && harness && STREAMING_HARNESSES.has(harness),
+  );
   const rawTurnTimeout =
     strFlag(flags, "turn-timeout") ?? process.env.DECLARE_TURN_TIMEOUT;
-  const parsedTurnTimeout =
-    rawTurnTimeout !== undefined ? Number(rawTurnTimeout) : 0;
-  const turnTimeoutMs =
-    Number.isFinite(parsedTurnTimeout) && parsedTurnTimeout > 0
-      ? Math.round(parsedTurnTimeout * 60_000)
-      : 0;
+  const turnTimeoutMs = resolveEffectiveTurnTimeoutMs({
+    rawTurnTimeout,
+    stallTimeoutMs,
+    isStreamingHarness: isStreamingWatchHarness,
+  });
+  const fallbackModels = (
+    strFlag(flags, "fallback-models") ??
+    process.env.DECLARE_FALLBACK_MODELS ??
+    ""
+  )
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const WATCH_KNOWN_FLAGS = [
+    "url",
+    "token",
+    "project",
+    "project-id",
+    "p",
+    "projects",
+    "all",
+    "as",
+    "agent",
+    "agent-name",
+    "as-role",
+    "harness",
+    "model",
+    "fallback-models",
+    "effort",
+    "cwd",
+    "worktree",
+    "cmd",
+    "debounce",
+    "non-interactive",
+    "takeover",
+    "force",
+    "thread",
+    "new-thread",
+    "inline-skill",
+    "no-interrupt",
+    "max-context",
+    "max-idle-minutes",
+    "max-turns",
+    "concurrency",
+    "max-parallel",
+    "stall-timeout",
+    "turn-timeout",
+    "no-status",
+    "no-skill-sync",
+    "help",
+  ];
+  const unknownWatchFlags = findUnknownFlags(flags, WATCH_KNOWN_FLAGS);
+  const unsupportedHarnessWarnings = collectUnsupportedHarnessFlagWarnings({
+    harness,
+    effort,
+    worktree,
+    model,
+    fallbackModels,
+    explicitStallTimeout: strFlag(flags, "stall-timeout") !== undefined,
+    isCustomCmd: Boolean(customCmd),
+  });
   const showLiveStatus = interactive && !boolFlag(flags, "no-status");
   const noSkillSync =
     boolFlag(flags, "no-skill-sync") || process.env.DECLARE_NO_SKILL_SYNC === "1";
@@ -5877,6 +7223,12 @@ const runWatchLoop = async (
     }
   };
   await syncSkill(true);
+  for (const uf of unknownWatchFlags) {
+    log(`[dcl watch] warning: unknown flag --${uf} (ignored)`);
+  }
+  for (const hw of unsupportedHarnessWarnings) {
+    log(`[dcl watch] warning: ${hw}`);
+  }
   const stateMap = loadWatchState();
 
   const rootController = new AbortController();
@@ -5977,6 +7329,7 @@ const runWatchLoop = async (
         cwd,
         worktree,
         model,
+        fallbackModels,
         effort,
         maxContextTokens,
         maxIdleMinutes,
@@ -6064,6 +7417,7 @@ const runWatchLoop = async (
           cwd,
           worktree,
           model,
+          fallbackModels,
           effort,
           maxContextTokens,
           maxIdleMinutes,
@@ -6183,10 +7537,18 @@ Usage:
   dcl model check --file <model.lean|->
   dcl model verify [--force]
   dcl issue read <number-or-id> [--offset <N>] [--limit <N>] [--include-proposed]
-  dcl issue open --title "..." (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--notify] [--notify-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
+  dcl issue open --title "..." (--body-file <md|-> | --body '...') [--kind goal_blocker|rule_violation|...|experiment] [--hypothesis "..." --lever "..." --blast-radius auto|gated --cheapest-test "..." --win-criteria "..." --kill-criteria "..." --eval-days <N>|--eval-at <ISO> [--bottleneck-ref "..."]] [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--notify] [--notify-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
   dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--notify] [--notify-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
   dcl issue reassign <number-or-id> <human|bot> [--assignee-email <email>] [--wait-hours <N>]
+  dcl issue verdict <number-or-id> <scale|pivot|kill> (--learning '...' | --learning-file <md|->) [--close] [--closure-receipt "..."]
   dcl issue close <number-or-id> (--summary-file <md|-> | --summary '...') --closure-receipt "..." [--allow-raw-body]
+  dcl board post [--channel main] [--issue N] [--park] [--wake-mode mentions|all] (--text '...' | --body-file <md|->)
+  dcl board read [--since N] [--seqs 4,6] [--channel main|*] [--limit N] [--status]
+  dcl board park [--since N] [--mentions-only | --all]
+  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--role worker|verifier|strategist|red-teamer|ops|experimenter] [--tasks a,b,c | --n k] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
+  dcl worker status
+  dcl worker kill <name> [--force]
+  dcl worker model <name> <model>
   dcl media list [--limit <N>]
   dcl media upload <file-path> [--alt "..."] [--name "..."]
   dcl media download <mediaId-or-url> [--output <path> | -o <path>]
@@ -6204,6 +7566,7 @@ Usage:
   dcl lock acquire <scope> [--note "..."] [--ttl <sec>] [--force]
   dcl lock renew <scope> [--note "..."] [--ttl <sec>]
   dcl lock release <scope> [--force]
+  dcl lock run <scope> [--ttl <sec>] [--note "..."] [--force] -- <cmd...>
   dcl webhook list
   dcl webhook create --name <name> [--secret <VAULT_NAME> --sig-header <header>] [--filter-file <file.ss|->]
   dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter '...' | --filter-file <file.ss|-> | --clear-filter]
@@ -6217,11 +7580,48 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
-  dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--concurrency <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--fallback-models <m1,m2>] [--effort <level>] [--concurrency <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl export [--out <file.json>]
   dcl skill install [--dir <path>]
   dcl --version
 `;
+
+export const SUBCOMMAND_HELP: Record<string, string> = {
+  board: `dcl board — project swarm message board & zero-cost parking
+
+Usage:
+  dcl board post [--channel main] [--issue N] [--park] [--wake-mode mentions|all] (--text '...' | --body-file <md|->)
+  dcl board read [--since N] [--seqs 4,6] [--channel main|*] [--limit N] [--status]
+  dcl board park [--since N] [--mentions-only | --all]
+`,
+  worker: `dcl worker — manage multi-agent workers & isolated git worktrees
+
+Usage:
+  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--role worker|verifier|strategist|red-teamer|ops|experimenter] [--tasks a,b,c | --n k] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
+  dcl worker status
+  dcl worker kill <name> [--force]
+  dcl worker model <name> <model>
+`,
+  lock: `dcl lock — cooperative TTL locks & auto-renewed command execution
+
+Usage:
+  dcl lock list
+  dcl lock acquire <scope> [--note "..."] [--ttl <sec>] [--force]
+  dcl lock renew <scope> [--note "..."] [--ttl <sec>]
+  dcl lock release <scope> [--force]
+  dcl lock run <scope> [--ttl <sec>] [--note "..."] [--force] -- <cmd...>
+`,
+  issue: `dcl issue — manage project issues & first-class experiments
+
+Usage:
+  dcl issue read <number-or-id> [--offset <N>] [--limit <N>] [--include-proposed]
+  dcl issue open --title "..." (--body-file <md|-> | --body '...') [--kind goal_blocker|rule_violation|...|experiment] [--hypothesis "..." --lever "..." --blast-radius auto|gated --cheapest-test "..." --win-criteria "..." --kill-criteria "..." --eval-days <N>|--eval-at <ISO> [--bottleneck-ref "..."]] [...]
+  dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--reassign bot|human] [--wait-hours <N>] [...]
+  dcl issue reassign <number-or-id> <human|bot> [--assignee-email <email>] [--wait-hours <N>]
+  dcl issue verdict <number-or-id> <scale|pivot|kill> (--learning '...' | --learning-file <md|->) [--close] [--closure-receipt "..."]
+  dcl issue close <number-or-id> (--summary-file <md|-> | --summary '...') --closure-receipt "..."
+`,
+};
 
 export interface ParsedVaultProxyArgs {
   url: string;
@@ -6841,9 +8241,171 @@ const resolveMediaOption = async (
   throw new Error(`Media file not found and not a valid URL: ${rawMedia}`);
 };
 
+export interface CliExperimentPayload {
+  hypothesis: string;
+  lever: string;
+  bottleneckRef?: string;
+  blastRadius: "auto" | "gated";
+  cheapestTest: string;
+  winCriteria: string;
+  killCriteria: string;
+  evalAt: number;
+  verdict: "running";
+}
+
+export const buildExperimentPayload = (
+  flags: Record<string, string | boolean>,
+  now = Date.now(),
+): CliExperimentPayload => {
+  const hypothesis = strFlag(flags, "hypothesis");
+  const lever = strFlag(flags, "lever");
+  const cheapestTest = strFlag(flags, "cheapest-test");
+  const winCriteria = strFlag(flags, "win-criteria");
+  const killCriteria = strFlag(flags, "kill-criteria");
+  const missing: string[] = [];
+  if (!hypothesis) missing.push("--hypothesis");
+  if (!lever) missing.push("--lever");
+  if (!cheapestTest) missing.push("--cheapest-test");
+  if (!winCriteria) missing.push("--win-criteria");
+  if (!killCriteria) missing.push("--kill-criteria");
+  if (missing.length > 0) {
+    throw new Error(
+      `--kind experiment requires ${missing.join(", ")} (plus optional --blast-radius auto|gated, --eval-days <N> or --eval-at <ISO>, --bottleneck-ref <ref>).`,
+    );
+  }
+  const rawBlast = (strFlag(flags, "blast-radius") ?? "auto").toLowerCase();
+  if (rawBlast !== "auto" && rawBlast !== "gated") {
+    throw new Error(`Invalid --blast-radius "${rawBlast}". Expected "auto" or "gated".`);
+  }
+  const rawEvalAt = strFlag(flags, "eval-at");
+  const rawEvalDays = strFlag(flags, "eval-days");
+  let evalAt: number;
+  if (rawEvalAt) {
+    const asNum = Number(rawEvalAt);
+    evalAt = Number.isFinite(asNum) && asNum > 1_000_000_000_000 ? asNum : Date.parse(rawEvalAt);
+    if (!Number.isFinite(evalAt) || evalAt <= 0) {
+      throw new Error(`Invalid --eval-at "${rawEvalAt}". Expected ISO date or Unix ms timestamp.`);
+    }
+  } else {
+    const days = rawEvalDays !== undefined ? Number(rawEvalDays) : 7;
+    if (!Number.isFinite(days) || days <= 0) {
+      throw new Error(`Invalid --eval-days "${rawEvalDays}". Expected a positive number of days.`);
+    }
+    evalAt = Math.round(now + days * 24 * 60 * 60 * 1000);
+  }
+  const bottleneckRef = strFlag(flags, "bottleneck-ref");
+  return {
+    hypothesis: hypothesis!,
+    lever: lever!,
+    ...(bottleneckRef ? { bottleneckRef } : {}),
+    blastRadius: rawBlast,
+    cheapestTest: cheapestTest!,
+    winCriteria: winCriteria!,
+    killCriteria: killCriteria!,
+    evalAt,
+    verdict: "running",
+  };
+};
+
+const runLockCommand = async (argvRest: string[]): Promise<void> => {
+  const dashIdx = argvRest.indexOf("--");
+  const flagPart = dashIdx >= 0 ? argvRest.slice(0, dashIdx) : argvRest;
+  const cmdPart = dashIdx >= 0 ? argvRest.slice(dashIdx + 1) : [];
+  const { positional, flags } = parseArgs(flagPart);
+
+  if (boolFlag(flags, "help") || positional.includes("-h")) {
+    process.stdout.write(SUBCOMMAND_HELP.lock);
+    return;
+  }
+
+  const scope = positional[0] || strFlag(flags, "scope");
+  if (!scope || cmdPart.length === 0) {
+    throw new Error(
+      'Usage: dcl lock run <scope> [--ttl <sec>] [--note "..."] [--force] -- <cmd...>',
+    );
+  }
+  const conn = resolveConnection(flags);
+  const projectId = requireProjectId(conn.projectId);
+  const p = encodeURIComponent(projectId);
+  const rawTtl = strFlag(flags, "ttl");
+  const ttlSeconds = rawTtl !== undefined ? Math.max(30, Math.floor(Number(rawTtl) || 900)) : 900;
+  const note = strFlag(flags, "note");
+  const force = boolFlag(flags, "force");
+
+  await apiCall(conn, `/api/projects/${p}/locks/acquire`, {
+    body: {
+      scope,
+      ttlSeconds,
+      ...(note ? { note } : {}),
+      ...(force ? { force: true } : {}),
+    },
+  });
+
+  const renewEveryMs = Math.max(15_000, Math.floor((ttlSeconds * 1000) / 3));
+  let renewTimer: ReturnType<typeof setInterval> | null = setInterval(() => {
+    void apiCall(conn, `/api/projects/${p}/locks/renew`, {
+      body: { scope, ttlSeconds, ...(note ? { note } : {}) },
+    }).catch(() => {});
+  }, renewEveryMs);
+  renewTimer.unref?.();
+
+  let released = false;
+  const releaseLock = async () => {
+    if (released) return;
+    released = true;
+    if (renewTimer) {
+      clearInterval(renewTimer);
+      renewTimer = null;
+    }
+    await apiCall(conn, `/api/projects/${p}/locks/release`, {
+      body: { scope },
+    }).catch(() => {});
+  };
+
+  let child: ChildProcess | null = null;
+  let exitCode = 1;
+  const onSig = (sig: NodeJS.Signals) => {
+    if (child && !child.killed) {
+      try {
+        child.kill(sig);
+      } catch {
+        // ignore
+      }
+    }
+  };
+  process.on("SIGINT", onSig);
+  process.on("SIGTERM", onSig);
+
+  try {
+    exitCode = await new Promise<number>((resolvePromise, rejectPromise) => {
+      child = spawn(cmdPart[0], cmdPart.slice(1), {
+        stdio: "inherit",
+        env: process.env,
+      });
+      child.on("error", rejectPromise);
+      child.on("close", (code, sig) => {
+        if (typeof code === "number") resolvePromise(code);
+        else resolvePromise(sig === "SIGINT" ? 130 : 143);
+      });
+    });
+  } finally {
+    process.off("SIGINT", onSig);
+    process.off("SIGTERM", onSig);
+    await releaseLock();
+  }
+
+  if (exitCode !== 0) {
+    process.exit(exitCode);
+  }
+};
+
 export const main = async (argv = process.argv.slice(2)): Promise<void> => {
   if (argv[0] === "vault" && argv[1] === "proxy") {
     await runVaultProxy(argv.slice(2));
+    return;
+  }
+  if (argv[0] === "lock" && argv[1] === "run") {
+    await runLockCommand(argv.slice(2));
     return;
   }
 
@@ -6861,7 +8423,17 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     return;
   }
 
-  if (!cmd || cmd === "help" || cmd === "-h" || boolFlag(flags, "help")) {
+  if (
+    !cmd ||
+    cmd === "help" ||
+    cmd === "-h" ||
+    boolFlag(flags, "help") ||
+    positional.includes("-h")
+  ) {
+    if (cmd && SUBCOMMAND_HELP[cmd]) {
+      process.stdout.write(SUBCOMMAND_HELP[cmd]);
+      return;
+    }
     process.stdout.write(HELP);
     return;
   }
@@ -7473,6 +9045,9 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
         ? JSON.parse(vaultRequestsRaw)
         : undefined;
       const explicitAssignee = strFlag(flags, "assignee");
+      const issueKind = strFlag(flags, "kind") ?? "goal_blocker";
+      const experimentPayload =
+        issueKind === "experiment" ? buildExperimentPayload(flags) : undefined;
       const openNotifyEmail =
         strFlag(flags, "notify-email") ??
         (typeof flags.notify === "string" && flags.notify.includes("@")
@@ -7484,8 +9059,13 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           body: {
             title: strFlag(flags, "title"),
             body: bodyText,
-            kind: strFlag(flags, "kind") ?? "goal_blocker",
-            assigneeType: explicitAssignee ?? (vaultRequests ? "human" : "bot"),
+            kind: issueKind,
+            assigneeType:
+              explicitAssignee ??
+              (vaultRequests || experimentPayload?.blastRadius === "gated"
+                ? "human"
+                : "bot"),
+            ...(experimentPayload ? { experiment: experimentPayload } : {}),
             ...(strFlag(flags, "assignee-email")
               ? { assigneeEmail: strFlag(flags, "assignee-email") }
               : {}),
@@ -7622,6 +9202,45 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       );
       return;
     }
+    if (sub === "verdict") {
+      const ref = positional[2];
+      const verdict = (positional[3] || strFlag(flags, "verdict") || "").toLowerCase();
+      if (
+        !ref ||
+        (verdict !== "scale" && verdict !== "pivot" && verdict !== "kill")
+      ) {
+        throw new Error(
+          'Usage: dcl issue verdict <number-or-id> <scale|pivot|kill> (--learning "..." | --learning-file <md|->) [--close] [--closure-receipt "..."]',
+        );
+      }
+      const learning = readTextOption(flags, "learning", "learning-file");
+      if (!learning?.trim()) {
+        throw new Error("dcl issue verdict requires --learning or --learning-file.");
+      }
+      assertNoShellMangledText(
+        { learning },
+        flags,
+        `dcl issue verdict ${ref} ${verdict} --learning-file - <<'EOF'`,
+      );
+      const issueNum = Number(String(ref).replace(/^#/, ""));
+      printJson(
+        await apiCall(conn, `/api/projects/${p}/agent/experiment_verdict`, {
+          body: {
+            ...(Number.isInteger(issueNum) && issueNum > 0
+              ? { issueNumber: issueNum }
+              : { issueId: ref }),
+            verdict,
+            learning,
+            closeIssue: boolFlag(flags, "close"),
+            ...(strFlag(flags, "closure-receipt", "receipt")
+              ? { closureReceipt: strFlag(flags, "closure-receipt", "receipt") }
+              : {}),
+            ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
+          },
+        }),
+      );
+      return;
+    }
     if (sub === "close") {
       const ref = positional[2];
       if (!ref) {
@@ -7743,6 +9362,249 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       );
       return;
     }
+  }
+
+  if (cmd === "board") {
+    if (sub === "read") {
+      if (boolFlag(flags, "status")) {
+        printJson(await apiCall(conn, `/api/projects/${p}/agents`));
+        return;
+      }
+      const qs = new URLSearchParams();
+      if (strFlag(flags, "since")) qs.set("since", strFlag(flags, "since")!);
+      if (strFlag(flags, "seqs")) qs.set("seqs", strFlag(flags, "seqs")!);
+      if (strFlag(flags, "channel")) qs.set("channel", strFlag(flags, "channel")!);
+      if (strFlag(flags, "limit")) qs.set("limit", strFlag(flags, "limit")!);
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      printJson(await apiCall(conn, `/api/projects/${p}/board${suffix}`));
+      return;
+    }
+    if (sub === "post") {
+      const textRes = resolveTextOption(flags, "text", "body-file", {
+        stdinKey: "body-stdin",
+      });
+      const fallbackBody = textRes.value ?? strFlag(flags, "body") ?? positional.slice(2).join(" ").trim();
+      if (!fallbackBody?.trim()) {
+        throw new Error(
+          'Usage: dcl board post [--channel main] [--issue N] [--park] [--wake-mode mentions|all] (--text "..." | --body-file <md|->)',
+        );
+      }
+      assertNoShellMangledText(
+        { text: fallbackBody },
+        flags,
+        "dcl board post --body-file - <<'EOF'",
+      );
+      const wakeMode = strFlag(flags, "wake-mode");
+      if (wakeMode && wakeMode !== "mentions" && wakeMode !== "all") {
+        throw new Error(`Invalid --wake-mode "${wakeMode}". Expected "mentions" or "all".`);
+      }
+      printJson(
+        await apiCall(conn, `/api/projects/${p}/board`, {
+          body: {
+            text: fallbackBody,
+            ...(strFlag(flags, "channel") ? { channel: strFlag(flags, "channel") } : {}),
+            ...(strFlag(flags, "issue") ? { issueNumber: Number(strFlag(flags, "issue")) } : {}),
+            ...(boolFlag(flags, "park") ? { park: true } : {}),
+            ...(wakeMode ? { wakeMode } : {}),
+          },
+        }),
+      );
+      return;
+    }
+    if (sub === "park") {
+      const agentName = conn.agentName || "coordinator";
+      const wakeMode = boolFlag(flags, "all")
+        ? "all"
+        : boolFlag(flags, "mentions-only")
+          ? "mentions"
+          : strFlag(flags, "wake-mode") || "mentions";
+      const sinceRaw = strFlag(flags, "since");
+      printJson(
+        await apiCall(
+          conn,
+          `/api/projects/${p}/agents/${encodeURIComponent(agentName)}/park`,
+          {
+            body: {
+              ...(sinceRaw !== undefined ? { lastReadSeq: Number(sinceRaw) } : {}),
+              wakeMode,
+              state: "waiting",
+            },
+          },
+        ),
+      );
+      return;
+    }
+    throw new Error(SUBCOMMAND_HELP.board.trim());
+  }
+
+  if (cmd === "worker") {
+    if (!sub || sub === "status" || sub === "list") {
+      printJson(await apiCall(conn, `/api/projects/${p}/agents`));
+      return;
+    }
+    if (sub === "add") {
+      const baseName = positional[2] || strFlag(flags, "name");
+      const brief = readTextOption(flags, "brief", "brief-file");
+      if (!baseName || !brief?.trim()) {
+        throw new Error(
+          'Usage: dcl worker add <name> (--brief "..." | --brief-file <md|->) [--role worker|verifier|strategist|red-teamer|ops|experimenter] [--tasks a,b,c | --n k] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]',
+        );
+      }
+      const role = (strFlag(flags, "role") ?? "worker").toLowerCase();
+      const validRoles = new Set([
+        "coordinator",
+        "ops",
+        "strategist",
+        "red-teamer",
+        "experimenter",
+        "verifier",
+        "worker",
+      ]);
+      if (!validRoles.has(role)) {
+        throw new Error(
+          `Invalid --role "${role}". Expected one of: ${Array.from(validRoles).join(", ")}.`,
+        );
+      }
+      const workspaceMode = (strFlag(flags, "workspace") ?? "inherit").toLowerCase();
+      if (workspaceMode !== "inherit" && workspaceMode !== "share") {
+        throw new Error(
+          `Invalid --workspace "${workspaceMode}". Expected "inherit" or "share".`,
+        );
+      }
+      const tasksRaw = strFlag(flags, "tasks");
+      const tasks = tasksRaw
+        ? tasksRaw.split(",").map((s) => s.trim()).filter(Boolean)
+        : [];
+      const nRaw = strFlag(flags, "n");
+      const nCount = nRaw !== undefined ? Math.floor(Number(nRaw)) : 1;
+      if (tasks.length === 0 && (!Number.isInteger(nCount) || nCount < 1)) {
+        throw new Error(`Invalid --n "${nRaw}". Expected a positive integer.`);
+      }
+      const repoArg = strFlag(flags, "repo") || process.cwd();
+      const channel = strFlag(flags, "channel") || "main";
+      const modelArg = strFlag(flags, "model");
+      const forkFrom = strFlag(flags, "fork");
+
+      const specs: Array<{ name: string; brief: string }> =
+        tasks.length > 0
+          ? tasks.map((slice, idx) => ({
+              name: `${baseName}-${idx + 1}`,
+              brief: `${brief.trim()}\n\nAssigned slice: ${slice}`,
+            }))
+          : nCount > 1
+            ? Array.from({ length: nCount }, (_, idx) => ({
+                name: `${baseName}-${idx + 1}`,
+                brief: brief.trim(),
+              }))
+            : [{ name: baseName, brief: brief.trim() }];
+
+      const created: unknown[] = [];
+      const stateMap = loadWatchState();
+      for (const spec of specs) {
+        let workspacePath: string | undefined;
+        let workspaceBranch: string | undefined;
+        let repoPath: string | undefined;
+        if (workspaceMode === "share") {
+          const wt = createManagedWorktree({
+            repoPath: repoArg,
+            projectId,
+            workerName: spec.name,
+          });
+          workspacePath = wt.worktreePath;
+          workspaceBranch = wt.branchName;
+          repoPath = wt.repoPath;
+          const projSt = stateMap[projectId] ?? { lastEventId: 0 };
+          projSt.agents = projSt.agents ?? {};
+          projSt.agents[spec.name] = {
+            ...(projSt.agents[spec.name] ?? { lastEventId: projSt.lastEventId }),
+            workspacePath,
+            workspaceBranch,
+            repoPath,
+            ...(modelArg ? { model: modelArg } : {}),
+          };
+          saveWatchProjectState(projectId, projSt);
+        }
+        const res = await apiCall(conn, `/api/projects/${p}/agents`, {
+          body: {
+            name: spec.name,
+            role,
+            parentName: conn.agentName || "coordinator",
+            brief: spec.brief,
+            ...(modelArg ? { model: modelArg } : {}),
+            workspaceMode,
+            ...(workspaceBranch ? { workspaceBranch } : {}),
+            ...(workspacePath ? { workspacePath } : {}),
+            channel,
+            channels: channel === "main" ? ["main"] : ["main", channel],
+            ...(forkFrom ? { forkFrom } : {}),
+          },
+        });
+        created.push(res);
+      }
+      printJson(created.length === 1 ? created[0] : { ok: true, workers: created });
+      return;
+    }
+    if (sub === "kill") {
+      const name = positional[2] || strFlag(flags, "name");
+      if (!name) {
+        throw new Error("Usage: dcl worker kill <name> [--force]");
+      }
+      const force = boolFlag(flags, "force");
+      const stateMap = loadWatchState();
+      const savedAgent = stateMap[projectId]?.agents?.[name];
+      const worktreePath =
+        savedAgent?.workspacePath ||
+        buildManagedWorktreeSpec({ projectId, workerName: name }).worktreePath;
+      if (existsSync(worktreePath)) {
+        const rm = removeManagedWorktree({
+          repoPath: savedAgent?.repoPath,
+          worktreePath,
+          force,
+        });
+        if (!rm.removed && rm.error) {
+          throw new Error(rm.error);
+        }
+        if (savedAgent) {
+          delete savedAgent.workspacePath;
+          delete savedAgent.workspaceBranch;
+          saveWatchProjectState(projectId, stateMap[projectId]);
+        }
+      }
+      printJson(
+        await apiCall(
+          conn,
+          `/api/projects/${p}/agents/${encodeURIComponent(name)}/control`,
+          {
+            body: {
+              action: "kill",
+              ...(force ? { force: true } : {}),
+            },
+          },
+        ),
+      );
+      return;
+    }
+    if (sub === "model") {
+      const name = positional[2] || strFlag(flags, "name");
+      const nextModel = positional[3] || strFlag(flags, "model");
+      if (!name || !nextModel) {
+        throw new Error("Usage: dcl worker model <name> <model>");
+      }
+      printJson(
+        await apiCall(
+          conn,
+          `/api/projects/${p}/agents/${encodeURIComponent(name)}/control`,
+          {
+            body: {
+              action: "switch_model",
+              model: nextModel,
+            },
+          },
+        ),
+      );
+      return;
+    }
+    throw new Error(SUBCOMMAND_HELP.worker.trim());
   }
 
   if (cmd === "lock") {

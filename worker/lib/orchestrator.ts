@@ -6,6 +6,7 @@ import {
   listConnectedAgentWatchers,
   listDueProjectSchedules,
 } from "./controlPlane";
+import { runProactiveChecks } from "./proactive";
 import {
   appendEvent,
   getProjectById,
@@ -264,6 +265,21 @@ export const deleteProject = async (
     .bind(project.id)
     .run()
     .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM project_agents WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM board_messages WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
+  await env.DB
+    .prepare("DELETE FROM proactive_state WHERE project_id = ?")
+    .bind(project.id)
+    .run()
+    .catch(() => {});
 };
 
 export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => {
@@ -276,29 +292,113 @@ export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => 
     if (!project) continue;
 
     // 1. Wake agents on open agent-assigned issues whose scheduled follow-up time is due
-    const { results: dueIssueRows } = await env.DB
-      .prepare(
-        `SELECT id, number, title, assignee_label
-         FROM issues
-         WHERE project_id = ?
-           AND status = 'open'
-           AND assignee_type = 'bot'
-           AND next_wake_at IS NOT NULL
-           AND next_wake_at <= ?
-         ORDER BY next_wake_at ASC`,
-      )
-      .bind(project.id, now)
-      .all();
+    let dueIssueRows: unknown[] = [];
+    try {
+      const res = await env.DB
+        .prepare(
+          `SELECT id, number, title, assignee_label, kind, experiment_json
+           FROM issues
+           WHERE project_id = ?
+             AND status = 'open'
+             AND assignee_type = 'bot'
+             AND next_wake_at IS NOT NULL
+             AND next_wake_at <= ?
+           ORDER BY next_wake_at ASC`,
+        )
+        .bind(project.id, now)
+        .all();
+      dueIssueRows = res.results;
+    } catch {
+      const res = await env.DB
+        .prepare(
+          `SELECT id, number, title, assignee_label, kind
+           FROM issues
+           WHERE project_id = ?
+             AND status = 'open'
+             AND assignee_type = 'bot'
+             AND next_wake_at IS NOT NULL
+             AND next_wake_at <= ?
+           ORDER BY next_wake_at ASC`,
+        )
+        .bind(project.id, now)
+        .all();
+      dueIssueRows = res.results;
+    }
 
     const dueIssues = dueIssueRows as Array<{
       id: string;
       number: number;
       title: string;
       assignee_label: string;
+      kind?: string;
+      experiment_json?: string | null;
     }>;
 
-    if (dueIssues.length > 0) {
-      for (const item of dueIssues) {
+    const dueExperiments = dueIssues.filter((i) => i.kind === "experiment");
+    const dueRegular = dueIssues.filter((i) => i.kind !== "experiment");
+
+    if (dueExperiments.length > 0) {
+      for (const item of dueExperiments) {
+        await env.DB
+          .prepare(
+            "UPDATE issues SET next_wake_at = NULL, updated_at = ? WHERE id = ?",
+          )
+          .bind(now, item.id)
+          .run();
+        await touchIssueWorkerRun(env.DB, {
+          projectId: project.id,
+          issueId: item.id,
+          issueNumber: item.number,
+          currentStep: "Experiment evaluation due",
+          agentName: item.assignee_label || "claire",
+        });
+
+        let expMeta: Record<string, unknown> | null = null;
+        if (typeof item.experiment_json === "string" && item.experiment_json.trim()) {
+          try {
+            expMeta = JSON.parse(item.experiment_json) as Record<string, unknown>;
+          } catch {
+            expMeta = null;
+          }
+        }
+        const evt = await appendEvent(env.DB, {
+          projectId: project.id,
+          actor: "cron",
+          action: "experiment.eval_due",
+          summary: `Experiment evaluation due for #${item.number}: "${item.title}"`,
+          targetType: "issue",
+          targetId: item.id,
+        });
+        const baselineLine =
+          expMeta?.baseline && typeof expMeta.baseline === "object"
+            ? `Baseline: ${JSON.stringify(expMeta.baseline)}`
+            : "Baseline: compare against live widget metrics";
+        await wakeProjectAgents(env, project, {
+          kind: "experiment.eval_due",
+          reason: `Experiment eval due (#${item.number}): ${item.title}`,
+          causeEventId: evt.id,
+          eventMetadata: {
+            issueId: item.id,
+            issueNumber: item.number,
+            experiment: expMeta,
+          },
+          taskDescription: [
+            `Experiment #${item.number} ("${item.title}") has reached its evaluation time.`,
+            expMeta?.hypothesis ? `Hypothesis: ${String(expMeta.hypothesis)}` : "",
+            baselineLine,
+            expMeta?.winCriteria ? `Win criteria: ${String(expMeta.winCriteria)}` : "",
+            expMeta?.killCriteria ? `Kill criteria: ${String(expMeta.killCriteria)}` : "",
+            "",
+            `Compare live widget/external metrics against the baseline and win/kill criteria, then record an explicit verdict with \`dcl issue verdict ${item.number} scale|pivot|kill --learning "..."\` and commit a dated 2-line learning to \`# Strategy\`.`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        });
+      }
+    }
+
+    if (dueRegular.length > 0) {
+      for (const item of dueRegular) {
         await env.DB
           .prepare(
             "UPDATE issues SET next_wake_at = NULL, updated_at = ? WHERE id = ?",
@@ -314,7 +414,7 @@ export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => 
         });
       }
 
-      const nums = dueIssues.map((i) => `#${i.number}`).join(", ");
+      const nums = dueRegular.map((i) => `#${i.number}`).join(", ");
       const evt = await appendEvent(env.DB, {
         projectId: project.id,
         actor: "cron",
@@ -324,7 +424,7 @@ export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => 
         targetId: project.id,
       });
 
-      const issueLines = dueIssues
+      const issueLines = dueRegular
         .map((i) => `- #${i.number} (${i.id}): "${i.title}"`)
         .join("\n");
 
@@ -333,7 +433,7 @@ export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => 
         reason: `Scheduled follow-up due (${nums})`,
         causeEventId: evt.id,
         eventMetadata: {
-          issueNumbers: dueIssues.map((i) => i.number),
+          issueNumbers: dueRegular.map((i) => i.number),
         },
         taskDescription: `Scheduled issue follow-ups are now due:\n${issueLines}\n\nInspect external state, verify whether the awaited change landed, and update/close or escalate accordingly.`,
       });
@@ -421,4 +521,7 @@ export const runCronTick = async (env: Env, now = Date.now()): Promise<void> => 
       // Table may not exist yet during rolling migration
     }
   }
+
+  // 4. Anti-waste proactive stagnation, empty-pipeline, stale-model, and swarm-stall checks
+  await runProactiveChecks(env, now).catch(() => []);
 };
