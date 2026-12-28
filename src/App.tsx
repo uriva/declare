@@ -9,6 +9,7 @@ import {
   CircleDot,
   CreditCard,
   Download,
+  FileDown,
   FileText,
   Film,
   HelpCircle,
@@ -343,6 +344,7 @@ export const App = () => {
   const [pushState, setPushState] =
     useState<PushNotificationState>("unsupported");
   const [pushBusy, setPushBusy] = useState(false);
+  const [downloadingData, setDownloadingData] = useState(false);
   const [installPrompt, setInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const isMac = isMacPlatform();
@@ -2697,6 +2699,31 @@ export const App = () => {
     }
   };
 
+  const handleDownloadAccountData = async () => {
+    if (downloadingData) return;
+    setDownloadingData(true);
+    try {
+      const { blob, filename } = await api.exportAccountData();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      flash("Data export downloaded (tokens & secrets excluded)");
+    } catch (err) {
+      flash(
+        err instanceof Error
+          ? err.message
+          : "Could not download your data right now",
+      );
+    } finally {
+      setDownloadingData(false);
+    }
+  };
+
   const handleLogout = async () => {
     setShowMobileMenu(false);
     setShowCommandPalette(false);
@@ -3154,6 +3181,25 @@ export const App = () => {
           </button>
 
           <button
+            type="button"
+            onClick={() => void handleDownloadAccountData()}
+            disabled={downloadingData}
+            className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer disabled:opacity-50"
+            title={
+              downloadingData
+                ? "Downloading your data…"
+                : "Download all your data (excludes tokens & secrets)"
+            }
+            aria-label="Download all your data"
+          >
+            {downloadingData ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileDown className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
             onClick={() => void handleLogout()}
             className="p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
             title={
@@ -3567,6 +3613,25 @@ export const App = () => {
                   )}
 
                   <div className="my-1.5 border-t border-neutral-100 dark:border-neutral-800" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={downloadingData}
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      void handleDownloadAccountData();
+                    }}
+                    className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer disabled:opacity-50"
+                  >
+                    {downloadingData ? (
+                      <Loader2 className="w-[18px] h-[18px] text-neutral-400 animate-spin shrink-0" />
+                    ) : (
+                      <FileDown className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                    )}
+                    <span>
+                      {downloadingData ? "Downloading data…" : "Download my data"}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     role="menuitem"

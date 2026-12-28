@@ -53,6 +53,10 @@ import {
   mergeThreeWay,
 } from "./lib/diff";
 import {
+  buildAccountExportFilename,
+  exportAccountData,
+} from "./lib/accountExport";
+import {
   registerControlPlaneRoutes,
   type AppContext,
   type WorkerVariables,
@@ -912,6 +916,32 @@ app.post("/api/stripe/webhook", async (c) => {
   }
 
   return c.json({ received: true });
+});
+
+app.get("/api/account/export", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      {
+        error:
+          "Project-scoped tokens cannot export full account data. Sign in to the web app or use a global API token.",
+      },
+      403,
+    );
+  }
+  const userEmail = c.get("userEmail");
+  const now = Date.now();
+  const payload = await exportAccountData(c.env.DB, userEmail, now);
+  const body = JSON.stringify(payload, null, 2);
+  const download = c.req.query("download") === "1";
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  };
+  if (download) {
+    headers["Content-Disposition"] =
+      `attachment; filename="${buildAccountExportFilename(now)}"`;
+  }
+  return new Response(body, { status: 200, headers });
 });
 
 app.get("/api/billing/status", async (c) => {

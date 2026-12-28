@@ -6102,6 +6102,7 @@ Usage:
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
   dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--effort <level>] [--concurrency <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
+  dcl export [--out <file.json>]
   dcl skill install [--dir <path>]
   dcl --version
 `;
@@ -7060,6 +7061,19 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       });
     }
     printJson({ ok: true, synced });
+    return;
+  }
+
+  if (cmd === "export") {
+    const data = await apiCall(conn, "/api/account/export");
+    const outPath = strFlag(flags, "out", "output", "o") || positional[1];
+    const formatted = `${JSON.stringify(data, null, 2)}\n`;
+    if (outPath) {
+      writeFileSync(outPath, formatted, "utf8");
+      printJson({ ok: true, out: outPath });
+    } else {
+      process.stdout.write(formatted);
+    }
     return;
   }
 

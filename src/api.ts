@@ -113,6 +113,30 @@ export const api = {
       },
     ),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  exportAccountData: async (): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch("/api/account/export?download=1", {
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        code?: unknown;
+      };
+      throw new ApiError(
+        data.error || `Export failed (${res.status})`,
+        res.status,
+        typeof data.code === "string" ? data.code : undefined,
+      );
+    }
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    const filename =
+      match?.[1] ||
+      `declare-export-${new Date().toISOString().slice(0, 10)}.json`;
+    const blob = await res.blob();
+    return { blob, filename };
+  },
   getBillingStatus: () => request<BillingStatus>("/api/billing/status"),
   createCheckoutSession: (plan: "pro") =>
     request<{ url: string }>("/api/billing/checkout", {

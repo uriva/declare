@@ -58,6 +58,7 @@ export const sanitizeApiTokenScope = (raw: unknown): ApiTokenScope =>
 const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   { method: "GET", match: /^\/api\/health$/ },
   { method: "GET", match: /^\/api\/auth\/me$/ },
+  { method: "GET", match: /^\/api\/account\/export$/ },
   { method: "GET", match: /^\/api\/tokens$/ },
   { method: "GET", match: /^\/api\/highlights$/ },
   { method: "GET", match: /^\/api\/shared-files$/ },
