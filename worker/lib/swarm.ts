@@ -85,6 +85,11 @@ const parseJsonObject = (raw: unknown): Record<string, unknown> | null => {
   }
 };
 
+export const canonicalizeSwarmAgentName = (raw: string): string => {
+  const lower = raw.trim().toLowerCase();
+  return lower === "coordinator" ? "claire" : lower;
+};
+
 export const sanitizeSwarmAgentName = (
   raw: unknown,
   opts?: { allowReserved?: boolean },
@@ -102,8 +107,17 @@ export const sanitizeSwarmAgentName = (
   if (cleaned === "all") {
     throw new Error('Agent name "all" is reserved');
   }
-  if (!opts?.allowReserved && (cleaned === "coordinator" || cleaned.startsWith("coordinator-"))) {
-    throw new Error('Agent name "coordinator" is reserved');
+  if (
+    !opts?.allowReserved &&
+    (cleaned === "coordinator" ||
+      cleaned.startsWith("coordinator-") ||
+      cleaned === "claire" ||
+      cleaned.startsWith("claire-"))
+  ) {
+    throw new Error(`Agent name "${cleaned}" is reserved`);
+  }
+  if (opts?.allowReserved && cleaned === "coordinator") {
+    return "claire";
   }
   return cleaned;
 };
@@ -237,6 +251,135 @@ const mapBoardMessage = (r: Row): BoardMessage => ({
   createdAt: parseTimestampMs(r.created_at),
 });
 
+const mergeCoordinatorPair = (
+  a: ProjectAgent,
+  b: ProjectAgent,
+): ProjectAgent => {
+  const [primary, secondary] =
+    a.updatedAt >= b.updatedAt ? [a, b] : [b, a];
+  const controlId = Math.max(primary.controlId, secondary.controlId);
+  const ackedControlId = Math.max(
+    primary.ackedControlId,
+    secondary.ackedControlId,
+  );
+  const controlCleared = ackedControlId >= controlId;
+  const controlSource =
+    primary.controlId >= secondary.controlId ? primary : secondary;
+  return {
+    ...primary,
+    name: "claire",
+    role: "coordinator",
+    harness: primary.harness ?? secondary.harness,
+    model: primary.model ?? secondary.model,
+    lastReadSeq: Math.max(primary.lastReadSeq, secondary.lastReadSeq),
+    lastPostSeq: Math.max(primary.lastPostSeq, secondary.lastPostSeq),
+    lastWakeId: Math.max(primary.lastWakeId, secondary.lastWakeId),
+    channels: Array.from(new Set([...primary.channels, ...secondary.channels])),
+    controlId,
+    ackedControlId,
+    desiredAction: controlCleared ? "none" : controlSource.desiredAction,
+    desiredModel: controlCleared ? null : controlSource.desiredModel,
+    createdAt:
+      primary.createdAt && secondary.createdAt
+        ? Math.min(primary.createdAt, secondary.createdAt)
+        : primary.createdAt || secondary.createdAt,
+    updatedAt: Math.max(primary.updatedAt, secondary.updatedAt),
+  };
+};
+
+/**
+ * Ensures any legacy `name = 'coordinator'` row in `project_agents` is migrated/merged
+ * into the single canonical `name = 'claire'` row so duplicates never accumulate.
+ */
+const consolidateLegacyCoordinatorRow = async (
+  db: D1Database,
+  projectId: string,
+): Promise<ProjectAgent | null> => {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM project_agents
+         WHERE project_id = ? AND name IN ('claire', 'coordinator')`,
+      )
+      .bind(projectId)
+      .all();
+    const mapped = (results as Row[]).map(mapProjectAgent);
+    const claireRow = mapped.find((a) => a.name === "claire") ?? null;
+    const legacyRow = mapped.find((a) => a.name === "coordinator") ?? null;
+    if (!legacyRow) return claireRow;
+
+    if (!claireRow) {
+      try {
+        await db
+          .prepare(
+            `UPDATE project_agents
+             SET name = 'claire', role = 'coordinator'
+             WHERE project_id = ? AND name = 'coordinator'`,
+          )
+          .bind(projectId)
+          .run();
+        return { ...legacyRow, name: "claire", role: "coordinator" };
+      } catch (err) {
+        if (!isUniqueConstraintError(err)) throw err;
+        // Concurrent insert created `claire`; fall through to merge + delete
+      }
+    }
+
+    const currentClaire =
+      claireRow ??
+      (await db
+        .prepare(
+          "SELECT * FROM project_agents WHERE project_id = ? AND name = 'claire' LIMIT 1",
+        )
+        .bind(projectId)
+        .first()
+        .then((r) => (r ? mapProjectAgent(r as Row) : null)));
+    const merged = currentClaire
+      ? mergeCoordinatorPair(currentClaire, legacyRow)
+      : { ...legacyRow, name: "claire", role: "coordinator" as AgentRole };
+
+    await db
+      .prepare(
+        `UPDATE project_agents
+         SET role = 'coordinator',
+             harness = COALESCE(harness, ?),
+             model = COALESCE(model, ?),
+             last_read_seq = MAX(last_read_seq, ?),
+             last_post_seq = MAX(last_post_seq, ?),
+             last_wake_id = MAX(last_wake_id, ?),
+             control_id = MAX(control_id, ?),
+             acked_control_id = MAX(acked_control_id, ?),
+             desired_action = ?,
+             desired_model = ?,
+             updated_at = MAX(updated_at, ?)
+         WHERE project_id = ? AND name = 'claire'`,
+      )
+      .bind(
+        merged.harness,
+        merged.model,
+        merged.lastReadSeq,
+        merged.lastPostSeq,
+        merged.lastWakeId,
+        merged.controlId,
+        merged.ackedControlId,
+        merged.desiredAction,
+        merged.desiredModel,
+        merged.updatedAt,
+        projectId,
+      )
+      .run();
+    await db
+      .prepare(
+        "DELETE FROM project_agents WHERE project_id = ? AND name = 'coordinator'",
+      )
+      .bind(projectId)
+      .run();
+    return merged;
+  } catch {
+    return null;
+  }
+};
+
 export const listProjectAgents = async (
   db: D1Database,
   projectId: string,
@@ -253,7 +396,24 @@ export const listProjectAgents = async (
       )
       .bind(projectId)
       .all();
-    return (results as Row[]).map(mapProjectAgent);
+    const mapped = (results as Row[]).map(mapProjectAgent);
+    let coordAgent: ProjectAgent | null = null;
+    const others: ProjectAgent[] = [];
+    for (const agent of mapped) {
+      if (agent.name === "claire" || agent.name === "coordinator") {
+        const normalized: ProjectAgent = {
+          ...agent,
+          name: "claire",
+          role: "coordinator",
+        };
+        coordAgent = coordAgent
+          ? mergeCoordinatorPair(coordAgent, normalized)
+          : normalized;
+      } else {
+        others.push(agent);
+      }
+    }
+    return coordAgent ? [coordAgent, ...others] : others;
   } catch {
     return [];
   }
@@ -265,7 +425,31 @@ export const getProjectAgent = async (
   name: string,
 ): Promise<ProjectAgent | null> => {
   try {
-    const clean = name.trim().toLowerCase();
+    const clean = canonicalizeSwarmAgentName(name);
+    if (clean === "claire") {
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM project_agents
+           WHERE project_id = ? AND name IN ('claire', 'coordinator')`,
+        )
+        .bind(projectId)
+        .all();
+      const mapped = (results as Row[]).map(mapProjectAgent);
+      if (mapped.length === 0) return null;
+      let merged: ProjectAgent = {
+        ...mapped[0],
+        name: "claire",
+        role: "coordinator",
+      };
+      for (let i = 1; i < mapped.length; i++) {
+        merged = mergeCoordinatorPair(merged, {
+          ...mapped[i],
+          name: "claire",
+          role: "coordinator",
+        });
+      }
+      return merged;
+    }
     const row = (await db
       .prepare("SELECT * FROM project_agents WHERE project_id = ? AND name = ? LIMIT 1")
       .bind(projectId, clean)
@@ -311,7 +495,11 @@ export const postBoardMessage = async (
     throw new Error("Board message exceeds 16,000 characters");
   }
 
-  const agent = input.agent.trim().slice(0, 80) || "claire";
+  const rawAgent = input.agent.trim().slice(0, 80) || "claire";
+  const agent =
+    rawAgent.toLowerCase() === "coordinator" || rawAgent.toLowerCase() === "claire"
+      ? "claire"
+      : rawAgent;
   const agentLower = agent.toLowerCase();
   const channel = sanitizeBoardChannel(input.channel);
   const mentions = parseBoardMentions(text);
@@ -362,6 +550,9 @@ export const postBoardMessage = async (
 
   // Update poster's last_post_seq / last_read_seq (and optionally park in one round trip)
   const wakeMode = input.wakeMode ? sanitizeWakeMode(input.wakeMode) : null;
+  const posterMatchSql =
+    agentLower === "claire" ? "name IN ('claire', 'coordinator')" : "name = ?";
+  const posterBindArgs = agentLower === "claire" ? [input.projectId] : [input.projectId, agentLower];
   if (input.park) {
     await db
       .prepare(
@@ -371,9 +562,9 @@ export const postBoardMessage = async (
              state = 'waiting',
              wake_mode = COALESCE(?, wake_mode),
              updated_at = ?
-         WHERE project_id = ? AND name = ?`,
+         WHERE project_id = ? AND ${posterMatchSql}`,
       )
-      .bind(message.seq, message.seq, wakeMode, now, input.projectId, agentLower)
+      .bind(message.seq, message.seq, wakeMode, now, ...posterBindArgs)
       .run()
       .catch(() => {});
   } else {
@@ -383,9 +574,9 @@ export const postBoardMessage = async (
          SET last_post_seq = MAX(last_post_seq, ?),
              last_read_seq = MAX(last_read_seq, ?),
              updated_at = ?
-         WHERE project_id = ? AND name = ?`,
+         WHERE project_id = ? AND ${posterMatchSql}`,
       )
-      .bind(message.seq, message.seq, now, input.projectId, agentLower)
+      .bind(message.seq, message.seq, now, ...posterBindArgs)
       .run()
       .catch(() => {});
   }
@@ -411,14 +602,14 @@ export const postBoardMessage = async (
       }
     }
 
-    // If coordinator isn't registered yet in project_agents, still wake coordinator when @coordinator/@claire/@all mentioned
+    // If coordinator isn't registered yet in project_agents, still wake claire when @coordinator/@claire/@all mentioned
     if (
       agents.every((a) => a.name !== "coordinator" && a.name !== "claire") &&
       agentLower !== "coordinator" &&
       agentLower !== "claire" &&
-      matchesAgentMention("coordinator", ["main"], mentions)
+      matchesAgentMention("claire", ["main"], mentions)
     ) {
-      liveTargets.add("coordinator");
+      liveTargets.add("claire");
     }
 
     const snippet = text.replace(/\s+/g, " ").slice(0, 180);
@@ -534,7 +725,8 @@ export const listBoardMessages = async (
   }
 
   // Auto-advance last_read_seq for the reading agent
-  const reader = opts?.readerAgent?.trim().toLowerCase();
+  const rawReader = opts?.readerAgent?.trim();
+  const reader = rawReader ? canonicalizeSwarmAgentName(rawReader) : "";
   if (reader) {
     const maxSeen =
       messages.length > 0
@@ -543,15 +735,27 @@ export const listBoardMessages = async (
           ? Math.max(0, Math.floor(opts.since))
           : latestSeq;
     if (maxSeen > 0) {
-      await db
-        .prepare(
-          `UPDATE project_agents
-           SET last_read_seq = MAX(last_read_seq, ?), updated_at = ?
-           WHERE project_id = ? AND name = ?`,
-        )
-        .bind(maxSeen, opts?.now ?? Date.now(), projectId, reader)
-        .run()
-        .catch(() => {});
+      if (reader === "claire") {
+        await db
+          .prepare(
+            `UPDATE project_agents
+             SET last_read_seq = MAX(last_read_seq, ?), updated_at = ?
+             WHERE project_id = ? AND name IN ('claire', 'coordinator')`,
+          )
+          .bind(maxSeen, opts?.now ?? Date.now(), projectId)
+          .run()
+          .catch(() => {});
+      } else {
+        await db
+          .prepare(
+            `UPDATE project_agents
+             SET last_read_seq = MAX(last_read_seq, ?), updated_at = ?
+             WHERE project_id = ? AND name = ?`,
+          )
+          .bind(maxSeen, opts?.now ?? Date.now(), projectId, reader)
+          .run()
+          .catch(() => {});
+      }
     }
   }
 
@@ -584,7 +788,9 @@ export const createProjectAgents = async (
   if (!brief) throw new Error("Worker brief is required");
 
   const role = sanitizeAgentRole(input.role, "worker");
-  const parentName = input.parentName?.trim().toLowerCase() || "coordinator";
+  const parentName = input.parentName?.trim()
+    ? canonicalizeSwarmAgentName(input.parentName)
+    : "claire";
   const channel = sanitizeBoardChannel(input.channel);
   const channelSet = new Set<string>(["main", channel]);
   for (const ch of input.channels ?? []) {
@@ -715,7 +921,10 @@ export const heartbeatProjectAgent = async (
 ): Promise<ProjectAgent> => {
   const name = sanitizeSwarmAgentName(input.name, { allowReserved: true });
   const now = input.now ?? Date.now();
-  const existing = await getProjectAgent(db, input.projectId, name);
+  const existing =
+    name === "claire"
+      ? await consolidateLegacyCoordinatorRow(db, input.projectId)
+      : await getProjectAgent(db, input.projectId, name);
   const role: AgentRole =
     existing?.role ??
     sanitizeAgentRole(
@@ -852,7 +1061,10 @@ export const controlProjectAgent = async (
   }
 
   const now = input.now ?? Date.now();
-  const existing = await getProjectAgent(db, input.projectId, name);
+  const existing =
+    name === "claire"
+      ? await consolidateLegacyCoordinatorRow(db, input.projectId)
+      : await getProjectAgent(db, input.projectId, name);
   const role: AgentRole =
     existing?.role ??
     (name === "coordinator" || name === "claire" ? "coordinator" : "worker");
@@ -929,7 +1141,10 @@ export const parkProjectAgent = async (
 ): Promise<ProjectAgent> => {
   const name = sanitizeSwarmAgentName(input.name, { allowReserved: true });
   const now = input.now ?? Date.now();
-  const existing = await getProjectAgent(db, input.projectId, name);
+  const existing =
+    name === "claire"
+      ? await consolidateLegacyCoordinatorRow(db, input.projectId)
+      : await getProjectAgent(db, input.projectId, name);
   const role: AgentRole =
     existing?.role ??
     (name === "coordinator" || name === "claire" ? "coordinator" : "worker");
@@ -964,9 +1179,21 @@ export const ackAgentWakeEvents = async (
   eventId: number,
   now = Date.now(),
 ): Promise<void> => {
-  const clean = agentName.trim().toLowerCase();
+  const clean = canonicalizeSwarmAgentName(agentName);
   const safeId = Math.max(0, Math.floor(Number(eventId) || 0));
   if (!clean || safeId <= 0) return;
+  if (clean === "claire") {
+    await db
+      .prepare(
+        `UPDATE project_agents
+         SET last_wake_id = MAX(last_wake_id, ?), updated_at = ?
+         WHERE project_id = ? AND name IN ('claire', 'coordinator')`,
+      )
+      .bind(safeId, now, projectId)
+      .run()
+      .catch(() => {});
+    return;
+  }
   await db
     .prepare(
       `UPDATE project_agents

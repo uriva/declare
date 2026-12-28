@@ -6,6 +6,9 @@ export const formatUserHandle = (value: string): string => {
   if (atIndex > 0) {
     return trimmed.slice(0, atIndex);
   }
+  if (trimmed.toLowerCase() === "coordinator") {
+    return "claire";
+  }
   return trimmed;
 };
 

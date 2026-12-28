@@ -21,6 +21,7 @@ import {
   getProjectLiveDelta,
   heartbeatProjectAgent,
   listBoardMessages,
+  listProjectAgents,
   parkProjectAgent,
   postBoardMessage,
 } from "../worker/lib/swarm";
@@ -484,5 +485,231 @@ describe("swarm roster, persistent board, atomic CAS, and experiment engine (rea
       .first();
     expect(Number((leftAgents as { cnt: number }).cnt)).toBe(0);
     expect(Number((leftBoard as { cnt: number }).cnt)).toBe(0);
+  });
+
+  it("normalizes X-Declare-Agent: coordinator to claire on issues/comments/events and avoids duplicate claire/coordinator rows in project_agents", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const { project } = await createProject(db, {
+      name: "Identity Canon",
+      ownerEmail: "owner@example.com",
+      initialContent: "# Goals\nKeep attribution clean.\n",
+    });
+
+    const { token: agentToken } = await createApiToken(db, {
+      userEmail: "owner@example.com",
+      name: "CLI",
+      scope: "agent",
+    });
+
+    // 1. Open issue with X-Declare-Agent: coordinator -> assigneeLabel & comment/event actor must be "claire"
+    const openRes = await req(
+      `/api/projects/${project.id}/agent/open_issue`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "coordinator",
+          "X-Declare-Role": "coordinator",
+        },
+        body: JSON.stringify({
+          title: "Submit directory listing",
+          body: "Tracking automated listing check.",
+          assigneeType: "bot",
+        }),
+      },
+      env,
+    );
+    expect(openRes.status).toBe(200);
+
+    // Comment with X-Declare-Agent: Coordinator (mixed case)
+    const commentRes = await req(
+      `/api/projects/${project.id}/agent/comment_issue`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "Coordinator",
+          "X-Declare-Role": "coordinator",
+        },
+        body: JSON.stringify({
+          issueNumber: 1,
+          body: "Still waiting on automated scan.",
+          reassignTo: "bot",
+        }),
+      },
+      env,
+    );
+    expect(commentRes.status).toBe(200);
+
+    // Open a human-assigned child issue passing numeric parentIssueId ("1")
+    const childRes = await req(
+      `/api/projects/${project.id}/agent/open_issue`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "coordinator",
+          "X-Declare-Role": "coordinator",
+        },
+        body: JSON.stringify({
+          title: "Complete PulseMCP form",
+          body: "Please paste the URL and submit the form.",
+          parentIssueId: "1",
+          assigneeType: "human",
+          actions: [
+            { label: "Done", style: "primary" },
+            { label: "Skip for now" },
+          ],
+        }),
+      },
+      env,
+    );
+    expect(childRes.status).toBe(200);
+
+    // Non-coordinator worker name must be preserved (not collapsed to claire)
+    const workerCommentRes = await req(
+      `/api/projects/${project.id}/agent/comment_issue`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "verifier",
+          "X-Declare-Role": "verifier",
+        },
+        body: JSON.stringify({
+          issueNumber: 1,
+          body: "Verified endpoint health.",
+        }),
+      },
+      env,
+    );
+    expect(workerCommentRes.status).toBe(200);
+
+    const detailRes = await req(
+      `/api/projects/${project.id}`,
+      { headers: { Authorization: `Bearer ${agentToken}` } },
+      env,
+    );
+    const detail = (await detailRes.json()) as {
+      issues: Array<{
+        id: string;
+        number: number;
+        assigneeLabel: string;
+        parentIssueId: string | null;
+        comments: Array<{ author: string; body: string }>;
+      }>;
+    };
+    const issue1 = detail.issues.find((i) => i.number === 1)!;
+    const issue2 = detail.issues.find((i) => i.number === 2)!;
+    expect(issue1.assigneeLabel).toBe("claire");
+    expect(issue1.comments.map((c) => c.author)).toEqual(["claire", "verifier"]);
+    expect(issue2.parentIssueId).toBe(issue1.id);
+
+    // 2. Seed a legacy `coordinator` row in project_agents, then heartbeat/control/park as both `claire` and `coordinator`
+    const t0 = Date.now() - 10_000;
+    await db
+      .prepare(
+        `INSERT INTO project_agents
+         (project_id, name, role, state, last_read_seq, last_post_seq, last_wake_id, control_id, acked_control_id, created_at, updated_at)
+         VALUES (?, 'coordinator', 'coordinator', 'waiting', 4, 2, 10, 1, 1, ?, ?)`,
+      )
+      .bind(project.id, t0, t0)
+      .run();
+
+    // Heartbeat via HTTP as `claire` -> consolidates legacy `coordinator` row with zero duplicates
+    const hbClaire = await req(
+      `/api/projects/${project.id}/agents/claire/heartbeat`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "claire",
+        },
+        body: JSON.stringify({ state: "working", model: "claude-opus-4-6", activityText: "Running checks" }),
+      },
+      env,
+    );
+    expect(hbClaire.status).toBe(200);
+
+    // Heartbeat again using legacy `coordinator` path -> updates the same `claire` row, never creates a duplicate
+    const hbLegacy = await req(
+      `/api/projects/${project.id}/agents/coordinator/heartbeat`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "coordinator",
+        },
+        body: JSON.stringify({ state: "waiting", activityText: null }),
+      },
+      env,
+    );
+    expect(hbLegacy.status).toBe(200);
+
+    const rawRows = await db
+      .prepare("SELECT name, role, last_read_seq, last_wake_id FROM project_agents WHERE project_id = ?")
+      .bind(project.id)
+      .all();
+    expect(rawRows.results).toHaveLength(1);
+    expect((rawRows.results[0] as { name: string; role: string; last_read_seq: number }).name).toBe("claire");
+    expect((rawRows.results[0] as { name: string; role: string }).role).toBe("coordinator");
+    expect((rawRows.results[0] as { last_read_seq: number }).last_read_seq).toBe(4);
+
+    // getProjectAgent and listProjectAgents treat `coordinator` and `claire` as full aliases
+    const listed = await listProjectAgents(db, project.id);
+    expect(listed).toHaveLength(1);
+    expect(listed[0].name).toBe("claire");
+    expect(listed[0].role).toBe("coordinator");
+    expect((await getProjectAgent(db, project.id, "coordinator"))?.name).toBe("claire");
+    expect((await getProjectAgent(db, project.id, "claire"))?.name).toBe("claire");
+
+    // Control via `coordinator` aliases to `claire` without duplicating rows
+    const ctrl = await controlProjectAgent(db, {
+      projectId: project.id,
+      name: "coordinator",
+      action: "switch_model",
+      model: "claude-sonnet-4-6",
+      actor: "owner@example.com",
+    });
+    expect(ctrl.agent.name).toBe("claire");
+    expect(ctrl.wakeEvent.targetAgent).toBe("claire");
+    expect((await listProjectAgents(db, project.id))).toHaveLength(1);
+
+    // Board mentions: worker mentioning @coordinator or @claire both wake `claire`
+    await createProjectAgents(db, {
+      projectId: project.id,
+      name: "verifier",
+      role: "verifier",
+      brief: "Check build",
+    });
+    const mentionCoord = await postBoardMessage(db, {
+      projectId: project.id,
+      agent: "verifier",
+      text: "@coordinator [done] All tests green.",
+    });
+    expect(mentionCoord.wokenAgents).toEqual(["claire"]);
+
+    const mentionClaire = await postBoardMessage(db, {
+      projectId: project.id,
+      agent: "verifier",
+      text: "@claire follow-up note.",
+    });
+    expect(mentionClaire.wokenAgents).toEqual(["claire"]);
+
+    // Posting as `coordinator` normalizes board author to `claire` and does NOT self-wake
+    const coordPost = await postBoardMessage(db, {
+      projectId: project.id,
+      agent: "coordinator",
+      text: "@claire internal check",
+    });
+    expect(coordPost.message.agent).toBe("claire");
+    expect(coordPost.wokenAgents).toEqual([]);
   });
 });

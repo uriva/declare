@@ -172,17 +172,24 @@ const parseOptionalNumber = (raw: unknown): number | undefined => {
   return Number.isFinite(n) ? n : undefined;
 };
 
-const resolveAgentIdentity = (
+const normalizeCanonicalAgentName = (raw: string): string => {
+  const sanitized = sanitizeAgentName(raw, "claire");
+  const lower = sanitized.toLowerCase();
+  if (lower === "coordinator" || lower === "claire") return "claire";
+  return sanitized;
+};
+
+export const resolveAgentIdentity = (
   c: AppContext,
   params?: Record<string, unknown>,
 ): string => {
   const fromHeader = c.req.header("x-declare-agent")?.trim();
-  if (fromHeader) return sanitizeAgentName(fromHeader, "claire");
+  if (fromHeader) return normalizeCanonicalAgentName(fromHeader);
   const fromParam =
     typeof params?.agentName === "string" && params.agentName.trim()
       ? params.agentName.trim()
       : null;
-  if (fromParam) return sanitizeAgentName(fromParam, "claire");
+  if (fromParam) return normalizeCanonicalAgentName(fromParam);
   return "claire";
 };
 
@@ -528,6 +535,34 @@ export const handleAgentAction = async (
         }
         experimentSpec = sanitizedExp;
       }
+      let resolvedParentIssueId: string | null = null;
+      const rawParentRef =
+        params.parentIssueId != null && String(params.parentIssueId).trim() !== ""
+          ? String(params.parentIssueId).trim()
+          : params.parentIssueNumber != null &&
+              String(params.parentIssueNumber).trim() !== ""
+            ? String(params.parentIssueNumber).trim()
+            : null;
+      if (rawParentRef) {
+        if (/^#?\d+$/.test(rawParentRef)) {
+          const byNum = await getIssueByNumber(
+            c.env.DB,
+            project.id,
+            Number(rawParentRef.replace(/^#/, "")),
+          );
+          if (!byNum) {
+            return c.json(
+              {
+                error: `Parent issue #${rawParentRef.replace(/^#/, "")} not found`,
+              },
+              404,
+            );
+          }
+          resolvedParentIssueId = byNum.id;
+        } else {
+          resolvedParentIssueId = rawParentRef;
+        }
+      }
       const res = await openIssue(c.env.DB, {
         project,
         actor: agentName,
@@ -541,12 +576,14 @@ export const handleAgentAction = async (
           assigneeType === "human"
             ? assigneeEmail ??
               (params.assigneeLabel ? String(params.assigneeLabel) : undefined)
-            : (params.assigneeLabel ? String(params.assigneeLabel) : agentName),
+            : (params.assigneeLabel
+                ? normalizeCanonicalAgentName(String(params.assigneeLabel))
+                : agentName),
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
         docExcerpt: params.docExcerpt
           ? normalizeEscapedNewlines(String(params.docExcerpt))
           : null,
-        parentIssueId: params.parentIssueId ? String(params.parentIssueId) : null,
+        parentIssueId: resolvedParentIssueId,
         proposedDocEdit: params.proposedDocEdit
           ? normalizeAgentMarkdown(String(params.proposedDocEdit))
           : null,
@@ -692,7 +729,9 @@ export const handleAgentAction = async (
         reassignTo,
         reassignLabel:
           reassignTo === "bot"
-            ? (params.assigneeLabel ? String(params.assigneeLabel) : agentName)
+            ? (params.assigneeLabel
+                ? normalizeCanonicalAgentName(String(params.assigneeLabel))
+                : agentName)
             : reassignEmail,
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
         proposedDocEdit:
@@ -867,7 +906,9 @@ export const handleAgentAction = async (
         reassignTo,
         reassignLabel:
           reassignTo === "bot"
-            ? (params.assigneeLabel ? String(params.assigneeLabel) : agentName)
+            ? (params.assigneeLabel
+                ? normalizeCanonicalAgentName(String(params.assigneeLabel))
+                : agentName)
             : reassignEmail,
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
       });
@@ -1520,10 +1561,9 @@ export const registerControlPlaneRoutes = (
       return c.json({ error: "JSON object body is required" }, 400);
     }
 
-    const defaultActor =
-      c.req.header("x-declare-agent")?.trim() ||
-      c.get("userEmail") ||
-      "external";
+    const defaultActor = c.req.header("x-declare-agent")?.trim()
+      ? normalizeCanonicalAgentName(c.req.header("x-declare-agent")!)
+      : c.get("userEmail") || "external";
     const parsed = sanitizeInjectedEventInput(body, defaultActor);
     if (!parsed.ok) {
       return c.json({ error: parsed.error }, 400);
@@ -1645,10 +1685,13 @@ export const registerControlPlaneRoutes = (
     if (!Number.isFinite(rawEventId) || rawEventId < 0) {
       return c.json({ error: "Valid eventId or eventIds is required" }, 400);
     }
-    const agentName =
+    const rawAgentName =
       typeof body.agentName === "string" && body.agentName.trim()
-        ? body.agentName.trim().toLowerCase()
-        : c.req.header("x-declare-agent")?.trim().toLowerCase() || null;
+        ? body.agentName.trim()
+        : c.req.header("x-declare-agent")?.trim() || null;
+    const agentName = rawAgentName
+      ? normalizeCanonicalAgentName(rawAgentName).toLowerCase()
+      : null;
 
     if (agentName) {
       await ackAgentWakeEvents(c.env.DB, access.project.id, agentName, rawEventId);
@@ -1730,10 +1773,11 @@ export const registerControlPlaneRoutes = (
       count?: number | null;
       forkFrom?: string | null;
     };
-    const parentName =
+    const rawParentName =
       body.parentName?.trim() ||
       c.req.header("x-declare-agent")?.trim() ||
-      "coordinator";
+      "claire";
+    const parentName = normalizeCanonicalAgentName(rawParentName);
     try {
       const created = await createProjectAgents(c.env.DB, {
         projectId: access.project.id,
@@ -1824,8 +1868,9 @@ export const registerControlPlaneRoutes = (
       model?: string | null;
       force?: boolean;
     };
-    const actor =
-      c.req.header("x-declare-agent")?.trim() || c.get("userEmail") || "admin";
+    const actor = c.req.header("x-declare-agent")?.trim()
+      ? normalizeCanonicalAgentName(c.req.header("x-declare-agent")!)
+      : c.get("userEmail") || "admin";
     try {
       const res = await controlProjectAgent(c.env.DB, {
         projectId: admin.access.project.id,
@@ -1889,7 +1934,9 @@ export const registerControlPlaneRoutes = (
       : null;
     const channel = c.req.query("channel") || null;
     const limit = parseOptionalNumber(c.req.query("limit")) ?? 50;
-    const readerAgent = c.req.header("x-declare-agent")?.trim() || null;
+    const readerAgent = c.req.header("x-declare-agent")?.trim()
+      ? normalizeCanonicalAgentName(c.req.header("x-declare-agent")!)
+      : null;
 
     const result = await listBoardMessages(c.env.DB, access.project.id, {
       since: since != null && Number.isFinite(since) ? since : null,
@@ -1977,10 +2024,14 @@ export const registerControlPlaneRoutes = (
     const watcherId =
       c.req.query("watcherId")?.trim() ||
       `sse_${crypto.randomUUID().slice(0, 12)}`;
-    const watcherLabel =
+    const rawWatcherLabel =
       c.req.query("watcherLabel")?.trim() ||
       c.req.header("x-declare-agent")?.trim() ||
       "claire";
+    const watcherLabel =
+      rawWatcherLabel.toLowerCase() === "coordinator"
+        ? "claire"
+        : rawWatcherLabel;
     const takeover = parseBoolFlag(c.req.query("takeover"));
 
     const claim = await claimProjectWatcher(db, {
@@ -2153,7 +2204,7 @@ export const registerControlPlaneRoutes = (
       force?: boolean;
     };
     const owner = body.owner?.trim()
-      ? sanitizeAgentName(body.owner)
+      ? normalizeCanonicalAgentName(body.owner)
       : resolveAgentIdentity(c, body);
     try {
       const res = await acquireProjectLock(c.env.DB, {
@@ -2196,7 +2247,7 @@ export const registerControlPlaneRoutes = (
       ttlSeconds?: number;
     };
     const owner = body.owner?.trim()
-      ? sanitizeAgentName(body.owner)
+      ? normalizeCanonicalAgentName(body.owner)
       : resolveAgentIdentity(c, body);
     try {
       const res = await renewProjectLock(c.env.DB, {
@@ -2237,9 +2288,9 @@ export const registerControlPlaneRoutes = (
       force?: boolean;
     };
     const owner = body.owner?.trim()
-      ? sanitizeAgentName(body.owner)
-      : c.req.header("x-declare-agent")
-        ? sanitizeAgentName(c.req.header("x-declare-agent"))
+      ? normalizeCanonicalAgentName(body.owner)
+      : c.req.header("x-declare-agent")?.trim()
+        ? normalizeCanonicalAgentName(c.req.header("x-declare-agent")!)
         : null;
     try {
       const res = await releaseProjectLock(c.env.DB, {
@@ -2261,7 +2312,8 @@ export const registerControlPlaneRoutes = (
     const admin = await requireProjectAdmin(c, c.req.param("id"));
     if (!admin.ok) return admin.response;
     const { access } = admin;
-    const owner = c.req.query("owner") || c.req.header("x-declare-agent") || null;
+    const rawOwner = c.req.query("owner") || c.req.header("x-declare-agent") || null;
+    const owner = rawOwner?.trim() ? normalizeCanonicalAgentName(rawOwner) : null;
     const force = parseBoolFlag(c.req.query("force"));
     try {
       const res = await releaseProjectLock(c.env.DB, {
@@ -2298,7 +2350,11 @@ export const registerControlPlaneRoutes = (
       signatureHeader?: string | null;
       agentName?: string;
     };
-    const createdBy = body.agentName || c.req.header("x-declare-agent") || c.get("userEmail");
+    const rawCreatedBy =
+      body.agentName?.trim() || c.req.header("x-declare-agent")?.trim() || null;
+    const createdBy = rawCreatedBy
+      ? normalizeCanonicalAgentName(rawCreatedBy)
+      : c.get("userEmail");
     try {
       const created = await createProjectWebhook(c.env.DB, {
         projectId: access.project.id,
@@ -2338,8 +2394,11 @@ export const registerControlPlaneRoutes = (
       signatureHeader?: string | null;
       agentName?: string;
     };
-    const updatedBy =
-      body.agentName || c.req.header("x-declare-agent") || c.get("userEmail");
+    const rawUpdatedBy =
+      body.agentName?.trim() || c.req.header("x-declare-agent")?.trim() || null;
+    const updatedBy = rawUpdatedBy
+      ? normalizeCanonicalAgentName(rawUpdatedBy)
+      : c.get("userEmail");
     try {
       const updated = await updateProjectWebhook(c.env.DB, {
         projectId: access.project.id,
@@ -2594,7 +2653,11 @@ export const registerControlPlaneRoutes = (
       firstRunAt?: number | string | null;
       agentName?: string;
     };
-    const createdBy = body.agentName || c.req.header("x-declare-agent") || c.get("userEmail");
+    const rawCreatedBy =
+      body.agentName?.trim() || c.req.header("x-declare-agent")?.trim() || null;
+    const createdBy = rawCreatedBy
+      ? normalizeCanonicalAgentName(rawCreatedBy)
+      : c.get("userEmail");
     const firstRunAt = parseUsageTimestamp(body.firstRunAt);
     const rawDelayMins = parseOptionalNumber(body.delayMinutes ?? body.inMinutes);
     const rawDelayHours = parseOptionalNumber(body.waitHours ?? body.inHours);
@@ -2727,9 +2790,7 @@ export const registerControlPlaneRoutes = (
       );
     }
 
-    const actor = c.req.header("x-declare-agent")
-      ? sanitizeAgentName(c.req.header("x-declare-agent"))
-      : resolveAgentIdentity(c);
+    const actor = resolveAgentIdentity(c);
 
     const headerUrl = c.req.header("x-declare-proxy-url");
     const isRawMode = Boolean(headerUrl);

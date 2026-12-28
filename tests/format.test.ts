@@ -13,8 +13,12 @@ describe("formatUserHandle", () => {
     expect(formatUserHandle("  alice@example.org  ")).toBe("alice");
   });
 
-  it("leaves non-email labels unchanged", () => {
+  it("normalizes legacy coordinator label to claire while leaving other labels unchanged", () => {
+    expect(formatUserHandle("coordinator")).toBe("claire");
+    expect(formatUserHandle("Coordinator")).toBe("claire");
+    expect(formatUserHandle("coordinator@example.com")).toBe("coordinator");
     expect(formatUserHandle("Claire")).toBe("Claire");
+    expect(formatUserHandle("verifier")).toBe("verifier");
     expect(formatUserHandle("bot:infisical-secret-verify")).toBe(
       "bot:infisical-secret-verify",
     );

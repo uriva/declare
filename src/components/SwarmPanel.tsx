@@ -426,7 +426,7 @@ export const SwarmPanel = ({
               className={`w-2 h-2 rounded-full shrink-0 ${STATE_DOT_STYLES[agent.state]}`}
             />
             <span className="font-mono text-sm font-medium text-neutral-950 dark:text-white truncate">
-              {agent.name}
+              {formatUserHandle(agent.name)}
             </span>
             <span
               className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none ${

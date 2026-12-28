@@ -6,6 +6,7 @@ import {
   buildExperimentPayload,
   buildHarnessInvocation,
   buildManagedWorktreeSpec,
+  buildRuntimeTurnEnv,
   buildWakePrompt,
   classifyHarnessError,
   collectUnsupportedHarnessFlagWarnings,
@@ -16,6 +17,7 @@ import {
   HarnessProcessError,
   HELP,
   mergeWatchProjectState,
+  normalizeRuntimeAgentName,
   parseArgs,
   resolveEffectiveTurnTimeoutMs,
   runHarnessProcess,
@@ -217,6 +219,57 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).toContain("WARM CONTEXT");
     expect(prompt).toContain("dcl board post --project prj_1");
   });
+
+  it("enforces strict zero-action --notify rule and child-issue handoff in buildWakePrompt and SKILL.md", () => {
+    const prompt = buildWakePrompt("prj_1", [mkWake(15, "manual.ping", "Check in")]);
+    expect(prompt).toContain("`--notify` (Acknowledge) is strictly zero-action");
+    expect(prompt).toContain("NEVER put a human action request");
+    expect(prompt).toContain("open a tiny dedicated human-assigned child issue");
+    expect(prompt).toContain("--parent <N> --assignee human");
+
+    const skillMd = readFileSync(resolve(process.cwd(), "skills/declare/SKILL.md"), "utf8");
+    expect(skillMd).toContain("`--notify` (Acknowledge) is strictly zero-action");
+    expect(skillMd).toContain("NEVER put a human action request");
+    expect(skillMd).toContain("open a tiny dedicated human-assigned child issue");
+    expect(skillMd).toContain("--parent <N> --assignee human");
+  });
+
+  it("canonicalizes coordinator runtime identity to DECLARE_AGENT=claire + DECLARE_ROLE=coordinator while preserving workers", () => {
+    expect(normalizeRuntimeAgentName(undefined)).toBe("claire");
+    expect(normalizeRuntimeAgentName("")).toBe("claire");
+    expect(normalizeRuntimeAgentName("claire")).toBe("claire");
+    expect(normalizeRuntimeAgentName("coordinator")).toBe("claire");
+    expect(normalizeRuntimeAgentName("Coordinator")).toBe("claire");
+    expect(normalizeRuntimeAgentName("verifier")).toBe("verifier");
+
+    const coordEnv = buildRuntimeTurnEnv({
+      turnId: "turn_1",
+      harness: "claude",
+      model: "opus",
+      agentName: "coordinator",
+      agentRole: "coordinator",
+    });
+    expect(coordEnv.DECLARE_AGENT).toBe("claire");
+    expect(coordEnv.DECLARE_ROLE).toBe("coordinator");
+
+    const defaultCoordEnv = buildRuntimeTurnEnv({
+      turnId: "turn_2",
+      harness: "agy",
+    });
+    expect(defaultCoordEnv.DECLARE_AGENT).toBe("claire");
+    expect(defaultCoordEnv.DECLARE_ROLE).toBe("coordinator");
+
+    const workerEnv = buildRuntimeTurnEnv({
+      turnId: "turn_3",
+      harness: "claude",
+      agentName: "verifier",
+      agentRole: "verifier",
+      workspacePath: "/tmp/wt",
+    });
+    expect(workerEnv.DECLARE_AGENT).toBe("verifier");
+    expect(workerEnv.DECLARE_ROLE).toBe("verifier");
+    expect(workerEnv.DECLARE_WORKSPACE).toBe("/tmp/wt");
+  });
 });
 
 describe("flag validation, timeout defaults, fork flags, worktrees, and experiments", () => {
@@ -368,7 +421,7 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
     const scheduler = new WatchTurnScheduler({ maxConcurrent: 1 });
     const hold = await scheduler.acquire({
       projectId: "prj_a",
-      agentName: "coordinator",
+      agentName: "claire",
       projectLabel: "alpha",
       priority: "normal",
       reason: "schedule",
@@ -389,7 +442,7 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
     });
     const pCoordB = scheduler.acquire({
       projectId: "prj_b",
-      agentName: "coordinator",
+      agentName: "claire",
       projectLabel: "beta",
       priority: "normal",
       reason: "schedule",
@@ -402,6 +455,7 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
       "alpha/worker-1",
     ]);
 
+    // Cancelling via legacy alias "coordinator" still cancels the "claire" slot
     expect(scheduler.cancelRunning("prj_a", "park", "coordinator")).toBe(true);
     expect(cancelMode).toBe("park");
 

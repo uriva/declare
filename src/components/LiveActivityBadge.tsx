@@ -131,9 +131,9 @@ export const LiveActivityBadge = ({
 
   const recentEvents = events.slice(0, 6);
   const tooltip = hasQuotaAlert
-    ? `Quota exhausted on ${quotaErroredAgents.map((a) => a.name).join(", ")}`
+    ? `Quota exhausted on ${quotaErroredAgents.map((a) => formatUserHandle(a.name)).join(", ")}`
     : primaryActivityText
-      ? `${primaryAgent?.name ?? "Agent"} — ${primaryActivityText}`
+      ? `${primaryAgent ? formatUserHandle(primaryAgent.name) : "Agent"} — ${primaryActivityText}`
       : primaryItem?.detail
         ? `${primaryItem.label} — ${primaryItem.detail}`
         : "Agent is working";
@@ -300,7 +300,7 @@ export const LiveActivityBadge = ({
                           }`}
                         />
                         <span className="text-neutral-900 dark:text-neutral-100 font-medium truncate">
-                          {agent.name}
+                          {formatUserHandle(agent.name)}
                         </span>
                         {agent.model && (
                           <span className="text-neutral-400 dark:text-neutral-500 truncate">

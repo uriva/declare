@@ -457,6 +457,37 @@ export const findUnknownFlags = (
     .sort();
 };
 
+export const isCoordinatorAgentName = (raw?: string | null): boolean => {
+  const lower = (raw ?? "").trim().toLowerCase();
+  return !lower || lower === "claire" || lower === "coordinator";
+};
+
+export const normalizeRuntimeAgentName = (raw?: string | null): string => {
+  const clean = (raw ?? "").trim();
+  return isCoordinatorAgentName(clean) ? "claire" : clean;
+};
+
+export const buildRuntimeTurnEnv = (opts: {
+  turnId: string;
+  harness?: string | null;
+  model?: string | null;
+  agentName?: string | null;
+  agentRole?: string | null;
+  workspacePath?: string | null;
+}): Record<string, string | undefined> => {
+  const name = normalizeRuntimeAgentName(opts.agentName);
+  const role =
+    opts.agentRole?.trim() || (name === "claire" ? "coordinator" : "worker");
+  return {
+    DECLARE_TURN_ID: opts.turnId,
+    ...(opts.harness ? { DECLARE_HARNESS: opts.harness } : {}),
+    ...(opts.model ? { DECLARE_MODEL: opts.model } : {}),
+    DECLARE_AGENT: name,
+    DECLARE_ROLE: role,
+    ...(opts.workspacePath ? { DECLARE_WORKSPACE: opts.workspacePath } : {}),
+  };
+};
+
 const resolveConnection = (flags: Record<string, string | boolean>) => {
   const saved = loadConfig();
   const url = (
@@ -472,10 +503,13 @@ const resolveConnection = (flags: Record<string, string | boolean>) => {
     process.env.DECLARE_PROJECT ||
     saved.defaultProjectId ||
     "";
-  const agentName =
+  const rawAgentName =
     strFlag(flags, "as", "agent", "agent-name") ||
     process.env.DECLARE_AGENT ||
     undefined;
+  const agentName = rawAgentName
+    ? normalizeRuntimeAgentName(rawAgentName)
+    : undefined;
   const agentRole =
     strFlag(flags, "as-role") ||
     process.env.DECLARE_ROLE ||
@@ -1138,6 +1172,7 @@ export const buildWakePrompt = (
           "Work the most important, highest-impact items first, align with the owner on a numeric daily uncached token budget by declare's usage formula (`uncachedTokens = inputTokens + outputTokens` — never Low/Medium/High or Light/Steady/Fast labels). ONLY defer with `--wait-hours` or a one-shot `dcl schedule create --in-hours <N>` when a concrete numeric daily uncached token budget IS set in the document and trailing uncached token burn (`last24h.uncachedTokens` / `last7d.uncachedTokensPerDay`, not cached `totalTokens`) approaches or exceeds that cap — never self-hibernate when no numeric cap is set or the owner chose \"No daily token cap\".",
           "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents or `dcl worker add` workers (`--workspace share` for isolated git worktrees), and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
           "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
+          "`--notify` (Acknowledge) is strictly zero-action — ONLY for pure FYIs or answering a human's question where NO human action is requested. NEVER put a human action request (clicking a CAPTCHA, submitting a form, approving, replying, emailing, testing) inside a `--notify` comment on a `bot`-assigned issue: either hand the issue to `human` (`--reassign human` + `--actions`), or if you still own a separate bot wait/subtask on the same issue (e.g. `--wait-hours 6`), open a tiny dedicated human-assigned child issue (`--parent <N> --assignee human --actions '[{\"label\":\"Done\",\"style\":\"primary\"},{\"label\":\"Skip for now\"}]'`) for that human action and keep the parent quietly on `bot` without `--notify`.",
           'Default-proactive, opt-out autonomy (zero user setup required): launch low-blast-radius, reversible, $0-spend experiments (`--blast-radius auto`: UI/onboarding/copy improvements, new SEO/tool pages, tracking/analytics fixes, read-only user/competitor/transcript research, bug/perf wins) automatically on your own initiative; propose higher-risk, brand-facing, pricing, paid-spend, or irreversible bets (`--blast-radius gated`) proactively with 1-click `--actions` buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less"). If the user ever says "stop", "slow down", "do less", or "ask before doing X", immediately obey, record that boundary in `# Constraints`, and dial back without nagging or pushing back.',
           "Treat Page 1 (Home) as the user's Status Page — the ONLY page shown to the user by default: keep it ultra-short, fresh, and scannable with a 1–2 sentence status summary, `## Focus` (1–3 short bullets), `## Key Metrics` (2–4 live widgets), and `## Important to Know` (only genuinely important updates, risks, wins, or shifts). Never clutter the Status Page with wiki links (`[[Basics]]`, `[[Strategy]]`) or walls of reference text — zero wiki links on Status, and remove any leftover `[[Page Name]]` links when updating Page 1. Update it autonomously whenever focus, active experiments, or important facts change. Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) are your internal Knowledge Base (off the Status Page) — keep detailed facts, dated experiment learnings, LeanWarp models, and strategy reasoning there.",
           "Autonomous Knowledge Base & Status Page edits (NO diff approvals): update Page 1 (Status Page) and your internal Knowledge Base (`# Strategy`, `# Basics`, `# Funnel`, learnings, models, widgets) directly via `dcl doc update --base-version <N>` — NEVER ask the owner to approve knowledge-base diffs (`--proposed-doc-edit`). Use your own judgment on what to surface: commit routine updates silently, surface notable shifts concisely in `## Important to Know` or a short Highlight, and ask in 3–5 lines of plain English with `--actions` buttons (never a markdown diff) only for genuine direction/boundary calls (core Goals, owner-set Constraints, major pricing/ICP pivots, or killing a project).",
@@ -3625,8 +3660,8 @@ interface InternalQueuedTurn extends WatchQueuedTurnInfo {
 }
 
 const makeSchedulerSlotKey = (projectId: string, agentName?: string): string =>
-  agentName && agentName !== "coordinator"
-    ? `${projectId}:${agentName}`
+  !isCoordinatorAgentName(agentName)
+    ? `${projectId}:${agentName!.trim()}`
     : projectId;
 
 export class WatchTurnScheduler {
@@ -4481,12 +4516,22 @@ const dispatchToCustomCmd = async (opts: {
   prompt: string;
   turnId?: string;
   model?: string;
+  agentName?: string;
+  agentRole?: string;
+  workspacePath?: string;
   turnTimeoutMs?: number;
   onSpawn?: (controller: HarnessProcessController) => void;
   onOutput?: () => void;
   onLog?: (line: string) => void;
 }): Promise<{ interrupted: boolean; timeoutKind?: "stall" | "turn" }> => {
   const useProcessGroup = process.platform !== "win32";
+  const runtimeEnv = buildRuntimeTurnEnv({
+    turnId: opts.turnId ?? "",
+    model: opts.model,
+    agentName: opts.agentName,
+    agentRole: opts.agentRole,
+    workspacePath: opts.workspacePath,
+  });
   return await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn("sh", ["-lc", opts.cmd], {
       cwd: opts.cwd,
@@ -4499,6 +4544,11 @@ const dispatchToCustomCmd = async (opts: {
         DECLARE_EVENTS_JSON: JSON.stringify(opts.events),
         ...(opts.turnId ? { DECLARE_TURN_ID: opts.turnId } : {}),
         ...(opts.model ? { DECLARE_MODEL: opts.model } : {}),
+        DECLARE_AGENT: runtimeEnv.DECLARE_AGENT,
+        DECLARE_ROLE: runtimeEnv.DECLARE_ROLE,
+        ...(runtimeEnv.DECLARE_WORKSPACE
+          ? { DECLARE_WORKSPACE: runtimeEnv.DECLARE_WORKSPACE }
+          : {}),
       },
     });
     let interruptSent = false;
@@ -5075,8 +5125,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     rawName?: string | null,
     meta?: Partial<RemoteProjectAgentInfo> & { forkFrom?: string },
   ): AgentRuntime => {
-    const clean = (rawName ?? "").trim();
-    const name = !clean || clean === "claire" ? "coordinator" : clean;
+    const name = normalizeRuntimeAgentName(rawName);
     const existing = runtimes.get(name);
     if (existing) {
       if (meta?.role) existing.role = meta.role;
@@ -5086,17 +5135,27 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       if (meta?.forkFrom && !existing.forkFrom) existing.forkFrom = meta.forkFrom;
       return existing;
     }
-    const isCoordinator = name === "coordinator";
+    const isCoordinator = name === "claire";
+    const legacyCoordSaved = isCoordinator
+      ? (projectState.agents?.claire ?? projectState.agents?.coordinator)
+      : undefined;
     const savedAgent: WatchAgentState = isCoordinator
       ? {
-          harness: projectState.harness,
-          model: projectState.model,
-          threadId: projectState.threadId,
-          lastEventId: projectState.lastEventId,
-          agyStepCursors: projectState.agyStepCursors,
-          threadTurns: projectState.threadTurns,
-          lastTurnAt: projectState.lastTurnAt,
-          ackedControlId: projectState.ackedControlId,
+          harness: projectState.harness ?? legacyCoordSaved?.harness,
+          model: projectState.model ?? legacyCoordSaved?.model,
+          threadId: projectState.threadId ?? legacyCoordSaved?.threadId,
+          lastEventId: Math.max(
+            projectState.lastEventId,
+            legacyCoordSaved?.lastEventId ?? 0,
+          ),
+          agyStepCursors:
+            projectState.agyStepCursors ?? legacyCoordSaved?.agyStepCursors,
+          threadTurns: projectState.threadTurns ?? legacyCoordSaved?.threadTurns,
+          lastTurnAt: projectState.lastTurnAt ?? legacyCoordSaved?.lastTurnAt,
+          ackedControlId: Math.max(
+            projectState.ackedControlId ?? 0,
+            legacyCoordSaved?.ackedControlId ?? 0,
+          ) || undefined,
         }
       : {
           ...(projectState.agents?.[name] ?? { lastEventId: projectState.lastEventId }),
@@ -5144,7 +5203,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     return rt;
   };
 
-  const coordRuntime = getOrCreateRuntime("coordinator", { role: "coordinator" });
+  const coordRuntime = getOrCreateRuntime("claire", { role: "coordinator" });
 
   const hydrateRemoteAgents = async () => {
     try {
@@ -5517,12 +5576,13 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       let warmContext: string | null = null;
       if (isNewThread && rt.forkFrom && !rt.forkUsed) {
         rt.forkUsed = true;
-        const parentRt = runtimes.get(rt.forkFrom);
+        const canonicalForkFrom = normalizeRuntimeAgentName(rt.forkFrom);
+        const parentRt = runtimes.get(canonicalForkFrom);
         const parentThreadId =
           parentRt?.state.threadId ??
-          (rt.forkFrom === "coordinator"
+          (canonicalForkFrom === "claire"
             ? projectState.threadId
-            : projectState.agents?.[rt.forkFrom]?.threadId);
+            : projectState.agents?.[canonicalForkFrom]?.threadId);
         if (harness && parentThreadId && HARNESS_SUPPORTS_NATIVE_FORK.has(harness)) {
           dispatchThreadId = parentThreadId;
           forkSession = true;
@@ -5614,6 +5674,9 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           prompt,
           turnId,
           model: activeModel,
+          agentName: rt.name,
+          agentRole: rt.role,
+          workspacePath: rt.state.workspacePath,
           turnTimeoutMs,
           onOutput: () => slot.markOutput(),
           onLog: (line) => log(`${agentPrefix(rt)} ${line}`),
@@ -5644,14 +5707,14 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           model: activeModel,
           effort,
           prompt,
-          extraEnv: {
-            DECLARE_TURN_ID: turnId,
-            DECLARE_HARNESS: harness,
-            DECLARE_MODEL: activeModel,
-            DECLARE_AGENT: rt.name,
-            DECLARE_ROLE: rt.role,
-            ...(rt.state.workspacePath ? { DECLARE_WORKSPACE: rt.state.workspacePath } : {}),
-          },
+          extraEnv: buildRuntimeTurnEnv({
+            turnId,
+            harness,
+            model: activeModel,
+            agentName: rt.name,
+            agentRole: rt.role,
+            workspacePath: rt.state.workspacePath,
+          }),
           stallTimeoutMs: isStreamingHarness ? stallTimeoutMs : 0,
           turnTimeoutMs,
           onOutput: () => slot.markOutput(),
@@ -6123,7 +6186,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
               wake.targetAgent ||
               (typeof payloadRec.targetAgent === "string" ? payloadRec.targetAgent : undefined) ||
               (typeof payloadRec.agentName === "string" ? payloadRec.agentName : undefined) ||
-              "coordinator";
+              "claire";
             const rt = getOrCreateRuntime(targetName, {
               role: typeof payloadRec.role === "string" ? payloadRec.role : undefined,
               model: typeof payloadRec.model === "string" ? payloadRec.model : undefined,
@@ -9418,7 +9481,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       return;
     }
     if (sub === "park") {
-      const agentName = conn.agentName || "coordinator";
+      const agentName = normalizeRuntimeAgentName(conn.agentName);
       const wakeMode = boolFlag(flags, "all")
         ? "all"
         : boolFlag(flags, "mentions-only")
@@ -9534,7 +9597,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
           body: {
             name: spec.name,
             role,
-            parentName: conn.agentName || "coordinator",
+            parentName: normalizeRuntimeAgentName(conn.agentName),
             brief: spec.brief,
             ...(modelArg ? { model: modelArg } : {}),
             workspaceMode,
