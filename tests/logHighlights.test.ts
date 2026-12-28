@@ -180,16 +180,20 @@ describe("logHighlights", () => {
 
   it("resolves positive, alert, and neutral highlight tones consistently", () => {
     expect(resolveHighlightKindTone("highlight")).toBe("positive");
-    expect(resolveHighlightKindTone("fix")).toBe("positive");
-    expect(resolveHighlightKindTone("milestone")).toBe("positive");
     expect(resolveHighlightKindTone("lowlight")).toBe("alert");
+    expect(resolveHighlightKindTone("update")).toBe("neutral");
+    expect(resolveHighlightKindTone("fix")).toBe("neutral");
+    expect(resolveHighlightKindTone("milestone")).toBe("neutral");
     expect(resolveHighlightKindTone("campaign")).toBe("neutral");
     expect(resolveHighlightKindTone("thesis")).toBe("neutral");
     expect(resolveHighlightKindTone("change")).toBe("neutral");
 
     expect(resolveBeatTone(makeBeat({ id: "1", kind: "shipped" }))).toBe(
-      "positive",
+      "neutral",
     );
+    expect(
+      resolveBeatTone(makeBeat({ id: "1b", kind: "shipped", tone: "positive" })),
+    ).toBe("positive");
     expect(resolveBeatTone(makeBeat({ id: "2", kind: "pivot" }))).toBe(
       "neutral",
     );

@@ -573,6 +573,7 @@ export interface ProjectMedia {
 }
 
 export type HighlightKind =
+  | "update"
   | "highlight"
   | "lowlight"
   | "fix"

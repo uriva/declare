@@ -1879,7 +1879,7 @@ export const buildHumanLlmsTxt = (origin: string): string => {
     "### Mark issues read / unread, edit the document & post highlights",
     "- `POST /api/projects/:id/issues/:ref/read`, `POST /api/projects/:id/issues/:ref/unread`, `POST /api/projects/:id/issues/read-all`.",
     "- `POST /api/projects/:id/doc` with `{\"content\":\"...\",\"baseVersion\":36,\"commitMessage\":\"...\",\"reason?\":\"...\",\"wakeClaire?\":true}` (automatic 3-way merge when `baseVersion` is supplied).",
-    "- `POST /api/projects/:id/highlights` with `{\"kind\":\"highlight|lowlight|fix|campaign|thesis|change|milestone\",\"tldr\":\"<plain English tweet <= 280 chars>\",\"title?\":\"...\",\"badge?\":\"...\",\"issueNumber?\":54,\"docVersion?\":36,\"eventIds?\":[\"evt_...\"],\"metric?\":{\"label\":\"...\",\"before\":\"...\",\"after\":\"...\",\"delta\":\"...\"}}` (highlights are curated-only — link the underlying issue/docVersion/eventIds so clicking opens it).",
+    "- `POST /api/projects/:id/highlights` with `{\"kind\":\"update|highlight|lowlight|fix|campaign|thesis|change|milestone\",\"tldr\":\"<plain English tweet <= 280 chars>\",\"title?\":\"...\",\"badge?\":\"...\",\"issueNumber?\":54,\"docVersion?\":36,\"eventIds?\":[\"evt_...\"],\"metric?\":{\"label\":\"...\",\"before\":\"...\",\"after\":\"...\",\"delta\":\"...\"}}` (defaults to neutral `update`; reserve `highlight` for standout wins and `lowlight` for regressions/setbacks; link the underlying issue/docVersion/eventIds so clicking opens it).",
     "- Explicitly wake Claire on demand (active projects only): `POST /api/projects/:id/wake` with `{\"prompt\":\"...\"}`.",
     "",
     "## 4. What `human`-scoped tokens block (`403`)",

@@ -4405,7 +4405,7 @@ const mapProjectHighlight = (r: Row): ProjectHighlight => {
   return {
     id: String(r.id),
     projectId: String(r.project_id),
-    kind: sanitizeHighlightKind(r.kind) ?? "highlight",
+    kind: sanitizeHighlightKind(r.kind) ?? "update",
     badge: r.badge ? String(r.badge) : null,
     title,
     tldr,

@@ -6097,7 +6097,7 @@ Usage:
   dcl schedule delete <scheduleId>
   dcl highlight list [--limit <N>] [--feed]
   dcl highlight delete <highlightId>
-  dcl highlight [<tweet-length tldr>] [--tldr-file <md|-> | --tldr '...' | --body-file <md|-> | --body '...'] [--title "..."] [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."] [--media <file|url>] [--media-alt "..."] [--allow-raw-body]
+  dcl highlight [<tweet-length tldr>] [--tldr-file <md|-> | --tldr '...' | --body-file <md|-> | --body '...'] [--title "..."] [--kind update|highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric '<json>'] [--link <url>] [--link-label "..."] [--media <file|url>] [--media-alt "..."] [--allow-raw-body]
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
@@ -7811,7 +7811,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
         : undefined);
     if (!resolvedTldr) {
       throw new Error(
-        'Usage: dcl highlight "<tweet-length tldr>" [--kind highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--title "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric \'<json>\'] [--link <url>] [--link-label "..."]',
+        'Usage: dcl highlight "<tweet-length tldr>" [--kind update|highlight|lowlight|fix|campaign|thesis|change|milestone] [--badge "..."] [--title "..."] [--issue N] [--doc-version N] [--event-ids id1,id2] [--metric \'<json>\'] [--link <url>] [--link-label "..."]',
       );
     }
     assertNoShellMangledText(

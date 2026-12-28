@@ -60,7 +60,7 @@ const BEAT_TONE_STYLES: Record<
   }
 > = {
   positive: {
-    row: "border-l-2 border-emerald-500/80 dark:border-emerald-400/75 bg-emerald-50/50 hover:bg-emerald-50/85 dark:bg-emerald-500/[0.06] dark:hover:bg-emerald-500/[0.1]",
+    row: "border-l-2 border-l-emerald-500/80 dark:border-l-emerald-400/75 bg-emerald-50/50 hover:bg-emerald-50/85 dark:bg-emerald-500/[0.06] dark:hover:bg-emerald-500/[0.1]",
     badge:
       "bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-300",
     headline: "text-emerald-900/90 dark:text-emerald-200/90",
@@ -69,7 +69,7 @@ const BEAT_TONE_STYLES: Record<
     cardHeader: "text-emerald-800 dark:text-emerald-300",
   },
   alert: {
-    row: "border-l-2 border-red-400/85 dark:border-red-500/75 bg-red-50/50 hover:bg-red-50/85 dark:bg-red-500/[0.06] dark:hover:bg-red-500/[0.1]",
+    row: "border-l-2 border-l-red-400/85 dark:border-l-red-500/75 bg-red-50/50 hover:bg-red-50/85 dark:bg-red-500/[0.06] dark:hover:bg-red-500/[0.1]",
     badge: "bg-red-500/12 text-red-700 dark:bg-red-500/15 dark:text-red-300",
     headline: "text-red-900/90 dark:text-red-200/90",
     metric: "text-red-700 dark:text-red-300",
@@ -77,7 +77,7 @@ const BEAT_TONE_STYLES: Record<
     cardHeader: "text-red-700 dark:text-red-300",
   },
   neutral: {
-    row: "border-l-2 border-neutral-400 dark:border-neutral-500 bg-neutral-50/70 hover:bg-neutral-100/75 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]",
+    row: "border-l-2 border-l-neutral-400 dark:border-l-neutral-500 bg-neutral-50/70 hover:bg-neutral-100/75 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]",
     badge:
       "bg-neutral-200/75 text-neutral-700 dark:bg-white/10 dark:text-neutral-300",
     headline: "text-neutral-700 dark:text-neutral-300",

@@ -15,6 +15,7 @@ import {
 } from "./media";
 
 export const HIGHLIGHT_KINDS = [
+  "update",
   "highlight",
   "lowlight",
   "fix",
@@ -25,6 +26,7 @@ export const HIGHLIGHT_KINDS = [
 ] as const satisfies readonly HighlightKind[];
 
 export const HIGHLIGHT_KIND_LABELS: Record<HighlightKind, string> = {
+  update: "Update",
   highlight: "Highlight",
   lowlight: "Lowlight",
   fix: "Notable fix",
@@ -331,7 +333,7 @@ export const sanitizeHighlightInput = (
     title = clampTweetText(cleanTitle, 140);
   }
 
-  let kind: HighlightKind = "highlight";
+  let kind: HighlightKind = "update";
   if (
     raw.kind !== undefined &&
     raw.kind !== null &&
@@ -342,7 +344,7 @@ export const sanitizeHighlightInput = (
       return {
         ok: false,
         error:
-          "Invalid highlight kind. Expected one of: highlight, lowlight, fix, campaign, thesis, change, milestone.",
+          "Invalid highlight kind. Expected one of: update, highlight, lowlight, fix, campaign, thesis, change, milestone.",
       };
     }
     kind = parsedKind;
@@ -592,7 +594,7 @@ export type HighlightTone = "neutral" | "positive" | "alert";
 export const resolveHighlightKindTone = (kind: HighlightKind): HighlightTone =>
   kind === "lowlight"
     ? "alert"
-    : kind === "highlight" || kind === "fix" || kind === "milestone"
+    : kind === "highlight"
       ? "positive"
       : "neutral";
 
@@ -604,9 +606,7 @@ export const resolveBeatTone = (
     ? isMetricToneAlert(beat.metric)
       ? "alert"
       : "positive"
-    : beat.kind === "shipped"
-      ? "positive"
-      : "neutral");
+    : "neutral");
 
 export const projectHighlightToMovieBeat = (
   h: ProjectHighlight,
@@ -669,6 +669,8 @@ export const mapMovieBeatToFeedItem = (
   let kind: HighlightKind;
   if (beat.tone === "alert") {
     kind = "lowlight";
+  } else if (beat.tone === "positive") {
+    kind = "highlight";
   } else {
     switch (beat.kind) {
       case "metric":
@@ -680,7 +682,7 @@ export const mapMovieBeatToFeedItem = (
         break;
       case "shipped":
       case "swarm":
-        kind = "milestone";
+        kind = "update";
         break;
     }
   }
@@ -936,14 +938,7 @@ export const buildMovieHighlightsFromFeed = (
           item.kind === "campaign"
         ? "pivot"
         : "shipped";
-    const tone: "neutral" | "positive" | "alert" =
-      item.kind === "lowlight"
-        ? "alert"
-        : item.kind === "highlight" ||
-            item.kind === "fix" ||
-            item.kind === "milestone"
-          ? "positive"
-          : "neutral";
+    const tone = resolveHighlightKindTone(item.kind);
     const issueNumbers = collectItemIssueNumbers(item);
 
     return {

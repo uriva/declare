@@ -140,6 +140,14 @@ describe("sanitizeHighlightInput", () => {
       }
     }
 
+    const defaultKind = sanitizeHighlightInput({
+      tldr: "Shipped checkout cleanup and simplified retry messaging across payment routes.",
+    });
+    expect(defaultKind.ok).toBe(true);
+    if (defaultKind.ok) {
+      expect(defaultKind.value.kind).toBe("update");
+    }
+
     const csvEvents = sanitizeHighlightInput({
       tldr: "Launched new paid campaign targeting Berlin search queries with strict spend cap.",
       kind: "campaign",

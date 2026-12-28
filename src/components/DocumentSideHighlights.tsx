@@ -150,6 +150,13 @@ export const DocumentSideHighlights = ({
                     const targetLabel = formatHighlightTargetLabel(target);
                     const tone = resolveHighlightKindTone(item.kind);
 
+                    const accentBarColor =
+                      tone === "alert"
+                        ? "bg-red-500/80 dark:bg-red-400/75"
+                        : tone === "positive"
+                          ? "bg-emerald-500/80 dark:bg-emerald-400/75"
+                          : null;
+
                     return (
                       <div
                         key={item.id}
@@ -162,14 +169,14 @@ export const DocumentSideHighlights = ({
                             onOpenItem(item);
                           }
                         }}
-                        className={`group w-full text-left py-3 transition-colors hover:bg-neutral-50/80 dark:hover:bg-[#121212] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#121212] cursor-pointer space-y-1 ${
-                          tone === "alert"
-                            ? "border-l-2 border-red-400/75 dark:border-red-500/65 pl-[18px] pr-5"
-                            : tone === "positive"
-                              ? "border-l-2 border-emerald-500/65 dark:border-emerald-400/55 pl-[18px] pr-5"
-                              : "px-5"
-                        }`}
+                        className="group relative w-full text-left px-5 py-3 transition-colors hover:bg-neutral-50/80 dark:hover:bg-[#121212] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#121212] cursor-pointer space-y-1"
                       >
+                        {accentBarColor && (
+                          <span
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute left-0 top-0 bottom-0 w-0.5 ${accentBarColor}`}
+                          />
+                        )}
                         <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0 truncate">
                             <span

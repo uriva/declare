@@ -56,24 +56,22 @@ export const HighlightsFeed = ({
 
   const renderTweetRow = (
     item: HighlightFeedItem,
-    opts: { showProject: boolean; threaded: boolean },
+    opts: { grouped: boolean },
   ) => {
     const target = resolveHighlightClickTarget(item);
     const targetLabel = formatHighlightTargetLabel(target);
     const tone = resolveHighlightKindTone(item.kind);
 
-    const rowAccent =
+    const accentBarColor =
       tone === "alert"
-        ? "border-l-2 border-red-400/75 dark:border-red-500/65"
+        ? "bg-red-500/80 dark:bg-red-400/75"
         : tone === "positive"
-          ? "border-l-2 border-emerald-500/65 dark:border-emerald-400/55"
-          : "";
+          ? "bg-emerald-500/80 dark:bg-emerald-400/75"
+          : null;
 
-    const rowClass = opts.threaded
-      ? `group w-full text-left rounded-lg -mx-2 px-2 py-1.5 transition-colors hover:bg-neutral-50/90 dark:hover:bg-[#141414] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#141414] cursor-pointer space-y-0.5 ${
-          rowAccent ? `${rowAccent} pl-2.5` : ""
-        }`
-      : `group w-full text-left px-3.5 sm:px-6 py-3.5 transition-colors hover:bg-neutral-50/80 dark:hover:bg-[#121212] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#121212] cursor-pointer space-y-1 ${rowAccent}`;
+    const rowClass = opts.grouped
+      ? "group relative block text-left rounded-md -mx-2 px-2 py-1.5 transition-colors hover:bg-neutral-50/90 dark:hover:bg-[#141414] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#141414] cursor-pointer space-y-0.5"
+      : "group relative block w-full text-left px-3.5 sm:px-6 py-3.5 transition-colors hover:bg-neutral-50/80 dark:hover:bg-[#121212] focus:outline-none focus-visible:bg-neutral-50 dark:focus-visible:bg-[#121212] cursor-pointer space-y-1";
 
     return (
       <div
@@ -90,24 +88,18 @@ export const HighlightsFeed = ({
         }}
         className={rowClass}
       >
+        {accentBarColor && (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-0 ${
+              opts.grouped
+                ? "top-1.5 bottom-1.5 w-[2px] rounded-full"
+                : "top-0 bottom-0 w-0.5"
+            } ${accentBarColor}`}
+          />
+        )}
         <div className="flex items-center justify-between gap-2 text-xs min-w-0">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-            {opts.showProject && (
-              <>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenProject?.(item.projectId, "doc");
-                  }}
-                  className="font-medium text-neutral-900 dark:text-neutral-100 hover:underline cursor-pointer truncate max-w-[160px]"
-                >
-                  {item.projectName}
-                </button>
-                <span className="text-neutral-300 dark:text-neutral-700">·</span>
-              </>
-            )}
-
             <span
               className={
                 tone === "alert"
@@ -211,65 +203,42 @@ export const HighlightsFeed = ({
 
                   <div className="divide-y divide-neutral-100 dark:divide-neutral-800/70">
                     {clusters
-                      ? clusters.map((cluster) =>
-                          cluster.items.length === 1 ? (
-                            renderTweetRow(cluster.items[0], {
-                              showProject: true,
-                              threaded: false,
-                            })
-                          ) : (
-                            <div
-                              key={cluster.key}
-                              className="px-3.5 sm:px-6 py-3.5 space-y-2"
-                            >
-                              <div className="flex items-center gap-1.5 text-xs min-w-0">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onOpenProject?.(
-                                      cluster.projectId,
-                                      "doc",
-                                    )
-                                  }
-                                  className="font-medium text-neutral-900 dark:text-neutral-100 hover:underline cursor-pointer truncate max-w-[180px]"
-                                >
-                                  {cluster.projectName}
-                                </button>
-                                <span className="text-neutral-300 dark:text-neutral-700">
-                                  ·
-                                </span>
-                                <span className="text-neutral-400 dark:text-neutral-500 font-mono text-[11px]">
-                                  {cluster.items.length} updates
-                                </span>
-                                <span className="text-neutral-300 dark:text-neutral-700">
-                                  ·
-                                </span>
-                                <span
-                                  title={formatFullTimestamp(
-                                    cluster.latestTimestamp,
-                                  )}
-                                  className="text-neutral-400 dark:text-neutral-500 font-mono text-[11px] shrink-0"
-                                >
-                                  {formatTimestamp(cluster.latestTimestamp, now)}
-                                </span>
-                              </div>
-
-                              <div className="ml-1 pl-3.5 border-l border-neutral-200/90 dark:border-neutral-800 space-y-1">
-                                {cluster.items.map((item) =>
-                                  renderTweetRow(item, {
-                                    showProject: false,
-                                    threaded: true,
-                                  }),
-                                )}
-                              </div>
+                      ? clusters.map((cluster) => (
+                          <div
+                            key={cluster.key}
+                            className="px-3.5 sm:px-6 py-3.5 space-y-1.5"
+                          >
+                            <div className="flex items-center gap-1.5 text-xs min-w-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenProject?.(cluster.projectId, "doc")
+                                }
+                                className="font-medium text-neutral-900 dark:text-neutral-100 hover:underline cursor-pointer truncate max-w-[200px]"
+                              >
+                                {cluster.projectName}
+                              </button>
+                              {cluster.items.length > 1 && (
+                                <>
+                                  <span className="text-neutral-300 dark:text-neutral-700">
+                                    ·
+                                  </span>
+                                  <span className="text-neutral-400 dark:text-neutral-500 font-mono text-[11px]">
+                                    {cluster.items.length} updates
+                                  </span>
+                                </>
+                              )}
                             </div>
-                          ),
-                        )
+
+                            <div className="space-y-1">
+                              {cluster.items.map((item) =>
+                                renderTweetRow(item, { grouped: true }),
+                              )}
+                            </div>
+                          </div>
+                        ))
                       : bucket.items.map((item) =>
-                          renderTweetRow(item, {
-                            showProject: false,
-                            threaded: false,
-                          }),
+                          renderTweetRow(item, { grouped: false }),
                         )}
                   </div>
                 </section>
