@@ -411,6 +411,8 @@ describe("declare CLI helpers", () => {
     expect(sh).toContain("https://bun.sh/install");
     expect(sh).toContain("bun not found — installing bun");
     expect(sh).not.toContain("Note: bun is not installed yet");
+    expect(sh).toContain("https://opencode.ai/browse/install");
+    expect(sh).toContain('--no-setup');
 
     const ps1 = buildCliInstallPowerShellScript("https://declare.example.com/");
     expect(ps1).toContain("https://declare.example.com");
@@ -421,6 +423,8 @@ describe("declare CLI helpers", () => {
     expect(ps1).toContain("irm bun.sh/install.ps1 | iex");
     expect(ps1).toContain("bun not found - installing bun");
     expect(ps1).not.toContain("Note: bun is not installed yet");
+    expect(ps1).toContain("https://opencode.ai/browse/install.ps1");
+    expect(ps1).toContain("--no-setup");
 
     const shVersioned = buildCliInstallScript("https://declare.example.com/", "0.3.1 (abc1234)");
     expect(shVersioned).toContain("Installing declare CLI (dcl) v0.3.1 (abc1234) and skill from $BASE_URL ...");
@@ -449,6 +453,7 @@ describe("declare CLI helpers", () => {
       const stubBin = join(root, "stub-bin");
       mkdirSync(stubBin, { recursive: true });
       const bunInstallLog = join(root, "bun-install.log");
+      const browseInstallLog = join(root, "browse-install.log");
       const mockCurl = join(stubBin, "curl");
       writeFileSync(
         mockCurl,
@@ -490,6 +495,22 @@ echo "simulated bun install failure" >&2
 exit 1
 BUNEOF
     ;;
+  *browse-ok*)
+    cat > "$OUT" <<'BROWSEEOF'
+#!/usr/bin/env sh
+set -eu
+echo "browse-ran:$*" >> "${browseInstallLog}"
+mkdir -p "$XDG_BIN_HOME"
+cat > "$XDG_BIN_HOME/browse" <<'FAKEBROWSE'
+#!/usr/bin/env sh
+echo "fake-browse:$*"
+FAKEBROWSE
+chmod +x "$XDG_BIN_HOME/browse"
+BROWSEEOF
+    ;;
+  *browse-fail*)
+    exit 22
+    ;;
   *)
     echo "unexpected url: $URL" >&2
     exit 1
@@ -502,7 +523,7 @@ esac
 
       const safePath = `${stubBin}:/usr/bin:/bin`;
 
-      // 1. Missing bun -> auto-installs bun, adds BIN_DIR to shell rc, and installed dcl shim immediately works
+      // 1. Missing bun & browse -> auto-installs both (browse with --no-setup), adds BIN_DIR to shell rc, and installed dcl shim immediately works
       const homeMissing = join(root, "home-missing");
       mkdirSync(homeMissing, { recursive: true });
       const resMissing = spawnSync("sh", [installerPath], {
@@ -512,11 +533,15 @@ esac
           PATH: safePath,
           SHELL: "/bin/zsh",
           DECLARE_BUN_INSTALL_URL: "https://mock.local/bun-ok",
+          DECLARE_BROWSE_INSTALL_URL: "https://mock.local/browse-ok",
         },
       });
       expect(resMissing.status, resMissing.stderr).toBe(0);
       expect(resMissing.stdout).toContain("bun not found — installing bun");
+      expect(resMissing.stdout).toContain("Installing browse CLI");
+      expect(resMissing.stdout).toContain(`Browser: ${join(homeMissing, ".local/bin/browse")}`);
       expect(readFileSync(bunInstallLog, "utf8").trim()).toBe("ran");
+      expect(readFileSync(browseInstallLog, "utf8").trim()).toBe("browse-ran:--no-setup");
       const zshrcAfterFirst = readFileSync(join(homeMissing, ".zshrc"), "utf8");
       expect(zshrcAfterFirst).toContain(join(homeMissing, ".local/bin"));
 
@@ -529,7 +554,7 @@ esac
         `fake-bun:${join(homeMissing, ".local/share/declare/dcl.ts")} --version`,
       );
 
-      // 2. Bun already installed -> skips bun installer and does not duplicate PATH entry in .zshrc
+      // 2. Bun & browse already installed -> skips both installers and does not duplicate PATH entry in .zshrc
       const resPresent = spawnSync("sh", [installerPath], {
         encoding: "utf8",
         env: {
@@ -537,13 +562,31 @@ esac
           PATH: safePath,
           SHELL: "/bin/zsh",
           DECLARE_BUN_INSTALL_URL: "https://mock.local/bun-fail",
+          DECLARE_BROWSE_INSTALL_URL: "https://mock.local/browse-fail",
         },
       });
       expect(resPresent.status, resPresent.stderr).toBe(0);
       expect(resPresent.stdout).not.toContain("bun not found");
+      expect(resPresent.stdout).not.toContain("Installing browse CLI");
       expect(readFileSync(join(homeMissing, ".zshrc"), "utf8")).toBe(zshrcAfterFirst);
 
-      // 3. Bun install failure -> exits non-zero with clear error
+      // 3. Browse install failure is best-effort/non-fatal -> dcl install still succeeds
+      const homeBrowseFail = join(root, "home-browse-fail");
+      mkdirSync(homeBrowseFail, { recursive: true });
+      const resBrowseFail = spawnSync("sh", [installerPath], {
+        encoding: "utf8",
+        env: {
+          HOME: homeBrowseFail,
+          PATH: safePath,
+          DECLARE_NO_MODIFY_PATH: "1",
+          DECLARE_BUN_INSTALL_URL: "https://mock.local/bun-ok",
+          DECLARE_BROWSE_INSTALL_URL: "https://mock.local/browse-fail",
+        },
+      });
+      expect(resBrowseFail.status, resBrowseFail.stderr).toBe(0);
+      expect(resBrowseFail.stderr).toContain("could not install browse automatically");
+
+      // 4. Bun install failure -> exits non-zero with clear error
       const homeFail = join(root, "home-fail");
       mkdirSync(homeFail, { recursive: true });
       const resFail = spawnSync("sh", [installerPath], {
@@ -552,6 +595,7 @@ esac
           HOME: homeFail,
           PATH: safePath,
           DECLARE_BUN_INSTALL_URL: "https://mock.local/bun-fail",
+          DECLARE_SKIP_BROWSE: "1",
         },
       });
       expect(resFail.status).not.toBe(0);
@@ -1285,6 +1329,36 @@ Login: \`dcl login --url https://your-declare-url --token dcl_...\`
     );
     expect(skillMd).toContain("Own non-webhook external waits instead of punting reminders to humans");
     expect(skillMd).toContain("dcl issue reassign <N> bot --wait-hours <N>");
+  });
+
+  it("instructs Claire to prefer OpenCode browse CLI and lazily open a setup issue when the browser extension is not connected", () => {
+    const prompt = buildWakePrompt("prj_1", [
+      {
+        id: 13,
+        projectId: "prj_1",
+        kind: "manual.ping",
+        actor: "owner@example.com",
+        summary: "Check live landing page",
+        payload: null,
+        createdAt: 1000,
+      },
+    ]);
+    expect(prompt).toContain("OpenCode `browse` CLI");
+    expect(prompt).toContain("browse status --json");
+    expect(prompt).toContain("https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg");
+    expect(prompt).toContain("browse pair");
+    expect(prompt).toContain("browse handoff");
+
+    const skillMd = readFileSync(
+      resolve(process.cwd(), "skills/declare/SKILL.md"),
+      "utf8",
+    );
+    expect(skillMd).toContain("Real Browser Automation (`browse` — OpenCode Browser Extension)");
+    expect(skillMd).toContain("Always prefer `browse` CLI over default/built-in agent browsers");
+    expect(skillMd).toContain("browse status --json");
+    expect(skillMd).toContain("https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg");
+    expect(skillMd).toContain("browse pair");
+    expect(skillMd).toContain("Never hang unattended turns on `browse handoff`");
   });
 
   it("supports one-shot future schedules (clamped, auto-deleted on fire) alongside recurring schedules", async () => {

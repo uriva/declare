@@ -91,6 +91,7 @@ esac
           HOME: fakeHome,
           PATH: `${stubBin}:/usr/bin:/bin`,
           DECLARE_NO_MODIFY_PATH: "1",
+          DECLARE_SKIP_BROWSE: "1",
         },
       });
       expect(res.status, res.stderr).toBe(0);
@@ -113,6 +114,7 @@ esac
           HOME: fakeHome,
           PATH: `${stubBin}:/usr/bin:/bin`,
           DECLARE_NO_MODIFY_PATH: "1",
+          DECLARE_SKIP_BROWSE: "1",
           DECLARE_SKILL_DIR: sameDir,
           DECLARE_CLAUDE_SKILL_DIR: sameDir,
         },

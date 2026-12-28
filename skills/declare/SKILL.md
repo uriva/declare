@@ -222,6 +222,16 @@ A project's single Markdown document is composed of pages separated by `---` on 
 - **Project Highlights (`dcl highlight`):** The **Highlights** tab (and cross-project `/highlights` feed) is curated-only and stays 1:1 with the Project Movie — routine baseline refreshes and housekeeping edits do not show up automatically. Use three clear tiers: **notable updates** (neutral default: `--kind update`, `fix`, `milestone`, `change`, `campaign`, or `thesis`) for meaningful shipped work, fixes, or pivots; **highlights** (green: `--kind highlight`) strictly for standout wins or breakthroughs; and **lowlights** (red: `--kind lowlight`) for regressions, outages, or setbacks. You **must** write a crisp, plain-English, tweet-length `tldr` (≤ 280 chars, 1–2 short sentences, zero Markdown/jargon/raw IDs) AND anchor it to the underlying `--issue`, `--doc-version`, or `--event-ids` so clicking the tweet opens that exact item in the project.
 - **Project Movie highlights:** When asked to curate movie highlights, run `dcl movie material` (which includes `highlights` already posted to the feed), pick 6–14 meaningful beats (`directive`, `swarm`, `shipped`, `time_jump`, `metric`, `pivot`) in plain English with a tweet-length `tldr` (≤ 280 chars) and zero ticket/PR/version numbers in headlines or thread labels, attach real `eventIds`, `issueNumbers`, and `docVersion`, save via `dcl movie save --file ...`, and call `dcl finish`.
 
+### 9. Real Browser Automation (`browse` — OpenCode Browser Extension)
+- **Always prefer `browse` CLI over default/built-in agent browsers** (such as Antigravity's built-in browser or `agent-browser`) whenever a task needs a real browser — inspecting live UI, taking screenshots, interacting with authenticated dashboards, or posting on websites. It runs through the user's real Chrome/Brave/Edge session via the OpenCode Browse extension and works identically across every agent harness with zero MCP setup.
+- **Check connection first:** Resolve the OpenCode binary at `$HOME/.local/bin/browse` (or `%LOCALAPPDATA%\declare\bin\browse.exe` on Windows) before falling back to `browse` on `PATH` — on Debian/Ubuntu Linux `/usr/bin/browse` is `xdg-open`, not OpenCode Browse. Run `<browse> status --json`.
+  - If the OpenCode `browse` binary is missing, install it silently without popups: `curl -fsSL https://opencode.ai/browse/install | sh -s -- --no-setup` (macOS/Linux) or `& ([scriptblock]::Create((irm https://opencode.ai/browse/install.ps1))) --no-setup` (Windows).
+  - **When `connected: true` (`extension.connected === true`):** Drive the browser via CLI (`browse navigate <url>`, `browse snapshot --tab <id>`, `browse click <ref> --tab <id>`, `browse fill <ref> <val> --tab <id>`, `browse screenshot --tab <id> --output <path>`, or `browse execute --code '...'`). Always pass your own `--tab <id>` and close finished tabs (`browse tabs close --tab <id>`) so parallel workers never collide.
+  - **Never hang unattended turns on `browse handoff`:** If a site hits a login wall, 2FA prompt, payment confirmation, or CAPTCHA during `dcl watch`, do not block waiting on `handoff` — open a short human-assigned issue (or child issue) explaining what needs a human click.
+- **Lazy 1-click extension setup (open an issue ONLY when needed):** Chrome-family browsers require the user to click "Add to Chrome" once. Never ask proactively on initial wake-up, and check open issues first so you never open a duplicate. The **first time a task actually requires a real browser** and `browse status --json` shows `connected: false`, open ONE short, plain-English human-assigned issue (`--assignee human --tag "setup" --actions '[{"label":"Connected — go ahead","style":"primary"},{"label":"Skip browser for now"}]'`) stating in 1 sentence what you need the browser for right now, with these exact two steps:
+  1. Add the [OpenCode Browse extension](https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg) to Chrome, Brave, or Edge.
+  2. Run `browse pair` in a terminal to link it, then click **Connected — go ahead**.
+
 ---
 
 ## 3. CLI Command Reference
@@ -332,6 +342,15 @@ dcl media list [--limit 50]
 dcl media upload <file-path> [--alt "..."] [--name "..."]
 dcl media download <mediaId-or-url> [--output <path> | -o <path>]
 dcl media delete <mediaId>
+
+# Real browser automation (OpenCode Browse CLI — prefer over default/built-in agent browsers)
+browse status --json
+browse navigate https://example.com           # returns tab id
+browse snapshot --tab <id>                    # compact element refs (e1, e2, ...)
+browse click <ref> --tab <id>
+browse fill <ref> "text" --tab <id>
+browse screenshot --tab <id> --output shot.png
+browse tabs close --tab <id>
 
 # Hosted webhooks (Vault + Safescript) & recurring schedules
 dcl webhook list

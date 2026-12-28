@@ -1692,12 +1692,48 @@ if ! has_bun; then
   fi
 fi
 
+find_browse() {
+  if [ -x "\$BIN_DIR/browse" ]; then printf '%s' "\$BIN_DIR/browse"; return 0; fi
+  if [ -x "\$HOME/.local/bin/browse" ]; then printf '%s' "\$HOME/.local/bin/browse"; return 0; fi
+  if [ -n "\${OPENCODE_BROWSER_HOME:-}" ] && [ -x "\$OPENCODE_BROWSER_HOME/bin/browse" ]; then
+    printf '%s' "\$OPENCODE_BROWSER_HOME/bin/browse"; return 0
+  fi
+  if command -v browse >/dev/null 2>&1; then
+    FOUND_BROWSE="\$(command -v browse)"
+    case "\$FOUND_BROWSE" in
+      /usr/bin/browse|/bin/browse) ;;
+      *)
+        if [ ! -L "\$FOUND_BROWSE" ] || ! readlink "\$FOUND_BROWSE" 2>/dev/null | grep -Eq 'xdg-open|run-mailcap'; then
+          printf '%s' "\$FOUND_BROWSE"; return 0
+        fi
+        ;;
+    esac
+  fi
+  return 1
+}
+
+if [ "\${DECLARE_SKIP_BROWSE:-0}" != "1" ] && ! find_browse >/dev/null 2>&1; then
+  echo ""
+  echo "Installing browse CLI (https://opencode.ai/browse) for browser tasks ..."
+  BROWSE_INSTALL_SCRIPT="\$SHARE_DIR/.browse-install.\$\$.sh"
+  if curl -fsSL "\${DECLARE_BROWSE_INSTALL_URL:-https://opencode.ai/browse/install}" -o "\$BROWSE_INSTALL_SCRIPT" && XDG_BIN_HOME="\$BIN_DIR" sh "\$BROWSE_INSTALL_SCRIPT" --no-setup; then
+    rm -f "\$BROWSE_INSTALL_SCRIPT"
+  else
+    rm -f "\$BROWSE_INSTALL_SCRIPT"
+    echo "Note: could not install browse automatically (optional — Claire can set it up later if needed)." >&2
+  fi
+fi
+
 echo ""
 echo "Installed:"
-${installedVersionLine}echo "  CLI:   \$BIN_DIR/dcl"
-echo "  Skill: \$SKILL_DIR/SKILL.md"
+${installedVersionLine}echo "  CLI:     \$BIN_DIR/dcl"
+echo "  Skill:   \$SKILL_DIR/SKILL.md"
 if [ "\$CLAUDE_SKILL_DIR" != "\$SKILL_DIR" ]; then
-  echo "         \$CLAUDE_SKILL_DIR/SKILL.md"
+  echo "           \$CLAUDE_SKILL_DIR/SKILL.md"
+fi
+INSTALLED_BROWSE="\$(find_browse 2>/dev/null || true)"
+if [ -n "\$INSTALLED_BROWSE" ]; then
+  echo "  Browser: \$INSTALLED_BROWSE"
 fi
 
 case ":\${PATH:-}:" in
@@ -1843,6 +1879,30 @@ if (-not (Test-HasBun)) {
   }
 }
 
+$BrowseExePath = Join-Path $BinDir "browse.exe"
+function Test-HasBrowse {
+  if (Get-Command browse -ErrorAction SilentlyContinue) { return $true }
+  if (Test-Path $BrowseExePath) { return $true }
+  if (Test-Path (Join-Path $env:USERPROFILE ".local\\bin\\browse.exe")) { return $true }
+  return $false
+}
+
+if (($env:DECLARE_SKIP_BROWSE -ne "1") -and (-not (Test-HasBrowse))) {
+  Write-Host ""
+  Write-Host "Installing browse CLI (https://opencode.ai/browse) for browser tasks ..."
+  $PrevXdgBinHome = $env:XDG_BIN_HOME
+  try {
+    $env:XDG_BIN_HOME = $BinDir
+    $BrowseInstallUrl = if ($env:DECLARE_BROWSE_INSTALL_URL) { $env:DECLARE_BROWSE_INSTALL_URL } else { "https://opencode.ai/browse/install.ps1" }
+    $BrowseScript = Invoke-RestMethod -UseBasicParsing -Uri $BrowseInstallUrl
+    & ([scriptblock]::Create($BrowseScript)) --no-setup
+  } catch {
+    Write-Warning "Could not install browse automatically (optional - Claire can set it up later if needed)."
+  } finally {
+    $env:XDG_BIN_HOME = $PrevXdgBinHome
+  }
+}
+
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $PathEntries = if ($UserPath) { $UserPath.Split(";") | Where-Object { $_ -ne "" } } else { @() }
 if (-not ($PathEntries -contains $BinDir)) {
@@ -1856,10 +1916,17 @@ if (-not (($env:Path -split ";") -contains $BinDir)) {
 
 Write-Host ""
 Write-Host "Installed:"
-${installedVersionLine}Write-Host "  CLI:   $ShimPath"
-Write-Host "  Skill: $(Join-Path $SkillDir 'SKILL.md')"
+${installedVersionLine}Write-Host "  CLI:     $ShimPath"
+Write-Host "  Skill:   $(Join-Path $SkillDir 'SKILL.md')"
 if ($ClaudeSkillDir -ne $SkillDir) {
-  Write-Host "         $(Join-Path $ClaudeSkillDir 'SKILL.md')"
+  Write-Host "           $(Join-Path $ClaudeSkillDir 'SKILL.md')"
+}
+if (Test-Path $BrowseExePath) {
+  Write-Host "  Browser: $BrowseExePath"
+} elseif (Test-Path (Join-Path $env:USERPROFILE ".local\\bin\\browse.exe")) {
+  Write-Host "  Browser: $(Join-Path $env:USERPROFILE '.local\bin\browse.exe')"
+} elseif (Get-Command browse -ErrorAction SilentlyContinue) {
+  Write-Host "  Browser: $((Get-Command browse).Source)"
 }
 
 Write-Host ""
