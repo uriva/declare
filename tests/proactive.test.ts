@@ -7,7 +7,11 @@ import { claimProjectWatcher } from "../worker/lib/controlPlane";
 import { sha256Hex } from "../worker/lib/crypto";
 import {
   detectWidgetStagnation,
+  EMPTY_PIPELINE_COOLDOWN_MS,
+  EMPTY_PIPELINE_IDLE_THRESHOLD_MS,
   evaluateProjectProactiveChecks,
+  hasDocGoalOrFocus,
+  isProactiveOptedOut,
   parseDocDailyTokenBudget,
   runProactiveChecks,
   SWARM_STALL_BACKOFF_MS,
@@ -309,7 +313,10 @@ describe("anti-waste proactive engine (proactive.ts)", () => {
     expect(second.fired).toEqual([]);
   });
 
-  it("blocks explore.empty_pipeline when an experiment is open, and fires when idle >24h with 0 experiments", async () => {
+  it("blocks explore.empty_pipeline when an experiment is open, respects 12h idle + 72h cooldown, and supports doc # Goals / ## Focus fallback", async () => {
+    expect(EMPTY_PIPELINE_IDLE_THRESHOLD_MS).toBe(12 * 3600_000);
+    expect(EMPTY_PIPELINE_COOLDOWN_MS).toBe(72 * 3600_000);
+
     const { db } = createSqliteD1();
     const env = makeEnv(db);
     const t0 = Date.now();
@@ -359,21 +366,258 @@ describe("anti-waste proactive engine (proactive.ts)", () => {
     const blocked = await evaluateProjectProactiveChecks(env, project, t0);
     expect(blocked.fired).toEqual([]);
 
-    // Close experiment -> backdate events >24h -> explore.empty_pipeline fires
+    // Close experiment, idle only 6h (< 12h threshold) -> still suppressed
     await recordExperimentVerdict(db, {
       projectId: project.id,
       issueId: exp.issue.id,
       verdict: "kill",
       learning: "Did not work",
-      now: t0 - 30 * 3600_000,
+      now: t0 - 6 * 3600_000,
     });
     await db
       .prepare("UPDATE events SET timestamp = ? WHERE project_id = ?")
-      .bind(t0 - 30 * 3600_000, project.id)
+      .bind(t0 - 6 * 3600_000, project.id)
+      .run();
+    const tooRecent = await evaluateProjectProactiveChecks(env, project, t0);
+    expect(tooRecent.fired).toEqual([]);
+
+    // Idle 13h (>= 12h threshold) -> explore.empty_pipeline fires!
+    await db
+      .prepare("UPDATE events SET timestamp = ? WHERE project_id = ?")
+      .bind(t0 - 13 * 3600_000, project.id)
       .run();
 
     const fired = await evaluateProjectProactiveChecks(env, project, t0);
     expect(fired.fired).toEqual(["explore.empty_pipeline"]);
+
+    const wake = (await db
+      .prepare("SELECT summary, payload_json FROM wake_events WHERE project_id = ? ORDER BY id DESC LIMIT 1")
+      .bind(project.id)
+      .first()) as { summary: string; payload_json: string };
+    expect(wake.summary).toContain("idle >=12h");
+    expect(wake.payload_json).not.toContain("Autonomous Experiment Guardrails");
+
+    // Strict 72h cooldown suppresses repeat firing even after acking + 24h idle
+    await db
+      .prepare("UPDATE project_agent_state SET acked_event_id = 999 WHERE project_id = ?")
+      .bind(project.id)
+      .run();
+    const tCooldown = t0 + 24 * 3600_000;
+    await claimProjectWatcher(db, {
+      projectId: project.id,
+      watcherId: "w-1",
+      now: tCooldown,
+    });
+    const inCooldown = await evaluateProjectProactiveChecks(env, project, tCooldown);
+    expect(inCooldown.fired).toEqual([]);
+
+    // Doc-goal fallback: existing project with 0 open goal issues + ## Focus in doc fires after 12h idle
+    const { project: docOnlyProj } = await createProject(db, {
+      name: "Doc Focus Only",
+      ownerEmail: "owner@example.com",
+      initialContent: "# Doc Focus Only\n\nLive in production.\n\n## Focus\n- Lift onboarding completion to 40%\n",
+    });
+    await db
+      .prepare("UPDATE events SET timestamp = ? WHERE project_id = ?")
+      .bind(t0 - 14 * 3600_000, docOnlyProj.id)
+      .run();
+    await claimProjectWatcher(db, {
+      projectId: docOnlyProj.id,
+      watcherId: "w-1",
+      now: t0,
+    });
+    const docFired = await evaluateProjectProactiveChecks(env, docOnlyProj, t0);
+    expect(docFired.fired).toEqual(["explore.empty_pipeline"]);
+    const docWake = (await db
+      .prepare("SELECT payload_json FROM wake_events WHERE project_id = ? ORDER BY id DESC LIMIT 1")
+      .bind(docOnlyProj.id)
+      .first()) as { payload_json: string };
+    expect(JSON.parse(docWake.payload_json).goalSource).toBe("doc");
+
+    // Starter doc with neither open goal issues nor # Goals / ## Focus does NOT fire
+    const { project: emptyDocProj } = await createProject(db, {
+      name: "Blank Scratchpad",
+      ownerEmail: "owner@example.com",
+      initialContent: "# Blank Scratchpad\nJust parked notes.\n",
+    });
+    await db
+      .prepare("UPDATE events SET timestamp = ? WHERE project_id = ?")
+      .bind(t0 - 48 * 3600_000, emptyDocProj.id)
+      .run();
+    await claimProjectWatcher(db, {
+      projectId: emptyDocProj.id,
+      watcherId: "w-1",
+      now: t0,
+    });
+    const noGoalRes = await evaluateProjectProactiveChecks(env, emptyDocProj, t0);
+    expect(noGoalRes.fired).toEqual([]);
+  });
+
+  it("detects opt-out directives and doc Goals/Focus sections accurately", () => {
+    expect(isProactiveOptedOut("# Constraints\n- Pause proactive wakes until Q2")).toBe(true);
+    expect(isProactiveOptedOut("# Constraints\nStop proactive experiments")).toBe(true);
+    expect(isProactiveOptedOut("# Constraints\nNo autonomous experiments")).toBe(true);
+    expect(isProactiveOptedOut("# Constraints\nDisable proactive wakes")).toBe(true);
+    expect(isProactiveOptedOut("# Constraints\nOpt out of proactive")).toBe(true);
+    expect(isProactiveOptedOut("# Constraints\nProactive: off")).toBe(true);
+    expect(isProactiveOptedOut("# Strategy\nDefault-proactive, opt-out autonomy.\n")).toBe(false);
+    expect(isProactiveOptedOut("# Goals\n```widget\n// pause proactive\n```\n")).toBe(false);
+    expect(isProactiveOptedOut(null)).toBe(false);
+
+    expect(hasDocGoalOrFocus("# Goals\nReach 100 users.")).toBe(true);
+    expect(hasDocGoalOrFocus("# My App\n\n## Focus\n- Grow signups\n")).toBe(true);
+    expect(hasDocGoalOrFocus("# My App\n\n---\n\n# Goals\n\n## Q1\nHit $5k MRR\n")).toBe(true);
+    expect(hasDocGoalOrFocus("# Goals\n\n---\n\n# Basics\nSome facts\n")).toBe(false);
+    expect(hasDocGoalOrFocus("# My App\n\n```md\n## Focus\nFake\n```\n")).toBe(false);
+    expect(hasDocGoalOrFocus("# My App\nJust notes.\n")).toBe(false);
+  });
+
+  it("suppresses goal.stagnant, explore.empty_pipeline, and model.stale_bet when opted out, while still allowing swarm.stall", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const t0 = Date.now();
+
+    const widgetCode = `// title: Signups\nmain = () => { return { value: "5" } }`;
+    const modelCode = `-- title: Funnel Model\ntheorem goal : True := by trivial`;
+    const { project } = await createProject(db, {
+      name: "Opted Out Proj",
+      ownerEmail: "owner@example.com",
+      initialContent: [
+        "# Opted Out Proj",
+        "",
+        "## Focus",
+        "- Grow signups",
+        "",
+        "```widget",
+        widgetCode,
+        "```",
+        "",
+        "---",
+        "",
+        "# Constraints",
+        "- Pause proactive wakes for now.",
+        "",
+        "---",
+        "",
+        "# Strategy",
+        "```model",
+        modelCode,
+        "```",
+      ].join("\n"),
+    });
+
+    const widgetHash = await sha256Hex(widgetCode);
+    const flatSeries = Array.from({ length: 14 }, (_, i) => ({
+      date: `2026-12-${String(i + 1).padStart(2, "0")}`,
+      value: 5,
+    }));
+    await db
+      .prepare(
+        `INSERT INTO widget_cache (project_id, code_hash, result_json, fetched_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .bind(project.id, widgetHash, JSON.stringify({ title: "Signups", value: "5", series: flatSeries }), t0)
+      .run();
+
+    const modelHash = await sha256Hex(modelCode);
+    await db
+      .prepare(
+        `INSERT INTO model_cache (project_id, code_hash, facts_hash, input_hash, lean_toolchain, verify_status, result_json, verified_at)
+         VALUES (?, ?, 'f', 'i', 'lean4', 'verified', ?, ?)`,
+      )
+      .bind(
+        project.id,
+        modelHash,
+        JSON.stringify({
+          title: "Funnel Model",
+          summary: "Untested",
+          audit: {
+            rootId: "goal",
+            altRootId: null,
+            summaryStatus: "conditional_on_assumptions",
+            rootUsesSorry: false,
+            openGaps: [],
+            openGapCount: 0,
+            bets: ["b1"],
+            betCount: 1,
+            diagnoses: [],
+            diagnosisCount: 0,
+            unregisteredAxioms: [],
+            liveVerifiedCount: 0,
+            provedCount: 1,
+            errorCount: 0,
+            leanToolchain: "lean4",
+          },
+          nodes: [
+            {
+              id: "b1",
+              shortName: "b1",
+              kind: "bet",
+              title: "Risky bet",
+              detail: "Untested",
+              issue: null,
+              widget: null,
+              observed: null,
+              target: "10%",
+              risk: "high",
+              status: "untested_bet",
+              isAxiom: true,
+              usesSorry: false,
+              transitiveAxioms: [],
+              children: [],
+              leanType: "Prop",
+              leanSource: "axiom b1 : Prop",
+            },
+          ],
+          diagnostics: [],
+          boundWidgets: [],
+          factCount: 0,
+          factsHash: "h",
+          verifiedAt: t0 - 10 * 24 * 3600_000,
+          cached: true,
+        }),
+        t0 - 10 * 24 * 3600_000,
+      )
+      .run();
+
+    await openIssue(db, {
+      project,
+      actor: "owner@example.com",
+      title: "Unmet Goal",
+      body: "Stuck",
+      kind: "goal_blocker",
+      assigneeType: "bot",
+    });
+    await db
+      .prepare("UPDATE events SET timestamp = ? WHERE project_id = ?")
+      .bind(t0 - 48 * 3600_000, project.id)
+      .run();
+    await claimProjectWatcher(db, {
+      projectId: project.id,
+      watcherId: "w-1",
+      now: t0,
+    });
+
+    // Opt-out suppresses goal.stagnant, explore.empty_pipeline, and model.stale_bet
+    const suppressed = await evaluateProjectProactiveChecks(env, project, t0);
+    expect(suppressed.skippedReason).toBe("proactive_opted_out");
+    expect(suppressed.fired).toEqual([]);
+
+    // swarm.stall MUST still fire even when proactive exploration is opted out
+    await createProjectAgents(db, {
+      projectId: project.id,
+      name: "verifier",
+      role: "verifier",
+      brief: "Verify fix",
+      now: t0 - SWARM_STALL_MENTION_GRACE_MS - 60_000,
+    });
+    await db
+      .prepare("UPDATE project_agent_state SET acked_event_id = 100 WHERE project_id = ?")
+      .bind(project.id)
+      .run();
+
+    const stallRes = await evaluateProjectProactiveChecks(env, project, t0);
+    expect(stallRes.fired).toEqual(["swarm.stall"]);
   });
 
   it("handles swarm.stall unanswered @mentions (re-ping once, escalate on repeat, auto-silence on [done]) and quota alerts", async () => {

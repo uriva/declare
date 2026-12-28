@@ -26,7 +26,7 @@ export const PROACTIVE_WATCHER_ONLINE_WINDOW_MS = 120_000;
 export const PROACTIVE_BUDGET_HEADROOM_RATIO = 0.8;
 export const GOAL_STAGNANT_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
 export const EMPTY_PIPELINE_COOLDOWN_MS = 72 * 60 * 60_000;
-export const EMPTY_PIPELINE_IDLE_THRESHOLD_MS = 24 * 60 * 60_000;
+export const EMPTY_PIPELINE_IDLE_THRESHOLD_MS = 12 * 60 * 60_000;
 export const MODEL_STALE_BET_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
 export const MODEL_STALE_AGE_MS = 7 * 24 * 60 * 60_000;
 export const SWARM_STALL_MENTION_GRACE_MS = 4 * 60_000;
@@ -77,6 +77,79 @@ export const parseDocDailyTokenBudget = (docContent: string | null | undefined):
     return Math.round(base * mult);
   }
   return null;
+};
+
+const stripFencedCodeBlocks = (docContent: string): string =>
+  docContent
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/~~~[\s\S]*?~~~/g, "");
+
+const PROACTIVE_OPT_OUT_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:pause|stop|disable|halt|turn\s+off|opt[- ]?out(?:\s+of)?)\s+(?:all\s+)?proactive(?:\s+(?:wakes?|checks?|experiments?|mode|autonomy))?\b/i,
+  /\bno\s+(?:autonomous|proactive)\s+(?:experiments?|wakes?|checks?|runs?|launches?)\b/i,
+  /\b(?:do\s+not|don't)\s+(?:run|launch|start|wake\s+for)\s+(?:autonomous|proactive)\s+(?:experiments?|wakes?|tests?)\b/i,
+  /\bproactive(?:\s+(?:wakes?|checks?|experiments?|mode|autonomy))?\s*[:=]\s*(?:off|false|disabled|paused|none|no)\b/i,
+];
+
+/**
+ * Returns true when the project document (typically `# Constraints`) contains an
+ * explicit user opt-out directive for proactive wakes / autonomous experiments.
+ */
+export const isProactiveOptedOut = (docMarkdown: string | null | undefined): boolean => {
+  if (!docMarkdown || !docMarkdown.trim()) return false;
+  const cleaned = stripFencedCodeBlocks(docMarkdown);
+  return PROACTIVE_OPT_OUT_PATTERNS.some((re) => re.test(cleaned));
+};
+
+/**
+ * Returns true when the project document defines a non-empty `# Goals` or `## Focus`
+ * section (outside fenced code blocks), allowing `explore.empty_pipeline` to work on
+ * existing projects even before any `goal_blocker` issue is opened.
+ */
+export const hasDocGoalOrFocus = (docMarkdown: string | null | undefined): boolean => {
+  if (!docMarkdown || !docMarkdown.trim()) return false;
+  const lines = docMarkdown.replace(/\r\n/g, "\n").split("\n");
+  let activeFence: { char: string; len: number } | null = null;
+  let sectionLevel: number | null = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const char = fenceMatch[1][0];
+      const len = fenceMatch[1].length;
+      if (!activeFence) {
+        activeFence = { char, len };
+      } else if (activeFence.char === char && len >= activeFence.len) {
+        activeFence = null;
+      }
+      continue;
+    }
+    if (activeFence) continue;
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      sectionLevel = null;
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const title = headingMatch[2].trim();
+      if (level <= 3 && /^(?:goals?|focus)\b/i.test(title)) {
+        sectionLevel = level;
+      } else if (sectionLevel !== null && level <= sectionLevel) {
+        sectionLevel = null;
+      }
+      continue;
+    }
+
+    if (sectionLevel !== null && trimmed.length > 0) {
+      return true;
+    }
+  }
+
+  return false;
 };
 
 export interface ProactiveCooldownRecord {
@@ -358,11 +431,18 @@ export const evaluateProjectProactiveChecks = async (
     .filter((e): e is ExperimentSpec => e !== null);
 
   // Check 4 first: swarm.stall (unanswered @mention >4m or quota-parked worker)
+  // Always allowed even when proactive exploration is opted out.
   const stallFired = await checkSwarmStall(env, project, agents, now);
   if (stallFired) {
     fired.push("swarm.stall");
     // Fire at most 1 proactive wake per cron cycle per project to prevent wake bursts
     return { projectId: project.id, fired };
+  }
+
+  // Opt-out gate: explicit user directive in # Constraints / doc suppresses proactive
+  // exploration wakes (goal.stagnant, explore.empty_pipeline, model.stale_bet).
+  if (isProactiveOptedOut(latestDoc?.content)) {
+    return { projectId: project.id, skippedReason: "proactive_opted_out", fired };
   }
 
   // Check 1: goal.stagnant (7d cooldown per widget)
@@ -380,9 +460,10 @@ export const evaluateProjectProactiveChecks = async (
     }
   }
 
-  // Check 2: explore.empty_pipeline (72h cooldown; >=1 unmet goal, 0 open experiments, idle >24h)
-  if (openGoalIssues.length > 0 && openExperiments.length === 0) {
-    const emptyFired = await checkEmptyPipeline(env, project, openGoalIssues, now);
+  // Check 2: explore.empty_pipeline (72h cooldown; open goal issue OR # Goals / ## Focus in doc, 0 open experiments, idle >=12h)
+  const hasDocGoals = hasDocGoalOrFocus(latestDoc?.content);
+  if (openExperiments.length === 0 && (openGoalIssues.length > 0 || hasDocGoals)) {
+    const emptyFired = await checkEmptyPipeline(env, project, openGoalIssues, hasDocGoals, now);
     if (emptyFired) {
       fired.push("explore.empty_pipeline");
       return { projectId: project.id, fired };
@@ -643,6 +724,7 @@ const checkEmptyPipeline = async (
   env: Env,
   project: Project,
   openGoalIssues: Array<{ number: number; title: string }>,
+  hasDocGoals: boolean,
   now: number,
 ): Promise<boolean> => {
   const prev = await getProactiveState(env.DB, project.id, "explore.empty_pipeline", "project");
@@ -669,12 +751,14 @@ const checkEmptyPipeline = async (
     return false;
   }
 
+  const goalSource = openGoalIssues.length > 0 ? "issues" : hasDocGoals ? "doc" : "none";
+
   await recordProactiveFire(env.DB, {
     projectId: project.id,
     kind: "explore.empty_pipeline",
     targetKey: "project",
     cooldownMs: EMPTY_PIPELINE_COOLDOWN_MS,
-    metadata: { openGoalCount: openGoalIssues.length, lastActivityAt },
+    metadata: { openGoalCount: openGoalIssues.length, goalSource, lastActivityAt },
     now,
   });
 
@@ -683,16 +767,27 @@ const checkEmptyPipeline = async (
     .map((g) => `#${g.number} "${g.title}"`)
     .join(", ");
 
+  const reason =
+    openGoalIssues.length > 0
+      ? `No active experiments for ${openGoalIssues.length} open Goal issue(s) (idle >=12h)`
+      : `No active experiments for project Goals / Focus (idle >=12h)`;
+
+  const contextLine =
+    openGoalIssues.length > 0
+      ? `This project has ${openGoalIssues.length} open Goal issue(s) (${sampleGoals}), 0 active \`kind='experiment'\` issues, and has been idle for >=12h.`
+      : `This project defines Goals / Focus in its living document, has 0 active \`kind='experiment'\` issues, and has been idle for >=12h.`;
+
   await wakeProjectAgents(env, project, {
     kind: "explore.empty_pipeline",
-    reason: `No active experiments for ${openGoalIssues.length} open Goal issue(s) (idle >24h)`,
+    reason,
     eventMetadata: {
       openGoalCount: openGoalIssues.length,
+      goalSource,
       lastActivityAt,
     },
     taskDescription: [
-      `This project has ${openGoalIssues.length} open Goal issue(s) (${sampleGoals}), 0 active \`kind='experiment'\` issues, and has been idle for >24h.`,
-      "Identify the single highest-leverage bottleneck blocking the Goal and launch 1 concrete, falsifiable `experiment` issue (`dcl issue open --kind experiment ...`) within `# Autonomous Experiment Guardrails` (or propose 1 crisp gated bet if outside guardrails).",
+      contextLine,
+      'Identify the single highest-leverage bottleneck blocking the Goal and launch 1 concrete, falsifiable `experiment` issue (`dcl issue open --kind experiment ...`). Default-proactive, opt-out autonomy applies with zero user setup: auto-launch low-blast-radius, reversible, $0-spend tests (`--blast-radius auto`), or propose 1 crisp higher-risk/brand-facing/pricing/paid-spend test (`--blast-radius gated`) with 1-click quick-reply buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less").',
     ].join("\n"),
   });
   return true;

@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildExperimentPayload,
@@ -130,6 +132,11 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     const empty = buildWakePrompt("prj_1", [mkWake(2, "explore.empty_pipeline", "0 active experiments")]);
     expect(empty).toContain("EMPTY EXPERIMENT PIPELINE");
     expect(empty).toContain("dcl issue open --kind experiment");
+    expect(empty).toContain("Default-proactive, opt-out");
+    expect(empty).toContain("Approve & run");
+    expect(empty).toContain("Run similar tests on your own");
+    expect(empty).toContain("Slow down / do less");
+    expect(empty).not.toContain("Autonomous Experiment Guardrails");
 
     const staleBet = buildWakePrompt("prj_1", [mkWake(3, "model.stale_bet", "Untested bet")]);
     expect(staleBet).toContain("STALE STRATEGY BET");
@@ -148,6 +155,37 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).toContain("ONLY defer with `--wait-hours`");
     expect(prompt).toContain('never self-hibernate when no numeric cap is set');
     expect(prompt).not.toContain("while waiting for an unset budget confirmation");
+  });
+
+  it("embeds default-proactive opt-out autonomy and Status Page vs. Knowledge Base rules in buildWakePrompt and SKILL.md", () => {
+    const prompt = buildWakePrompt("prj_1", [mkWake(12, "manual.ping", "Check in")]);
+    expect(prompt).toContain("Default-proactive, opt-out autonomy");
+    expect(prompt).toContain("zero user setup");
+    expect(prompt).toContain("--blast-radius auto");
+    expect(prompt).toContain("--blast-radius gated");
+    expect(prompt).toContain("Approve & run");
+    expect(prompt).toContain("Run similar tests on your own");
+    expect(prompt).toContain("Slow down / do less");
+    expect(prompt).toContain("ask before doing X");
+    expect(prompt).not.toContain("Autonomous Experiment Guardrails");
+
+    expect(prompt).toContain("Status Page");
+    expect(prompt).toContain("## Focus");
+    expect(prompt).toContain("## Key Metrics");
+    expect(prompt).toContain("## Important to Know");
+    expect(prompt).toContain("Never clutter the Status Page with wiki links");
+    expect(prompt).toContain("internal Knowledge Base");
+
+    const skillMd = readFileSync(resolve(process.cwd(), "skills/declare/SKILL.md"), "utf8");
+    expect(skillMd).not.toContain("Autonomous Experiment Guardrails");
+    expect(skillMd).toContain("Default-proactive, opt-out autonomy");
+    expect(skillMd).toContain("Approve & run");
+    expect(skillMd).toContain("Run similar tests on your own");
+    expect(skillMd).toContain("Slow down / do less");
+    expect(skillMd).toContain("Status Page");
+    expect(skillMd).toContain("## Important to Know");
+    expect(skillMd).toContain("Never clutter the Status Page with wiki links");
+    expect(skillMd).toContain("internal Knowledge Base");
   });
 
   it("tailors prompt for worker roles with warmContext and forbids dcl finish", () => {

@@ -2,10 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   ChevronDown,
+  ChevronRight,
+  Clock,
   FileAudio,
   FileText,
   Film,
+  FlaskConical,
   History,
   MessageSquare,
   Send,
@@ -25,8 +29,10 @@ import {
   parseDocGraph,
   resolveDocPage,
   searchDocGraph,
+  type DocGraph,
   type DocPage,
 } from "../lib/docGraph";
+import { detectTextDirection } from "../lib/bidi";
 import {
   formatFullTimestamp,
   formatTimestamp,
@@ -44,6 +50,34 @@ import { MediaAttachButton } from "./MediaAttachButton";
 import { NextWakeupBadge } from "./NextWakeupBadge";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 import { VoiceInputButton } from "./VoiceInputButton";
+
+export const getActiveExperiments = (issues: Issue[]): Issue[] =>
+  issues
+    .filter((i) => i.status === "open" && i.kind === "experiment")
+    .sort((a, b) => {
+      const evalA = a.experiment?.evalAt ?? Number.POSITIVE_INFINITY;
+      const evalB = b.experiment?.evalAt ?? Number.POSITIVE_INFINITY;
+      if (evalA !== evalB) return evalA - evalB;
+      return b.updatedAt - a.updatedAt;
+    });
+
+export const formatExperimentEvalCountdown = (
+  evalAt: number,
+  now: number,
+): string => {
+  const diffMs = evalAt - now;
+  if (diffMs <= 0) return "Eval due";
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `Eval in ${Math.max(1, mins)}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return `Eval in ${hours}h ${mins % 60}m`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `Eval in ${days}d ${remHours}h` : `Eval in ${days}d`;
+};
+
+export const getKnowledgeBaseSubPages = (graph: DocGraph): DocPage[] =>
+  graph.pages.filter((p) => !p.isHome);
 
 interface DocumentPaneProps {
   projectId: string;
@@ -99,12 +133,17 @@ export const DocumentPane = ({
     () => issues.filter((i) => i.status === "open"),
     [issues],
   );
+  const activeExperiments = useMemo(
+    () => getActiveExperiments(issues),
+    [issues],
+  );
   const graph = useMemo(
     () => parseDocGraph(latestContent, openIssues),
     [latestContent, openIssues],
   );
+  const subPages = useMemo(() => getKnowledgeBaseSubPages(graph), [graph]);
 
-  const [showPagesMenu, setShowPagesMenu] = useState(false);
+  const [showKnowledgeBase, setShowKnowledgeBase] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [selectedVerIdx, setSelectedVerIdx] = useState(0);
@@ -114,7 +153,6 @@ export const DocumentPane = ({
   const [chatError, setChatError] = useState<string | null>(null);
   const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const viewScrollRef = useRef<HTMLDivElement | null>(null);
-  const pagesMenuRef = useRef<HTMLDivElement | null>(null);
 
   const {
     isUploading,
@@ -138,7 +176,7 @@ export const DocumentPane = ({
   );
 
   useEffect(() => {
-    setShowPagesMenu(false);
+    setShowKnowledgeBase(false);
     setSearchQuery("");
     setChatInput("");
     setChatAttachments([]);
@@ -161,27 +199,6 @@ export const DocumentPane = ({
     });
     return () => cancelAnimationFrame(raf);
   }, [projectId, showStarterChatComposer]);
-
-  useEffect(() => {
-    if (!showPagesMenu) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (
-        pagesMenuRef.current &&
-        !pagesMenuRef.current.contains(e.target as Node)
-      ) {
-        setShowPagesMenu(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowPagesMenu(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [showPagesMenu]);
 
   const closeHistory = () => {
     setShowHistory(false);
@@ -212,7 +229,7 @@ export const DocumentPane = ({
 
   const navigateToPage = (page: DocPage, push = true) => {
     setSearchQuery("");
-    setShowPagesMenu(false);
+    setShowKnowledgeBase(false);
     onSelectPageId?.(page.isHome ? null : page.id, push);
   };
 
@@ -269,70 +286,12 @@ export const DocumentPane = ({
               value={searchQuery}
               onChange={setSearchQuery}
               placeholder="Search… (/)"
-              ariaLabel="Search state"
+              ariaLabel="Search status"
               className="flex-1 min-w-0 sm:flex-none"
             />
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {graph.hasMultiplePages && (
-              <div ref={pagesMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowPagesMenu((v) => !v)}
-                  aria-expanded={showPagesMenu}
-                  aria-label="Browse wiki pages"
-                  className={`inline-flex items-center gap-1 sm:gap-1.5 min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 text-xs rounded-full active:scale-95 transition-[colors,transform] cursor-pointer ${
-                    showPagesMenu
-                      ? "bg-neutral-100 text-black dark:bg-[#1c1c1c] dark:text-white"
-                      : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                  }`}
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Pages</span>
-                  <ChevronDown className="w-3 h-3 opacity-70" />
-                </button>
-                {showPagesMenu && (
-                  <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] shadow-xl py-1.5 z-30 max-h-80 overflow-y-auto">
-                    {graph.pages.map((p) => {
-                      const isCurrent = p.id === activePage?.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => navigateToPage(p, true)}
-                          className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                            isCurrent
-                              ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white font-medium"
-                              : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
-                          }`}
-                        >
-                          <span className="truncate">
-                            {p.title || "Overview"}
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 shrink-0">
-                            {p.isHome && (
-                              <span className="text-[10px] font-mono text-neutral-400 dark:text-neutral-500">
-                                Home
-                              </span>
-                            )}
-                            {p.issues.length > 0 && (
-                              <span
-                                title={`${p.issues.length} open ${p.issues.length === 1 ? "issue" : "issues"}`}
-                                className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono text-neutral-600 dark:text-neutral-300 tabular-nums"
-                              >
-                                {p.issues.length}
-                              </span>
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
             <button
               onClick={() => setShowHistory(true)}
               className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white rounded-full active:scale-95 transition-[colors,transform] cursor-pointer"
@@ -388,7 +347,7 @@ export const DocumentPane = ({
                           </span>
                           {page.isHome && (
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 shrink-0">
-                              Home
+                              Status
                             </span>
                           )}
                         </div>
@@ -414,15 +373,26 @@ export const DocumentPane = ({
                 className="min-w-0 space-y-4"
               >
                 {!activePage.isHome && (
-                  <div>
+                  <div className="flex items-center justify-between gap-2 flex-wrap pb-1">
                     <button
                       type="button"
                       onClick={() => onSelectPageId?.(null, true)}
-                      className="inline-flex items-center gap-1.5 text-xs font-mono text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-[#111111] text-neutral-700 hover:text-black hover:border-neutral-400 dark:text-neutral-300 dark:hover:text-white dark:hover:border-neutral-600 active:scale-95 transition-[colors,transform] cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>{graph.homePage?.title || "Home"}</span>
+                      <span>Back to Status</span>
                     </button>
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-neutral-400 dark:text-neutral-500 min-w-0">
+                      <span className="shrink-0">Knowledge base</span>
+                      {activePage.title && (
+                        <>
+                          <span aria-hidden="true">/</span>
+                          <span className="text-neutral-600 dark:text-neutral-300 truncate">
+                            {activePage.title}
+                          </span>
+                        </>
+                      )}
+                    </span>
                   </div>
                 )}
 
@@ -500,6 +470,138 @@ export const DocumentPane = ({
                       }
                     />
                   </MediaGalleryProvider>
+                )}
+
+                {activePage.isHome && activeExperiments.length > 0 && (
+                  <section
+                    aria-label="Active experiments"
+                    className="pt-4 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        <FlaskConical className="w-3.5 h-3.5" />
+                        <span>Active experiments</span>
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-[10px] text-neutral-600 dark:text-neutral-300 tabular-nums">
+                          {activeExperiments.length}
+                        </span>
+                      </h2>
+                    </div>
+
+                    <div className="space-y-2">
+                      {activeExperiments.map((issue) => {
+                        const exp = issue.experiment;
+                        const primaryText =
+                          issue.title.trim() ||
+                          exp?.hypothesis?.trim() ||
+                          `Experiment #${issue.number}`;
+                        const hypothesisSubtitle =
+                          exp?.hypothesis?.trim() &&
+                          exp.hypothesis.trim() !== primaryText
+                            ? exp.hypothesis.trim()
+                            : null;
+                        const hasEvalAt =
+                          exp?.evalAt != null && Number.isFinite(exp.evalAt);
+                        const evalDue = hasEvalAt && exp.evalAt <= now;
+
+                        return (
+                          <a
+                            key={issue.id}
+                            href={buildIssuePath(projectSlug, issue.number)}
+                            onClick={(e) => {
+                              if (
+                                !e.metaKey &&
+                                !e.ctrlKey &&
+                                !e.shiftKey &&
+                                !e.altKey
+                              ) {
+                                e.preventDefault();
+                                onOpenIssueNumber(issue.number);
+                              }
+                            }}
+                            className="block rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] hover:border-neutral-400 dark:hover:border-neutral-600 px-3.5 py-3 transition-colors cursor-pointer"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {issue.isUnread && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                                    />
+                                  )}
+                                  <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-500 shrink-0">
+                                    #{issue.number}
+                                  </span>
+                                  <span
+                                    dir={
+                                      detectTextDirection(primaryText) ?? "auto"
+                                    }
+                                    className="text-sm font-medium text-neutral-950 dark:text-white truncate"
+                                  >
+                                    {primaryText}
+                                  </span>
+                                </div>
+                                {hypothesisSubtitle && (
+                                  <p
+                                    dir={
+                                      detectTextDirection(hypothesisSubtitle) ??
+                                      "auto"
+                                    }
+                                    className="text-xs text-neutral-500 dark:text-neutral-400 line-clamp-1 leading-relaxed"
+                                  >
+                                    {hypothesisSubtitle}
+                                  </p>
+                                )}
+                              </div>
+                              <ArrowRight className="w-3.5 h-3.5 text-neutral-400 shrink-0 mt-1" />
+                            </div>
+
+                            {exp && (
+                              <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
+                                {exp.lever && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200">
+                                    {exp.lever}
+                                  </span>
+                                )}
+                                <span
+                                  title={
+                                    exp.blastRadius === "auto"
+                                      ? "Autonomous experiment"
+                                      : "Gated experiment requiring owner approval"
+                                  }
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-full border ${
+                                    exp.blastRadius === "auto"
+                                      ? "border-emerald-300/80 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/30 dark:text-emerald-300"
+                                      : "border-amber-300/80 bg-amber-50/70 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-300"
+                                  }`}
+                                >
+                                  {exp.blastRadius === "auto"
+                                    ? "Auto"
+                                    : "Gated"}
+                                </span>
+                                {hasEvalAt && (
+                                  <span
+                                    title={`Evaluation scheduled for ${formatFullTimestamp(exp.evalAt)}`}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${
+                                      evalDue
+                                        ? "bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 font-medium"
+                                        : "text-neutral-500 dark:text-neutral-400"
+                                    }`}
+                                  >
+                                    <Clock className="w-3 h-3" />
+                                    {formatExperimentEvalCountdown(
+                                      exp.evalAt,
+                                      now,
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </a>
+                        );
+                      })}
+                    </div>
+                  </section>
                 )}
               </article>
             ) : null}
@@ -704,7 +806,98 @@ export const DocumentPane = ({
               </div>
             )}
 
-          {sharedFiles.length > 0 && (
+          {!searchResults && subPages.length > 0 && (
+            <div className="mt-10 pt-4 border-t border-neutral-100 dark:border-neutral-800/80">
+              <button
+                type="button"
+                onClick={() => setShowKnowledgeBase((v) => !v)}
+                aria-expanded={showKnowledgeBase}
+                className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-200 transition-colors cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                <span>
+                  Knowledge base ({subPages.length}{" "}
+                  {subPages.length === 1 ? "page" : "pages"})
+                </span>
+                {showKnowledgeBase ? (
+                  <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+                )}
+              </button>
+
+              {showKnowledgeBase && (
+                <div className="mt-3 space-y-3">
+                  <div className="space-y-1.5">
+                    {subPages.map((p) => {
+                      const isCurrent = p.id === activePage?.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => navigateToPage(p, true)}
+                          className={`w-full text-left rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? "border-neutral-300 dark:border-neutral-700 bg-neutral-100/80 dark:bg-neutral-800/80 text-neutral-950 dark:text-white"
+                              : "border-neutral-200/80 dark:border-neutral-800/80 bg-neutral-50/40 dark:bg-[#111111]/60 hover:border-neutral-400 dark:hover:border-neutral-600 text-neutral-800 dark:text-neutral-200"
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileText className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                              <span className="text-xs font-medium truncate">
+                                {p.title || "Untitled"}
+                              </span>
+                            </div>
+                            {p.summary && (
+                              <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-1 pl-5.5">
+                                {p.summary}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {p.issues.length > 0 && (
+                              <span
+                                title={`${p.issues.length} open ${p.issues.length === 1 ? "issue" : "issues"}`}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono text-neutral-600 dark:text-neutral-300 tabular-nums"
+                              >
+                                {p.issues.length}
+                              </span>
+                            )}
+                            <ArrowRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {sharedFiles.length > 0 && (
+                    <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                        Shared files
+                      </span>
+                      {sharedFiles.map((sf) => (
+                        <button
+                          key={sf.id}
+                          type="button"
+                          onClick={() => onOpenSharedFile?.(sf.id)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors cursor-pointer"
+                        >
+                          <FileText className="w-3 h-3 opacity-60 shrink-0" />
+                          <span>{sf.title}</span>
+                          <span className="font-mono text-[10px] opacity-60">
+                            v{sf.version}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!searchResults && subPages.length === 0 && sharedFiles.length > 0 && (
             <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
               <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
                 Shared

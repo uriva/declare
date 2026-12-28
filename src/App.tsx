@@ -4031,7 +4031,7 @@ export const App = () => {
                   [
                     {
                       id: "doc" as const,
-                      label: "State",
+                      label: "Status",
                       badge: null as string | null,
                       emphasizeBadge: false,
                       hasNotificationDot: false,
@@ -4596,7 +4596,7 @@ export const App = () => {
                   [
                     {
                       id: "doc" as const,
-                      label: "State",
+                      label: "Status",
                       Icon: FileText,
                       badge: null as string | null,
                       emphasizeBadge: false,
