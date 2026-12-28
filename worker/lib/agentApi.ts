@@ -975,7 +975,7 @@ export const handleAgentAction = async (
         const hasOwnerReply = (linkedIssue.comments ?? []).some((cm) =>
           isHumanAuthor(cm.author),
         );
-        if ((useProposedDocEdit || proposal) && !hasOwnerReply) {
+        if (useProposedDocEdit && !hasOwnerReply) {
           throw new Error(
             `Cannot edit the document yet: no owner approval comment found on #${issueNumber}. Ask ${project.ownerEmail} for permission on #${issueNumber} first.`,
           );

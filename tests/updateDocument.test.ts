@@ -505,14 +505,13 @@ describe("update_document useProposedDocEdit", () => {
     const unapprovedContentRes = await callUpdateDocument(db, {
       projectId: PROJECT_ID,
       issueNumber: 15,
-      content: "# Demo\n\nPremature commit",
-      summary: "Premature",
-      reason: "Test",
+      content: "# Demo\n\nDirect autonomous update with issue attribution",
+      summary: "Autonomous knowledge update",
+      reason: "Claire updates knowledge directly without diff approval",
     });
-    expect(unapprovedContentRes.status).toBe(400);
-    expect(String(unapprovedContentRes.json.error)).toContain(
-      "no owner approval comment found",
-    );
+    expect(unapprovedContentRes.status).toBe(200);
+    expect(unapprovedContentRes.json.ok).toBe(true);
+    expect(unapprovedContentRes.json.receipt).toBe("doc@v2");
   });
 
   it("allows autonomous direct commits without issueNumber and for bot-worked issues without proposedDocEdit", async () => {
@@ -585,10 +584,12 @@ describe("update_document useProposedDocEdit", () => {
     expect(docs[docs.length - 1].issue_number).toBe(18);
   });
 
-  it("documents autonomous Safescript widget upkeep vs proposed-doc-edit approval in the declare skill", () => {
-    expect(SKILL_MD).toContain("--use-proposed");
+  it("documents autonomous Status Page & Knowledge Base edits without diff approvals in the declare skill", () => {
     expect(SKILL_MD).toContain("--base-version");
-    expect(SKILL_MD).toContain("Never bundle long Safescript widget code blocks");
-    expect(SKILL_MD).toContain("Autonomous Document Upkeep vs. Owner Approval");
+    expect(SKILL_MD).toContain(
+      "Autonomous Status Page & Knowledge Base — Never Ask for Diff Approvals",
+    );
+    expect(SKILL_MD).toContain("Never open diff-approval issues");
+    expect(SKILL_MD).toContain("Use your own judgment on what to surface");
   });
 });

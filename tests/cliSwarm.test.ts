@@ -175,6 +175,9 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).toContain("## Important to Know");
     expect(prompt).toContain("Never clutter the Status Page with wiki links");
     expect(prompt).toContain("internal Knowledge Base");
+    expect(prompt).toContain("NEVER ask the owner to approve knowledge-base diffs");
+    expect(prompt).toContain("dcl doc update --base-version <N>");
+    expect(prompt).toContain("Use your own judgment on what to surface");
 
     const skillMd = readFileSync(resolve(process.cwd(), "skills/declare/SKILL.md"), "utf8");
     expect(skillMd).not.toContain("Autonomous Experiment Guardrails");
@@ -186,6 +189,15 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(skillMd).toContain("## Important to Know");
     expect(skillMd).toContain("Never clutter the Status Page with wiki links");
     expect(skillMd).toContain("internal Knowledge Base");
+    expect(skillMd).toContain(
+      "Autonomous Status Page & Knowledge Base — Never Ask for Diff Approvals",
+    );
+    expect(skillMd).toContain("Never open diff-approval issues (`--proposed-doc-edit`)");
+    expect(skillMd).toContain("Use your own judgment on what to surface");
+    expect(skillMd).toContain("NEVER attach a markdown diff");
+    const cliRefSection = skillMd.split("## 3. CLI Command Reference")[1] ?? "";
+    expect(cliRefSection).not.toContain("--proposed-doc-edit");
+    expect(cliRefSection).not.toContain("--use-proposed");
   });
 
   it("tailors prompt for worker roles with warmContext and forbids dcl finish", () => {

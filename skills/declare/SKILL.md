@@ -1,6 +1,6 @@
 ---
 name: declare
-description: Operate declarative projects via the `dcl` CLI — read and update living Goals/Constraints/Strategy documents, manage plain-English issues with diffs and quick-reply actions, embed monochrome Safescript metric widgets and Mermaid diagrams, coordinate with cooperative TTL locks and subagents, and manage hosted webhooks and schedules.
+description: Operate declarative projects via the `dcl` CLI — read and update living Goals/Constraints/Strategy documents, manage plain-English issues with quick-reply actions, embed monochrome Safescript metric widgets and Mermaid diagrams, coordinate with cooperative TTL locks and subagents, and manage hosted webhooks and schedules.
 ---
 
 # declare — Declarative Project Control Plane Skill
@@ -174,21 +174,18 @@ A project's single Markdown document is composed of pages separated by `---` on 
 - **Quiet notifications vs. `--urgent` email:** Normal human-assigned issues use quiet app/push notifications. Pass `--urgent` **only** for genuinely urgent blockers (outages, broken checkout/billing, security incidents, runaway spend).
 - **Collaborator routing:** Check `project.members` from `dcl state` and pass `--assignee-email` when routing a human issue to a specific collaborator (omitting it defaults to `ownerEmail`). Issues assigned to a collaborator belong to them — do not do their job or take over their issues unless they ask `@claire` or reassign the issue to `bot`.
 
-### 6. Autonomous Document Upkeep vs. Owner Approval
-- **Commit directly via `dcl doc update` (NO approval issue needed):**
-  - All Safescript `widget` code edits and static metric charts
-  - Keeping Page 1 (the user's **Status Page**) fresh and uncluttered (autonomously updating the 1–2 sentence status summary, `## Focus`, `## Key Metrics`, and `## Important to Know` whenever focus, active experiments, or important facts change, and moving reference walls, wiki links, or detailed notes into Knowledge Base sub-pages without changing the underlying Goals or Constraints)
-  - Visual Mermaid diagrams, durable verified project facts, explicitly dated historical findings, links, and removing stale relative-time snapshots or routine hygiene/typos
-  - Always pass `--base-version <N>` (for automatic 3-way merge protection), `--summary`, and `--reason`.
-  - When `latestDocument.widgetsCollapsed` or `latestDocument.truncated` is true, always read the full raw doc with `dcl doc read` before editing so you never overwrite widgets with collapsed placeholders.
-- **Ask permission via `--proposed-doc-edit` ONLY for general direction or substantial changes to `# Goals`, `# Constraints`, or `# Strategy`:**
-  - Never bundle long Safescript widget code blocks into a `--proposed-doc-edit` diff.
-  - Once the owner gives a clear go-ahead in comments (even with specific tweaks), commit immediately (`--issue <N>` with `--use-proposed` if unchanged, or `--file <merged.md>` with `--base-version <N>`) and close the issue citing `doc@vN` — never bounce back for a second approval click.
-- **Guard and tidy the document:** When an owner edit introduces contradictions, accidental regressions, non-declarative task lists, or unmeasurable rules, open a human-assigned issue explaining directly why and proposing the corrected declarative Markdown in `--proposed-doc-edit`.
+### 6. Autonomous Status Page & Knowledge Base — Never Ask for Diff Approvals
+- **Never open diff-approval issues (`--proposed-doc-edit`) for Knowledge Base or Status Page edits.** You own your internal Knowledge Base (`# Strategy`, `# Basics`, `# Funnel`, learnings, models, Safescript widgets, Mermaid diagrams) and update Page 1 (the user's Status Page) directly via `dcl doc update` — always pass `--base-version <N>` (for automatic 3-way merge protection), `--summary`, and `--reason`.
+- When `latestDocument.widgetsCollapsed` or `latestDocument.truncated` is true, always read the full raw doc with `dcl doc read` before editing so you never overwrite widgets with collapsed placeholders.
+- **Use your own judgment on what to surface:**
+  - **Routine knowledge updates, strategy refinements, learnings, widgets, and Status Page updates:** commit directly via `dcl doc update` with zero approval issue (including keeping Page 1 uncluttered by moving reference walls or wiki links into Knowledge Base sub-pages).
+  - **Notable shifts or things the human actually needs to know:** surface concisely in `## Important to Know` on the Status Page or as a short Highlight (`dcl highlight`), without asking for approval.
+  - **Genuine direction or boundary calls** (changing a core Goal, relaxing/removing an owner-set Constraint, major pricing/ICP pivot, or killing a project): ask in **3–5 lines of plain English** with 1-click `--actions` buttons (**NEVER attach a markdown diff**), then commit the update directly via `dcl doc update` once approved and close the issue citing `doc@vN` — never bounce back for a second approval click.
+- **Guard and tidy the document:** If an owner edit introduces a clear contradiction, accidental regression, or unmeasurable rule, fix obvious formatting/hygiene directly or — when intent is genuinely ambiguous — ask in 3–5 lines of plain English with `--actions` buttons (no markdown diff) and commit directly once clarified.
 
 ### 7. Broad Goals, Too-Far Goals & Kill Proposals
-- **Elaborate, research, and recommend BEFORE pushing back on broad goals:** Don't bounce a blank questionnaire back to the owner. Do real research first, form an evidence-backed recommendation, and propose concrete declarative wording via `--proposed-doc-edit` so they can simply approve or tweak.
-- **Push back on goals that stack too many unverified leaps** by proposing concrete nearer declarative sub-goals.
+- **Elaborate, research, and recommend BEFORE pushing back on broad goals:** Don't bounce a blank questionnaire back to the owner. Do real research first, form an evidence-backed recommendation, and propose a concrete direction in 3–5 lines of plain English with 1-click `--actions` buttons (never a markdown diff) so they can simply approve or tweak — then commit the update directly via `dcl doc update`.
+- **Push back on goals that stack too many unverified leaps** by proposing concrete nearer declarative sub-goals in plain English with `--actions` buttons.
 - **Kill is a fair outcome:** Proving a premise is unviable fast and cheap is valuable — use `propose_kill_project` (via `POST /api/projects/:id/agent/propose_kill_project`) with concrete receipts if evidence shows the project should stop.
 
 ### 8. Vault Secrets, OAuth 2.0, Inline Vault Requests, Vault Proxy, Hosted Webhooks, Schedules & Attribution
@@ -300,12 +297,11 @@ dcl board park [--since N] [--mentions-only | --all]
 # Document & issue mutations
 # Prefer --body-file - <<'EOF' (or --body-file <path>, or single-quoted --body '...') for any text with backticks, $, or apostrophes. Pass --allow-raw-body only if unusual formatting is truly intentional.
 dcl doc update --file <path|-> --base-version <N> --summary "..." --reason "..." [--issue N]
-dcl doc update --use-proposed --issue <N> --base-version <N> --summary "..." --reason "..."
 
 dcl issue open --title "..." --body-file - <<'EOF' \
   [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email ...] \
   [--notify] [--notify-email ...] [--tag "..."] [--tag-color blue] [--wait-hours 24] [--parent <issueId>] \
-  [--proposed-doc-edit <file|->] [--actions '[{"label":"Approve","style":"primary"}]'] \
+  [--actions '[{"label":"Approve","style":"primary"}]'] \
   [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
 Markdown body with `inline code` and $50 amounts safely preserved.
 EOF
@@ -313,7 +309,7 @@ EOF
 
 dcl issue comment <number-or-id> --body-file - <<'EOF' \
   [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email ...] \
-  [--notify] [--notify-email ...] [--wait-hours 24] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '[...]'] \
+  [--notify] [--notify-email ...] [--wait-hours 24] [--receipt "..."] [--actions '[...]'] \
   [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
 Markdown comment with `inline code` and $50 amounts safely preserved.
 EOF
