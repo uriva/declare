@@ -6,6 +6,7 @@ import {
   FileText,
   GitPullRequest,
   Mail,
+  Maximize2,
   Moon,
   Play,
   ShieldCheck,
@@ -449,12 +450,12 @@ export const LoginView = ({
 
   const explainerVideoSrc =
     theme === "dark"
-      ? "/declare-explainer.mp4?v=0.3.8"
-      : "/declare-explainer-light.mp4?v=0.3.8";
+      ? "/declare-26-chats-explainer.mp4?v=3"
+      : "/declare-26-chats-explainer-light.mp4?v=3";
   const explainerPosterSrc =
     theme === "dark"
-      ? "/declare-explainer-poster.jpg?v=0.3.8"
-      : "/declare-explainer-light-poster.jpg?v=0.3.8";
+      ? "/declare-26-chats-explainer-poster.jpg?v=3"
+      : "/declare-26-chats-explainer-light-poster.jpg?v=3";
 
   const activeScene =
     HERO_SCENES.find((item) => item.id === scene) ?? HERO_SCENES[0];
@@ -492,6 +493,25 @@ export const LoginView = ({
     const el = videoRef.current;
     if (el) {
       el.play().catch(() => {});
+    }
+  };
+
+  const openExplainerFullscreen = () => {
+    const el = videoRef.current as
+      | (HTMLVideoElement & {
+          webkitEnterFullscreen?: () => void;
+          webkitRequestFullscreen?: () => void;
+        })
+      | null;
+    if (!el) return;
+    setVideoStarted(true);
+    el.play().catch(() => {});
+    if (typeof el.requestFullscreen === "function") {
+      el.requestFullscreen().catch(() => {});
+    } else if (typeof el.webkitEnterFullscreen === "function") {
+      el.webkitEnterFullscreen();
+    } else if (typeof el.webkitRequestFullscreen === "function") {
+      el.webkitRequestFullscreen();
     }
   };
 
@@ -696,7 +716,7 @@ export const LoginView = ({
                 onClick={scrollToDemoAndPlay}
                 className="lp-secondary-pill"
               >
-                Watch 1:52 walkthrough
+                Watch 1:42 walkthrough
               </button>
             </div>
           </div>
@@ -758,12 +778,12 @@ export const LoginView = ({
                   See how initiative flips from you to the agent.
                 </h2>
               </div>
-              <span className="text-xs font-mono tabular-nums text-[var(--lp-ink-faint)] shrink-0">
-                1:52
+              <span className="hidden sm:inline text-xs font-mono tabular-nums text-[var(--lp-ink-faint)] shrink-0">
+                1:42
               </span>
             </div>
 
-            <div className="relative aspect-video rounded-2xl overflow-hidden border border-[var(--lp-hairline)] bg-[#f6f5f1] dark:bg-[#0a0a0c] shadow-sm">
+            <div className="relative -mx-5 sm:mx-0 aspect-video rounded-none sm:rounded-2xl overflow-hidden border-y sm:border border-[var(--lp-hairline)] bg-[#f6f5f1] dark:bg-[#0a0a0c] shadow-sm">
               <video
                 key={theme}
                 ref={videoRef}
@@ -773,7 +793,7 @@ export const LoginView = ({
                 playsInline
                 preload="metadata"
                 onPlay={handleExplainerPlay}
-                className="w-full h-full object-cover block"
+                className="w-full h-full object-contain block"
               />
               {!videoStarted && (
                 <button
@@ -787,6 +807,21 @@ export const LoginView = ({
                   </span>
                 </button>
               )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 sm:hidden">
+              <span className="text-xs font-mono tabular-nums text-[var(--lp-ink-faint)]">
+                1:42
+              </span>
+              <button
+                type="button"
+                onClick={openExplainerFullscreen}
+                aria-label="Watch explainer video fullscreen"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] text-xs font-mono text-[var(--lp-ink)] hover:border-[var(--lp-ink-faint)] transition-colors cursor-pointer shrink-0"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                Fullscreen
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

@@ -3856,8 +3856,6 @@ const escapeHtmlAttr = (value: string): string =>
 
 // Serve explainer videos (dark & light) with proper HTTP Range (206 Partial Content) support for Safari/iOS seeking
 const EXPLAINER_VIDEO_PATHS = [
-  "/declare-explainer.mp4",
-  "/declare-explainer-light.mp4",
   "/declare-26-chats-explainer.mp4",
   "/declare-26-chats-explainer-light.mp4",
 ] as const;

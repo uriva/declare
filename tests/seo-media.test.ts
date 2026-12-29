@@ -149,8 +149,8 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
         assets?: { run_worker_first?: string[] };
       };
       const runFirst = cfg.assets?.run_worker_first ?? [];
-      expect(runFirst).toContain("/declare-explainer.mp4");
-      expect(runFirst).toContain("/declare-explainer-light.mp4");
+      expect(runFirst).not.toContain("/declare-explainer.mp4");
+      expect(runFirst).not.toContain("/declare-explainer-light.mp4");
       expect(runFirst).toContain("/declare-26-chats-explainer.mp4");
       expect(runFirst).toContain("/declare-26-chats-explainer-light.mp4");
       expect(runFirst).toContain("/robots.txt");
@@ -164,24 +164,6 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
 
     const env = makeMockEnv({
       assetResponses: {
-        "/declare-explainer.mp4": () =>
-          new Response(sampleBytes.slice(), {
-            status: 200,
-            headers: {
-              "Content-Type": "video/mp4",
-              "Content-Length": String(sampleBytes.byteLength),
-              ETag: '"dark-v1"',
-            },
-          }),
-        "/declare-explainer-light.mp4": () =>
-          new Response(sampleBytes.slice(), {
-            status: 200,
-            headers: {
-              "Content-Type": "video/mp4",
-              "Content-Length": String(sampleBytes.byteLength),
-              ETag: '"light-v1"',
-            },
-          }),
         "/declare-26-chats-explainer.mp4": () =>
           new Response(sampleBytes.slice(), {
             status: 200,
@@ -204,14 +186,12 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
     });
 
     for (const path of [
-      "/declare-explainer.mp4",
-      "/declare-explainer-light.mp4",
       "/declare-26-chats-explainer.mp4",
       "/declare-26-chats-explainer-light.mp4",
     ]) {
       // Full GET
       const fullRes = await worker.fetch(
-        new Request(`https://declare.uriv.me${path}?v=0.3.8`),
+        new Request(`https://declare.uriv.me${path}?v=3`),
         env,
         {} as ExecutionContext,
       );
@@ -223,7 +203,7 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
 
       // Byte Range 206 GET
       const rangeRes = await worker.fetch(
-        new Request(`https://declare.uriv.me${path}?v=0.3.8`, {
+        new Request(`https://declare.uriv.me${path}?v=3`, {
           headers: { Range: "bytes=4-19" },
         }),
         env,
@@ -264,10 +244,18 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
     }
   });
 
-  it("sets preload='metadata' on explainer videos", () => {
+  it("sets preload='metadata' and v3 assets on explainer videos", () => {
     const loginView = readProjectFile("src/components/LoginView.tsx");
     expect(loginView).toContain('preload="metadata"');
     expect(loginView).not.toContain('preload="none"');
+    expect(loginView).toContain("/declare-26-chats-explainer.mp4?v=3");
+    expect(loginView).toContain("/declare-26-chats-explainer-light.mp4?v=3");
+    expect(loginView).toContain("/declare-26-chats-explainer-poster.jpg?v=3");
+    expect(loginView).toContain("/declare-26-chats-explainer-light-poster.jpg?v=3");
+    expect(loginView).not.toContain("/declare-explainer.mp4");
+    expect(loginView).not.toContain("/declare-explainer-light.mp4");
+    expect(loginView).not.toContain("/declare-explainer-poster.jpg");
+    expect(loginView).not.toContain("/declare-explainer-light-poster.jpg");
 
     const blogPost = readProjectFile("src/components/blog/From26AgentChatsPost.tsx");
     expect(blogPost).toContain('preload="metadata"');

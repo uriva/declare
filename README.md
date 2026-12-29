@@ -4,7 +4,7 @@ An open-source **declarative project control plane** for running your own AI cod
 
 [![declare overview](public/og.png)](https://declare.uriv.me)
 
-Try it free at **[declare.uriv.me](https://declare.uriv.me)** (1 active project free, $5/mo Pro), watch the [1:52 walkthrough](https://declare.uriv.me/#demo), or self-host unlimited projects on Cloudflare Workers. Background essay: [Why I stopped managing agent chat threads](https://declare.uriv.me/blog) ([original post](https://uriv.me/blog/declarative-company)).
+Try it free at **[declare.uriv.me](https://declare.uriv.me)** (1 active project free, $5/mo Pro), watch the [1:42 walkthrough](https://declare.uriv.me/#demo), or self-host unlimited projects on Cloudflare Workers. Background essay: [Why I stopped managing agent chat threads](https://declare.uriv.me/blog) ([original post](https://uriv.me/blog/declarative-company)).
 
 Each project is a single version-controlled Markdown wiki of **Goals**, **Constraints**, and **Strategy** — with live metric widgets (`@uri/safescript` + encrypted Vault), Mermaid diagrams, plain-English issues with `proposedDocEdit` diffs & quick-reply actions, cooperative TTL locks, hosted webhooks, and a live SSE wake stream.
 
