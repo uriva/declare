@@ -11,7 +11,10 @@ import {
   classifyHarnessError,
   collectUnsupportedHarnessFlagWarnings,
   DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES,
+  extractHarnessActivityFromLine,
   extractHarnessContextTokens,
+  extractIssueNumberFromHarnessLine,
+  extractWakeIssueNumbers,
   findUnknownFlags,
   formatBoardWarmContext,
   HarnessProcessError,
@@ -481,5 +484,91 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
     expect(SUBCOMMAND_HELP.worker).not.toContain("strategist|red-teamer");
     expect(SUBCOMMAND_HELP.lock).toContain("dcl lock run");
     expect(SUBCOMMAND_HELP.issue).toContain("dcl issue verdict");
+    expect(SUBCOMMAND_HELP.issue).toContain("dcl issue status");
+    expect(SUBCOMMAND_HELP.worker).toContain("--issue <N>");
+    expect(HELP).toContain("dcl issue status");
+  });
+
+  it("extracts human-friendly live activity and dynamic issue focus from harness streams and wake events", () => {
+    // Claude tool_use with description preferred over raw shell command
+    const claudeBash = JSON.stringify({
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            name: "Bash",
+            input: {
+              command: "cd /home/uri/app && bun test tests/checkout.test.ts",
+              description: "Run checkout unit tests",
+            },
+          },
+        ],
+      },
+    });
+    expect(extractHarnessActivityFromLine("claude", claudeBash)).toBe(
+      "Run checkout unit tests",
+    );
+
+    // Friendly file edit verb
+    const claudeEdit = JSON.stringify({
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            name: "Edit",
+            input: { file_path: "/repo/src/components/CheckoutForm.tsx" },
+          },
+        ],
+      },
+    });
+    expect(extractHarnessActivityFromLine("claude", claudeEdit)).toBe(
+      "Editing CheckoutForm.tsx",
+    );
+
+    // Suppresses dcl issue status / dcl lock bookkeeping so explicit notes aren't overwritten,
+    // while still extracting the targeted issue number!
+    const statusCmd = JSON.stringify({
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            name: "Bash",
+            input: {
+              command: 'dcl issue status 14 "Testing Stripe retry backoff"',
+              description: "Update issue status",
+            },
+          },
+        ],
+      },
+    });
+    expect(extractHarnessActivityFromLine("claude", statusCmd)).toBeNull();
+    expect(extractIssueNumberFromHarnessLine("claude", statusCmd)).toBe(14);
+
+    // Friendly dcl issue read + issue number detection on Codex
+    const codexRead = JSON.stringify({
+      type: "item.started",
+      item: {
+        type: "command_execution",
+        command: "dcl issue read 27",
+      },
+    });
+    expect(extractHarnessActivityFromLine("codex", codexRead)).toBe(
+      "Reading issue #27",
+    );
+    expect(extractIssueNumberFromHarnessLine("codex", codexRead)).toBe(27);
+
+    // Extracts wake issue numbers from issueNumber, issueNumbers array, and spawned brief
+    expect(
+      extractWakeIssueNumbers([
+        { ...mkWake(1, "issue.wake_due"), payload: { issueNumbers: [8, 11] } },
+        {
+          ...mkWake(2, "agent.spawned"),
+          payload: { brief: "Fix issue #19 mobile overflow" },
+        },
+      ]),
+    ).toEqual([8, 11, 19]);
   });
 });

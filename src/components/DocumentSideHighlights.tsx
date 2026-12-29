@@ -14,12 +14,13 @@ import {
   resolveHighlightKindTone,
 } from "../lib/highlightsFeed";
 import { isSafeMediaSrc } from "../lib/media";
-import { formatRunAgentLabel, isRunActive } from "../lib/runs";
+import { isRunActive } from "../lib/runs";
 import { formatNextWakeupRelative } from "../lib/wakeup";
 import { MediaBlock } from "./MediaBlock";
 
 interface DocumentSideHighlightsProps {
   runs: AgentRun[];
+  isClaireActive?: boolean;
   items: HighlightFeedItem[];
   projectStatus: ProjectStatus;
   nextWakeup: ScheduledWakeup | null;
@@ -27,15 +28,9 @@ interface DocumentSideHighlightsProps {
   onOpenIssueNumber: (issueNumber: number) => void;
 }
 
-const formatElapsed = (ms: number) => {
-  const secs = Math.max(0, Math.floor(ms / 1000));
-  if (secs < 60) return `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  return `${mins}m ${secs % 60}s`;
-};
-
 export const DocumentSideHighlights = ({
   runs,
+  isClaireActive,
   items,
   projectStatus,
   nextWakeup,
@@ -43,13 +38,13 @@ export const DocumentSideHighlights = ({
   onOpenIssueNumber,
 }: DocumentSideHighlightsProps) => {
   const [now, setNow] = useState(Date.now);
-  const running = runs.filter((r) => isRunActive(r, now));
+  const active = isClaireActive ?? runs.some((r) => isRunActive(r, now));
 
   useEffect(() => {
-    const intervalMs = running.length > 0 ? 1000 : nextWakeup ? 30_000 : 60_000;
+    const intervalMs = nextWakeup ? 30_000 : 60_000;
     const t = setInterval(() => setNow(Date.now()), intervalMs);
     return () => clearInterval(t);
-  }, [running.length, Boolean(nextWakeup)]);
+  }, [Boolean(nextWakeup)]);
 
   const buckets = useMemo(
     () => groupHighlightsByTimeBucket(items, now),
@@ -72,26 +67,7 @@ export const DocumentSideHighlights = ({
       </div>
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden">
-        {running.length > 0 ? (
-          <div className="px-5 py-3.5 border-b border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/60 dark:bg-[#111111] space-y-2">
-            {running.map((run) => (
-              <div key={run.id} className="space-y-1">
-                <div className="flex items-center justify-between gap-2 text-xs font-mono">
-                  <span className="inline-flex items-center gap-1.5 text-neutral-900 dark:text-neutral-100 font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                    {formatRunAgentLabel(run)}
-                  </span>
-                  <span className="text-neutral-400 dark:text-neutral-500">
-                    {formatElapsed(now - run.startedAt)}
-                  </span>
-                </div>
-                <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
-                  {run.currentStep}
-                </p>
-              </div>
-            ))}
-          </div>
-        ) : projectStatus === "active" && nextWakeup ? (
+        {!active && projectStatus === "active" && nextWakeup ? (
           <div className="px-5 py-3.5 border-b border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/40 dark:bg-[#111111]/70 space-y-1">
             <div className="flex items-center justify-between gap-2 text-xs font-mono">
               <span className="inline-flex items-center gap-1.5 text-neutral-700 dark:text-neutral-200 font-medium">

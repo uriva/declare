@@ -7,6 +7,7 @@ import type {
   ExperimentVerdict,
   Issue,
   IssueAction,
+  ProjectAgent,
   ProjectLock,
   VaultSecret,
 } from "../types";
@@ -60,7 +61,11 @@ import {
   resolveIssueTag,
   type ResolvedIssueTag,
 } from "../lib/issueTag";
-import { getActiveIssueWork, type ActiveIssueWork } from "../lib/runs";
+import {
+  formatElapsedCompact,
+  getActiveIssueWork,
+  type ActiveIssueWork,
+} from "../lib/runs";
 import {
   countNewCommentsFromDivider,
   findFirstUnreadCommentId,
@@ -89,6 +94,7 @@ interface IssuesTabProps {
   secrets?: VaultSecret[];
   runs?: AgentRun[];
   locks?: ProjectLock[];
+  agents?: ProjectAgent[];
   viewerEmail: string | null;
   selectedIssueNumber: number | null;
   scrollToBottomTarget?: IssueScrollToBottomTarget | null;
@@ -457,11 +463,9 @@ const copyText = async (text: string): Promise<void> => {
 const AssigneeBadge = ({
   issue,
   viewerEmail,
-  activeWork = null,
 }: {
   issue: Issue;
   viewerEmail: string | null;
-  activeWork?: ActiveIssueWork | null;
 }) => {
   if (issue.status !== "open") {
     return (
@@ -488,50 +492,18 @@ const AssigneeBadge = ({
     issue.assigneeLabel,
     issue.nextWakeAt,
   );
-  const workTitle = activeWork
-    ? `${activeWork.agentName} is working on this now${activeWork.note ? ` · ${activeWork.note}` : ""}`
-    : assigneeTitle;
 
   if (isAssignedToOwner(issue, viewerEmail)) {
     return (
-      <span className="inline-flex items-center gap-1.5">
-        <span
-          title={assigneeTitle}
-          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]"
-        >
-          <span
-            aria-hidden="true"
-            className="w-1.5 h-1.5 rounded-full bg-white dark:bg-neutral-900 shrink-0"
-          />
-          assignee: {label} (you)
-        </span>
-        {activeWork && (
-          <span
-            title={workTitle}
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-200"
-          >
-            <span
-              aria-hidden="true"
-              className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
-            />
-            working
-          </span>
-        )}
-      </span>
-    );
-  }
-
-  if (activeWork) {
-    return (
       <span
-        title={workTitle}
-        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200"
+        title={assigneeTitle}
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a]"
       >
         <span
           aria-hidden="true"
-          className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+          className="w-1.5 h-1.5 rounded-full bg-white dark:bg-neutral-900 shrink-0"
         />
-        assignee: {label} · working
+        assignee: {label} (you)
       </span>
     );
   }
@@ -546,6 +518,42 @@ const AssigneeBadge = ({
   );
 };
 
+const IssueLiveDoingLine = ({
+  work,
+  compact = false,
+}: {
+  work: ActiveIssueWork;
+  compact?: boolean;
+}) => {
+  const showWorker =
+    Boolean(work.agentName) &&
+    work.agentName.toLowerCase() !== "claire" &&
+    work.agentName.toLowerCase() !== "coordinator";
+  return (
+    <div
+      data-live-activity="issue"
+      title={`${formatUserHandle(work.agentName)}: ${work.doingLine}`}
+      className={`${compact ? "mt-1" : "mt-1.5"} flex items-center gap-1.5 min-w-0 text-xs`}
+    >
+      <span
+        aria-hidden="true"
+        className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+      />
+      <span
+        dir="auto"
+        className="truncate font-medium bg-gradient-to-r from-neutral-800 via-neutral-400 to-neutral-800 dark:from-neutral-100 dark:via-neutral-500 dark:to-neutral-100 bg-clip-text text-transparent animate-live-shimmer"
+      >
+        {work.doingLine}
+      </span>
+      {showWorker && (
+        <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-500 shrink-0">
+          · {formatUserHandle(work.agentName)}
+        </span>
+      )}
+    </div>
+  );
+};
+
 export const IssuesTab = ({
   projectId,
   projectSlug,
@@ -555,6 +563,7 @@ export const IssuesTab = ({
   secrets = [],
   runs = [],
   locks = [],
+  agents = [],
   viewerEmail,
   selectedIssueNumber,
   scrollToBottomTarget = null,
@@ -643,13 +652,16 @@ export const IssuesTab = ({
   scrollToBottomTargetRef.current = scrollToBottomTarget;
   const lastScrolledHighlightRef = useRef<string | null>(null);
 
-  const hasAnyRunningRow = runs.some((r) => r.status === "running");
+  const hasAnyLiveActivity =
+    runs.some((r) => r.status === "running") ||
+    locks.length > 0 ||
+    agents.some((a) => a.state === "working");
   useEffect(() => {
     setNow(Date.now());
-    if (!hasAnyRunningRow) return;
-    const t = setInterval(() => setNow(Date.now()), 15_000);
+    if (!hasAnyLiveActivity) return;
+    const t = setInterval(() => setNow(Date.now()), 5_000);
     return () => clearInterval(t);
-  }, [hasAnyRunningRow, runs]);
+  }, [hasAnyLiveActivity, runs, locks, agents]);
 
   // Reset filter to "Assigned to you" when switching projects
   useEffect(() => {
@@ -1402,7 +1414,13 @@ export const IssuesTab = ({
       : null;
     const issueTag = resolveIssueTag(selectedIssue);
     const activeActions = findActiveIssueActions(selectedIssue);
-    const selectedActiveWork = getActiveIssueWork(runs, locks, selectedIssue, now);
+    const selectedActiveWork = getActiveIssueWork(
+      runs,
+      locks,
+      selectedIssue,
+      now,
+      agents,
+    );
     const canAcknowledge =
       Boolean(onAcknowledge) &&
       isAcknowledgeableByViewer(selectedIssue, viewerEmail);
@@ -1808,25 +1826,27 @@ export const IssuesTab = ({
                 )}
 
               {selectedActiveWork && (
-                <div className="flex items-start gap-2 text-xs leading-relaxed">
+                <div
+                  data-live-activity="issue-detail"
+                  title={`${formatUserHandle(selectedActiveWork.agentName)}: ${selectedActiveWork.doingLine}`}
+                  className="flex items-center gap-2 min-w-0 text-xs px-3 py-2 rounded-xl border border-neutral-200/90 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#111111]"
+                >
                   <span
                     aria-hidden="true"
-                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0 mt-[6px]"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
                   />
-                  <p className="min-w-0 text-neutral-700 dark:text-neutral-200">
-                    <span className="font-mono">
-                      {selectedActiveWork.agentName} is working on this
-                    </span>
-                    {selectedActiveWork.note && (
-                      <span
-                        dir="auto"
-                        className="text-neutral-400 dark:text-neutral-300"
-                      >
-                        {" "}
-                        — {selectedActiveWork.note}
-                      </span>
+                  <span
+                    dir="auto"
+                    className="truncate flex-1 min-w-0 font-medium bg-gradient-to-r from-neutral-800 via-neutral-400 to-neutral-800 dark:from-neutral-100 dark:via-neutral-500 dark:to-neutral-100 bg-clip-text text-transparent animate-live-shimmer"
+                  >
+                    {selectedActiveWork.doingLine}
+                  </span>
+                  <span className="font-mono text-[11px] text-neutral-400 dark:text-neutral-500 shrink-0 tabular-nums">
+                    {formatUserHandle(selectedActiveWork.agentName)} ·{" "}
+                    {formatElapsedCompact(
+                      Math.max(0, now - selectedActiveWork.startedAt),
                     )}
-                  </p>
+                  </span>
                 </div>
               )}
 
@@ -1855,48 +1875,59 @@ export const IssuesTab = ({
                     {subIssues.map((child) => {
                       const childTag = resolveIssueTag(child);
                       const childClosed = child.status !== "open";
+                      const childActiveWork = getActiveIssueWork(
+                        runs,
+                        locks,
+                        child,
+                        now,
+                        agents,
+                      );
                       return (
                         <button
                           key={child.id}
                           type="button"
                           onClick={() => onSelectIssueNumber(child.number)}
-                          className="w-full px-4 py-2.5 text-left flex items-center justify-between gap-3 hover:bg-neutral-100/70 dark:hover:bg-neutral-900/70 transition-colors cursor-pointer"
+                          className="w-full px-4 py-2.5 text-left hover:bg-neutral-100/70 dark:hover:bg-neutral-900/70 transition-colors cursor-pointer"
                         >
-                          <div className="min-w-0 flex items-center gap-2">
-                            {child.isUnread && (
-                              <span
-                                title="Unread"
-                                aria-label="Unread"
-                                className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
-                              />
-                            )}
-                            <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400 shrink-0">
-                              #{child.number}
-                            </span>
-                            {childTag && (
-                              <span className="shrink-0">
-                                <IssueTagBadge tag={childTag} />
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0 flex items-center gap-2">
+                              {child.isUnread && (
+                                <span
+                                  title="Unread"
+                                  aria-label="Unread"
+                                  className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                                />
+                              )}
+                              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400 shrink-0">
+                                #{child.number}
                               </span>
-                            )}
-                            <span
-                              className={`text-sm truncate min-w-0 ${
-                                childClosed
-                                  ? "text-neutral-400 dark:text-neutral-400 line-through"
-                                  : child.isUnread
-                                    ? "font-medium text-neutral-950 dark:text-white"
-                                    : "text-neutral-700 dark:text-neutral-200"
-                              }`}
-                            >
-                              {child.title}
-                            </span>
+                              {childTag && (
+                                <span className="shrink-0">
+                                  <IssueTagBadge tag={childTag} />
+                                </span>
+                              )}
+                              <span
+                                className={`text-sm truncate min-w-0 ${
+                                  childClosed
+                                    ? "text-neutral-400 dark:text-neutral-400 line-through"
+                                    : child.isUnread
+                                      ? "font-medium text-neutral-950 dark:text-white"
+                                      : "text-neutral-700 dark:text-neutral-200"
+                                }`}
+                              >
+                                {child.title}
+                              </span>
+                            </div>
+                            <div className="shrink-0">
+                              <AssigneeBadge
+                                issue={child}
+                                viewerEmail={viewerEmail}
+                              />
+                            </div>
                           </div>
-                          <div className="shrink-0">
-                            <AssigneeBadge
-                              issue={child}
-                              viewerEmail={viewerEmail}
-                              activeWork={getActiveIssueWork(runs, locks, child, now)}
-                            />
-                          </div>
+                          {childActiveWork && (
+                            <IssueLiveDoingLine work={childActiveWork} compact />
+                          )}
                         </button>
                       );
                     })}
@@ -2321,6 +2352,13 @@ export const IssuesTab = ({
                 const notifiedToMe = isAcknowledgeableByViewer(issue, viewerEmail);
                 const inMyQueue = assignedToMe || notifiedToMe;
                 const unread = Boolean(issue.isUnread);
+                const activeWork = getActiveIssueWork(
+                  runs,
+                  locks,
+                  issue,
+                  now,
+                  agents,
+                );
 
                 return (
                   <div key={issue.id}>
@@ -2443,7 +2481,6 @@ export const IssuesTab = ({
                           <AssigneeBadge
                             issue={issue}
                             viewerEmail={viewerEmail}
-                            activeWork={getActiveIssueWork(runs, locks, issue, now)}
                           />
                         </div>
                       </div>
@@ -2458,6 +2495,8 @@ export const IssuesTab = ({
                       >
                         {issue.title}
                       </p>
+
+                      {activeWork && <IssueLiveDoingLine work={activeWork} />}
 
                       {issue.kind === "experiment" && issue.experiment && (
                         <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[11px] font-mono">

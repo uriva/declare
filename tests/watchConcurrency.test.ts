@@ -257,7 +257,7 @@ describe("extractHarnessActivityFromLine", () => {
           },
         }),
       ),
-    ).toBe("Bash: bun run test");
+    ).toBe("Running bun run test");
 
     expect(
       extractHarnessActivityFromLine(
@@ -269,7 +269,7 @@ describe("extractHarnessActivityFromLine", () => {
           },
         }),
       ),
-    ).toBe("Read declare.ts");
+    ).toBe("Reading declare.ts");
 
     expect(
       extractHarnessActivityFromLine(
@@ -279,7 +279,7 @@ describe("extractHarnessActivityFromLine", () => {
           message: { content: [{ type: "thinking", thinking: "..." }] },
         }),
       ),
-    ).toBe("thinking");
+    ).toBe("Thinking");
 
     expect(
       extractHarnessActivityFromLine(
@@ -299,7 +299,7 @@ describe("extractHarnessActivityFromLine", () => {
           item: { type: "command_execution", command: "git status -sb" },
         }),
       ),
-    ).toBe("cmd: git status -sb");
+    ).toBe("Running git status -sb");
 
     expect(
       extractHarnessActivityFromLine(
@@ -308,7 +308,7 @@ describe("extractHarnessActivityFromLine", () => {
           part: { type: "tool", tool: "grep", input: { pattern: "WatchTurnScheduler" } },
         }),
       ),
-    ).toBe("grep: WatchTurnScheduler");
+    ).toBe("Searching WatchTurnScheduler");
 
     expect(extractHarnessActivityFromLine("claude", "not json")).toBeNull();
   });

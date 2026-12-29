@@ -1051,17 +1051,13 @@ export const App = () => {
   const hasConnectedWatcher =
     detail?.project.status === "active" &&
     (detail.connectedWatchers?.length ?? 0) > 0;
-  const hasRunningAgents =
-    hasLiveAgentActivity(
-      detail?.runs ?? [],
-      detail?.locks ?? [],
-      hasConnectedWatcher,
-      clockNow,
-    ) ||
-    Boolean(
-      hasConnectedWatcher &&
-        detail?.agents?.some((a) => a.state === "working"),
-    );
+  const hasRunningAgents = hasLiveAgentActivity(
+    detail?.runs ?? [],
+    detail?.locks ?? [],
+    hasConnectedWatcher,
+    clockNow,
+    detail?.agents ?? [],
+  );
 
   const latestDetailEventId = detail?.events[0]?.id ?? null;
   const detailProjectId = detail?.project.id ?? null;
@@ -2150,6 +2146,9 @@ export const App = () => {
   const liveActiveRuns = hasActiveConnectedWatcher ? activeDetail.runs : [];
   const liveActiveLocks = hasActiveConnectedWatcher
     ? (activeDetail.locks ?? [])
+    : [];
+  const liveActiveAgents = hasActiveConnectedWatcher
+    ? (activeDetail.agents ?? [])
     : [];
   const isProjectAdmin = activeDetail?.viewerRole === "admin";
   const projectFeedItems = useMemo(
@@ -4214,6 +4213,9 @@ export const App = () => {
                     viewerEmail={userEmail}
                     versions={activeDetail.versions}
                     issues={activeDetail.issues}
+                    runs={liveActiveRuns}
+                    locks={liveActiveLocks}
+                    agents={liveActiveAgents}
                     sharedFiles={activeDetail.sharedFiles}
                     onOpenSharedFile={(sfId) =>
                       openCrossProjectView("shared", { sharedFileId: sfId })
@@ -4258,6 +4260,7 @@ export const App = () => {
                 </div>
                 <DocumentSideHighlights
                   runs={liveActiveRuns}
+                  isClaireActive={hasRunningAgents}
                   items={projectFeedItems}
                   projectStatus={project.status}
                   nextWakeup={upcomingWakeups[0] ?? null}
@@ -4282,6 +4285,7 @@ export const App = () => {
                 secrets={activeDetail.secrets}
                 runs={liveActiveRuns}
                 locks={liveActiveLocks}
+                agents={liveActiveAgents}
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
                 scrollToBottomTarget={scrollIssueToBottomTarget}

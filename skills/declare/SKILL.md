@@ -16,7 +16,7 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
    - Check `activeLocks` before touching any issue, branch, or external resource so you never collide with a subagent or active work.
    - Check `metrics` and `metricAnomalies` on every wake-up so you catch sudden spikes, drops, or suspicious segments (e.g. `"Other"` or non-target geographies jumping) before a human has to point them out.
    - Check `usage` (`last1h`, `last24h`, `last7d`, `allTime` **uncached** burn rate) on every wake-up, and run `dcl usage --project <id> [--hours N] [--days N] [--turns N] [--model ...]` whenever you need turn-by-turn uncached token burn, subagent counts, or hourly burn rate.
-   - Acquire a cooperative TTL lock before starting substantive work (`dcl lock acquire issue:12 --note "Building checkout fix" --ttl 900`), renew if running long, and release when done (`dcl lock release issue:12`) — or wrap long commands with `dcl lock run issue:12 -- <cmd...>` for automatic background renewal and guaranteed release on exit.
+   - Acquire a cooperative TTL lock before starting substantive work (`dcl lock acquire issue:12 --note "Building checkout fix" --ttl 900`), renew if running long, and release when done (`dcl lock release issue:12`) — or wrap long commands with `dcl lock run issue:12 -- <cmd...>` for automatic background renewal and guaranteed release on exit. You can also update the live one-line "currently doing" status shown on an issue and the Status Page anytime with `dcl issue status <N> "Testing Stripe webhook retry"` (zero comment/event spam; updates live only while agents are connected).
 3. **Coordinator + Multi-Worker Swarm & Subagents discipline:**
    - You are the **Chief Coordinator** for this project thread. Always prioritize the **most important, highest-impact** Goal lever or Constraint fix first, and scale parallel workers/subagents (1–5 concurrent) to the project's agreed **uncached token budget** and remaining daily headroom (`remaining daily budget / avgUncachedTokensPerTurn`) rather than blindly launching 5 workers when a concrete numeric cap is tight.
    - **Peer swarm & shared board (`dcl worker` + `dcl board`):**
@@ -291,7 +291,7 @@ dcl lock release <scope>
 dcl lock run <scope> [--ttl 900] [--note "..."] -- <cmd...>
 
 # Peer swarm & project message board (ending a turn = 0-cost park)
-dcl worker add <name> (--brief '...' | --brief-file <path|->) [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <parent>]
+dcl worker add <name> (--brief '...' | --brief-file <path|->) [--issue N] [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <parent>]
 dcl worker status
 dcl worker kill <name> [--force]
 dcl worker model <name> <model>
@@ -321,6 +321,7 @@ EOF
 # (Alternatives: --body-file <path> or single-quoted --body '...')
 
 dcl issue reassign <number-or-id> <human|bot> [--assignee-email ...] [--wait-hours <N>]
+dcl issue status <number-or-id> (<one-liner> | --text '...' | --clear)
 
 # Optional structured experiment tracking & verdicts (when useful)
 dcl issue verdict <number-or-id> <scale|pivot|kill> --learning "..." [--close --closure-receipt "<verifiable proof>"]
@@ -416,7 +417,7 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `POST /api/projects/:id/issues/:ref/comments` | Reply/reassign as human (`body`, `reassignTo?`, `reassignToClaire?`, `assigneeEmail?`, `wakeClaire?`) |
 | `POST /api/projects/:id/issues/:ref/close` | Close an issue as human (`summary`, `closureReceipt?`) |
 | `POST /api/projects/:id/issues/:ref/override` | Override/dismiss an issue as human (`reason`) |
-| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `read_usage`, `update_document`, `open_issue`, `comment_issue`, `close_issue`, `experiment_verdict`, `post_highlight`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` *(coordinator only)* |
+| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `read_usage`, `update_document`, `open_issue`, `comment_issue`, `update_issue_activity`, `close_issue`, `experiment_verdict`, `post_highlight`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` *(coordinator only)* |
 | `GET /api/projects/:id/live` | Lightweight delta poll (`?sinceEventId=&sinceBoardSeq=`) returning watcher status, active agents, and new board messages |
 | `GET / POST /api/projects/:id/agents` | List project swarm roster or spawn a named worker (`role`, `brief`, `workspaceMode`, `model`, `channels`, `forkFrom`) |
 | `POST /api/projects/:id/agents/:name/{heartbeat,control,park}` | Report live activity/quota/control ack, send remote `cancel|kill|switch_model` control directive, or update `wakeMode`/`lastReadSeq` |

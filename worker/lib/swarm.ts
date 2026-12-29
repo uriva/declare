@@ -85,6 +85,25 @@ const parseJsonObject = (raw: unknown): Record<string, unknown> | null => {
   }
 };
 
+const isMissingColumnError = (err: unknown): boolean => {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such column|has no column named/i.test(msg);
+};
+
+export const sanitizeOptionalIssueNumber = (raw: unknown): number | null => {
+  if (raw == null || raw === "") return null;
+  const cleaned =
+    typeof raw === "string" ? raw.trim().replace(/^#/, "") : raw;
+  const n = Number(cleaned);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
+export const inferIssueNumberFromBrief = (text: string): number | null => {
+  const m = text.match(/\bissue\s*(?:#|:|\s)\s*(\d+)\b/i);
+  if (!m) return null;
+  return sanitizeOptionalIssueNumber(m[1]);
+};
+
 export const canonicalizeSwarmAgentName = (raw: string): string => {
   const lower = raw.trim().toLowerCase();
   return lower === "coordinator" ? "claire" : lower;
@@ -227,6 +246,7 @@ const mapProjectAgent = (r: Row): ProjectAgent => ({
   workspacePath: r.workspace_path ? String(r.workspace_path) : null,
   activityText: r.activity_text ? String(r.activity_text) : null,
   activityUpdatedAt: r.activity_updated_at != null ? Number(r.activity_updated_at) : null,
+  issueNumber: r.issue_number != null ? sanitizeOptionalIssueNumber(r.issue_number) : null,
   lastErrorKind: sanitizeErrorKind(r.last_error_kind),
   lastErrorDetail: r.last_error_detail ? String(r.last_error_detail) : null,
   quota: parseJsonObject(r.quota_json),
@@ -271,6 +291,7 @@ const mergeCoordinatorPair = (
     role: "coordinator",
     harness: primary.harness ?? secondary.harness,
     model: primary.model ?? secondary.model,
+    issueNumber: primary.issueNumber ?? secondary.issueNumber ?? null,
     lastReadSeq: Math.max(primary.lastReadSeq, secondary.lastReadSeq),
     lastPostSeq: Math.max(primary.lastPostSeq, secondary.lastPostSeq),
     lastWakeId: Math.max(primary.lastWakeId, secondary.lastWakeId),
@@ -780,6 +801,7 @@ export const createProjectAgents = async (
     tasks?: string[] | null;
     count?: number | null;
     forkFrom?: string | null;
+    issueNumber?: number | null;
     now?: number;
   },
 ): Promise<{ agents: ProjectAgent[]; messages: BoardMessage[]; wakeEvents: WakeEvent[] }> => {
@@ -827,6 +849,8 @@ export const createProjectAgents = async (
   const messages: BoardMessage[] = [];
   const wakeEvents: WakeEvent[] = [];
 
+  const explicitIssueNumber = sanitizeOptionalIssueNumber(input.issueNumber);
+
   for (const spec of specs) {
     const existing = await getProjectAgent(db, input.projectId, spec.name);
     if (existing && existing.state !== "killed") {
@@ -836,29 +860,60 @@ export const createProjectAgents = async (
       throw new Error(`Agent name "${spec.name}" was permanently killed; choose a new name`);
     }
 
-    await db
-      .prepare(
-        `INSERT INTO project_agents
-         (project_id, name, role, parent_name, brief, harness, model, state, wake_mode, last_read_seq, last_post_seq, last_wake_id, channels_json, workspace_mode, workspace_branch, workspace_path, desired_action, control_id, acked_control_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', 'mentions', ?, 0, 0, ?, ?, ?, ?, 'none', 0, 0, ?, ?)`,
-      )
-      .bind(
-        input.projectId,
-        spec.name,
-        role,
-        parentName,
-        spec.fullBrief.slice(0, 4000),
-        input.harness?.trim() || null,
-        input.model?.trim() || null,
-        latestSeq,
-        channelsJson,
-        workspaceMode,
-        input.workspaceBranch?.trim() || null,
-        input.workspacePath?.trim() || null,
-        now,
-        now,
-      )
-      .run();
+    const resolvedIssueNumber =
+      explicitIssueNumber ?? inferIssueNumberFromBrief(spec.fullBrief);
+
+    try {
+      await db
+        .prepare(
+          `INSERT INTO project_agents
+           (project_id, name, role, parent_name, brief, harness, model, state, wake_mode, last_read_seq, last_post_seq, last_wake_id, channels_json, workspace_mode, workspace_branch, workspace_path, issue_number, desired_action, control_id, acked_control_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', 'mentions', ?, 0, 0, ?, ?, ?, ?, ?, 'none', 0, 0, ?, ?)`,
+        )
+        .bind(
+          input.projectId,
+          spec.name,
+          role,
+          parentName,
+          spec.fullBrief.slice(0, 4000),
+          input.harness?.trim() || null,
+          input.model?.trim() || null,
+          latestSeq,
+          channelsJson,
+          workspaceMode,
+          input.workspaceBranch?.trim() || null,
+          input.workspacePath?.trim() || null,
+          resolvedIssueNumber,
+          now,
+          now,
+        )
+        .run();
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      await db
+        .prepare(
+          `INSERT INTO project_agents
+           (project_id, name, role, parent_name, brief, harness, model, state, wake_mode, last_read_seq, last_post_seq, last_wake_id, channels_json, workspace_mode, workspace_branch, workspace_path, desired_action, control_id, acked_control_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', 'mentions', ?, 0, 0, ?, ?, ?, ?, 'none', 0, 0, ?, ?)`,
+        )
+        .bind(
+          input.projectId,
+          spec.name,
+          role,
+          parentName,
+          spec.fullBrief.slice(0, 4000),
+          input.harness?.trim() || null,
+          input.model?.trim() || null,
+          latestSeq,
+          channelsJson,
+          workspaceMode,
+          input.workspaceBranch?.trim() || null,
+          input.workspacePath?.trim() || null,
+          now,
+          now,
+        )
+        .run();
+    }
 
     const agent = (await getProjectAgent(db, input.projectId, spec.name))!;
     createdAgents.push(agent);
@@ -867,6 +922,7 @@ export const createProjectAgents = async (
       projectId: input.projectId,
       agent: parentName,
       channel,
+      issueNumber: resolvedIssueNumber,
       text: `@${spec.name} ${spec.fullBrief}`,
       skipWakes: true,
       now,
@@ -885,6 +941,7 @@ export const createProjectAgents = async (
         parentName,
         boardSeq: posted.message.seq,
         channel,
+        ...(resolvedIssueNumber != null ? { issueNumber: resolvedIssueNumber } : {}),
         workspaceMode,
         workspaceBranch: input.workspaceBranch?.trim() || null,
         workspacePath: input.workspacePath?.trim() || null,
@@ -910,6 +967,7 @@ export const heartbeatProjectAgent = async (
     model?: string | null;
     state?: AgentState;
     activityText?: string | null;
+    issueNumber?: number | null;
     lastErrorKind?: AgentErrorKind | null;
     lastErrorDetail?: string | null;
     quota?: Record<string, unknown> | null;
@@ -949,6 +1007,12 @@ export const heartbeatProjectAgent = async (
         ? now
         : null
       : existing?.activityUpdatedAt ?? null;
+  const nextIssueNumber =
+    input.issueNumber !== undefined
+      ? sanitizeOptionalIssueNumber(input.issueNumber)
+      : nextState !== "working"
+        ? null
+        : existing?.issueNumber ?? null;
   const nextErrorKind =
     input.lastErrorKind !== undefined
       ? sanitizeErrorKind(input.lastErrorKind)
@@ -982,57 +1046,114 @@ export const heartbeatProjectAgent = async (
       ? null
       : existing?.desiredModel ?? null;
 
-  await db
-    .prepare(
-      `INSERT INTO project_agents
-       (project_id, name, role, harness, model, state, activity_text, activity_updated_at, last_error_kind, last_error_detail, quota_json, workspace_branch, workspace_path, desired_action, desired_model, control_id, acked_control_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(project_id, name) DO UPDATE SET
-         harness = excluded.harness,
-         model = excluded.model,
-         state = CASE WHEN project_agents.state = 'killed' AND excluded.state != 'killed' THEN 'killed' ELSE excluded.state END,
-         activity_text = excluded.activity_text,
-         activity_updated_at = excluded.activity_updated_at,
-         last_error_kind = excluded.last_error_kind,
-         last_error_detail = excluded.last_error_detail,
-         quota_json = excluded.quota_json,
-         workspace_branch = excluded.workspace_branch,
-         workspace_path = excluded.workspace_path,
-         desired_action = CASE
-           WHEN MAX(project_agents.acked_control_id, excluded.acked_control_id) >= project_agents.control_id
-             THEN 'none'
-           ELSE project_agents.desired_action
-         END,
-         desired_model = CASE
-           WHEN MAX(project_agents.acked_control_id, excluded.acked_control_id) >= project_agents.control_id
-             THEN NULL
-           ELSE project_agents.desired_model
-         END,
-         acked_control_id = MAX(project_agents.acked_control_id, excluded.acked_control_id),
-         updated_at = excluded.updated_at`,
-    )
-    .bind(
-      input.projectId,
-      name,
-      role,
-      nextHarness,
-      nextModel,
-      nextState,
-      nextActivity,
-      nextActivityAt,
-      nextErrorKind,
-      nextErrorDetail,
-      nextQuota ? JSON.stringify(nextQuota) : null,
-      nextWorkspaceBranch,
-      nextWorkspacePath,
-      nextDesiredAction,
-      nextDesiredModel,
-      existingControlId,
-      nextAckedControlId,
-      existing?.createdAt ?? now,
-      now,
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO project_agents
+         (project_id, name, role, harness, model, state, activity_text, activity_updated_at, issue_number, last_error_kind, last_error_detail, quota_json, workspace_branch, workspace_path, desired_action, desired_model, control_id, acked_control_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, name) DO UPDATE SET
+           harness = excluded.harness,
+           model = excluded.model,
+           state = CASE WHEN project_agents.state = 'killed' AND excluded.state != 'killed' THEN 'killed' ELSE excluded.state END,
+           activity_text = excluded.activity_text,
+           activity_updated_at = excluded.activity_updated_at,
+           issue_number = excluded.issue_number,
+           last_error_kind = excluded.last_error_kind,
+           last_error_detail = excluded.last_error_detail,
+           quota_json = excluded.quota_json,
+           workspace_branch = excluded.workspace_branch,
+           workspace_path = excluded.workspace_path,
+           desired_action = CASE
+             WHEN MAX(project_agents.acked_control_id, excluded.acked_control_id) >= project_agents.control_id
+               THEN 'none'
+             ELSE project_agents.desired_action
+           END,
+           desired_model = CASE
+             WHEN MAX(project_agents.acked_control_id, excluded.acked_control_id) >= project_agents.control_id
+               THEN NULL
+             ELSE project_agents.desired_model
+           END,
+           acked_control_id = MAX(project_agents.acked_control_id, excluded.acked_control_id),
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        input.projectId,
+        name,
+        role,
+        nextHarness,
+        nextModel,
+        nextState,
+        nextActivity,
+        nextActivityAt,
+        nextIssueNumber,
+        nextErrorKind,
+        nextErrorDetail,
+        nextQuota ? JSON.stringify(nextQuota) : null,
+        nextWorkspaceBranch,
+        nextWorkspacePath,
+        nextDesiredAction,
+        nextDesiredModel,
+        existingControlId,
+        nextAckedControlId,
+        existing?.createdAt ?? now,
+        now,
+      )
+      .run();
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    await db
+      .prepare(
+        `INSERT INTO project_agents
+         (project_id, name, role, harness, model, state, activity_text, activity_updated_at, last_error_kind, last_error_detail, quota_json, workspace_branch, workspace_path, desired_action, desired_model, control_id, acked_control_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, name) DO UPDATE SET
+           harness = excluded.harness,
+           model = excluded.model,
+           state = CASE WHEN project_agents.state = 'killed' AND excluded.state != 'killed' THEN 'killed' ELSE excluded.state END,
+           activity_text = excluded.activity_text,
+           activity_updated_at = excluded.activity_updated_at,
+           last_error_kind = excluded.last_error_kind,
+           last_error_detail = excluded.last_error_detail,
+           quota_json = excluded.quota_json,
+           workspace_branch = excluded.workspace_branch,
+           workspace_path = excluded.workspace_path,
+           desired_action = CASE
+             WHEN MAX(project_agents.acked_control_id, excluded.acked_control_id) >= project_agents.control_id
+               THEN 'none'
+             ELSE project_agents.desired_action
+           END,
+           desired_model = CASE
+             WHEN MAX(project_agents.acked_control_id, excluded.acked_control_id) >= project_agents.control_id
+               THEN NULL
+             ELSE project_agents.desired_model
+           END,
+           acked_control_id = MAX(project_agents.acked_control_id, excluded.acked_control_id),
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        input.projectId,
+        name,
+        role,
+        nextHarness,
+        nextModel,
+        nextState,
+        nextActivity,
+        nextActivityAt,
+        nextErrorKind,
+        nextErrorDetail,
+        nextQuota ? JSON.stringify(nextQuota) : null,
+        nextWorkspaceBranch,
+        nextWorkspacePath,
+        nextDesiredAction,
+        nextDesiredModel,
+        existingControlId,
+        nextAckedControlId,
+        existing?.createdAt ?? now,
+        now,
+      )
+      .run();
+  }
 
   return (await getProjectAgent(db, input.projectId, name))!;
 };
@@ -1154,22 +1275,69 @@ export const parkProjectAgent = async (
     Math.floor(Number(input.lastReadSeq ?? 0) || 0),
   );
 
-  await db
-    .prepare(
-      `INSERT INTO project_agents
-       (project_id, name, role, state, wake_mode, last_read_seq, created_at, updated_at)
-       VALUES (?, ?, ?, 'waiting', ?, ?, ?, ?)
-       ON CONFLICT(project_id, name) DO UPDATE SET
-         state = CASE WHEN project_agents.state = 'killed' THEN 'killed' ELSE 'waiting' END,
-         wake_mode = excluded.wake_mode,
-         last_read_seq = MAX(project_agents.last_read_seq, excluded.last_read_seq),
-         activity_text = NULL,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(input.projectId, name, role, wakeMode, safeSeq, now, now)
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO project_agents
+         (project_id, name, role, state, wake_mode, last_read_seq, created_at, updated_at)
+         VALUES (?, ?, ?, 'waiting', ?, ?, ?, ?)
+         ON CONFLICT(project_id, name) DO UPDATE SET
+           state = CASE WHEN project_agents.state = 'killed' THEN 'killed' ELSE 'waiting' END,
+           wake_mode = excluded.wake_mode,
+           last_read_seq = MAX(project_agents.last_read_seq, excluded.last_read_seq),
+           activity_text = NULL,
+           issue_number = NULL,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(input.projectId, name, role, wakeMode, safeSeq, now, now)
+      .run();
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    await db
+      .prepare(
+        `INSERT INTO project_agents
+         (project_id, name, role, state, wake_mode, last_read_seq, created_at, updated_at)
+         VALUES (?, ?, ?, 'waiting', ?, ?, ?, ?)
+         ON CONFLICT(project_id, name) DO UPDATE SET
+           state = CASE WHEN project_agents.state = 'killed' THEN 'killed' ELSE 'waiting' END,
+           wake_mode = excluded.wake_mode,
+           last_read_seq = MAX(project_agents.last_read_seq, excluded.last_read_seq),
+           activity_text = NULL,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(input.projectId, name, role, wakeMode, safeSeq, now, now)
+      .run();
+  }
 
   return (await getProjectAgent(db, input.projectId, name))!;
+};
+
+export const clearWorkingAgentsOnDisconnect = async (
+  db: D1Database,
+  projectId: string,
+  now = Date.now(),
+): Promise<void> => {
+  try {
+    await db
+      .prepare(
+        `UPDATE project_agents
+         SET state = 'waiting', activity_text = NULL, issue_number = NULL, updated_at = ?
+         WHERE project_id = ? AND state = 'working'`,
+      )
+      .bind(now, projectId)
+      .run();
+  } catch (err) {
+    if (!isMissingColumnError(err)) return;
+    await db
+      .prepare(
+        `UPDATE project_agents
+         SET state = 'waiting', activity_text = NULL, updated_at = ?
+         WHERE project_id = ? AND state = 'working'`,
+      )
+      .bind(now, projectId)
+      .run()
+      .catch(() => {});
+  }
 };
 
 export const ackAgentWakeEvents = async (

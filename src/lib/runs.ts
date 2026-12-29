@@ -1,15 +1,33 @@
-import type { AgentRun, Issue, LedgerEvent, ProjectLock } from "../types";
+import type {
+  AgentRun,
+  Issue,
+  LedgerEvent,
+  ProjectAgent,
+  ProjectLock,
+} from "../types";
 
 export const CLAIRE_RUN_STALE_MS = 15 * 60 * 1000;
 export const WORKER_RUN_STALE_MS = 20 * 60 * 1000;
 
 export interface ActiveIssueWork {
-  source: "lock" | "run";
+  source: "lock" | "run" | "agent";
   agentName: string;
   note: string | null;
+  liveStep: string | null;
+  doingLine: string;
   startedAt: number;
   updatedAt: number;
   expiresAt: number | null;
+}
+
+export interface LiveStatusLine {
+  id: string;
+  issueNumber: number | null;
+  issueTitle: string | null;
+  agentName: string;
+  doingLine: string;
+  startedAt: number;
+  updatedAt: number;
 }
 
 export const isRunActive = (
@@ -24,16 +42,34 @@ export const isRunActive = (
   return now - lastActivityAt < maxAge;
 };
 
+export const isAgentActivelyWorking = (
+  agent: Pick<ProjectAgent, "state" | "updatedAt" | "activityUpdatedAt">,
+  now: number = Date.now(),
+): boolean => {
+  if (agent.state !== "working") return false;
+  const lastActivityAt = Math.max(
+    agent.activityUpdatedAt || 0,
+    agent.updatedAt || 0,
+  );
+  if (lastActivityAt <= 0) return false;
+  return now - lastActivityAt < WORKER_RUN_STALE_MS;
+};
+
 export const hasLiveAgentActivity = (
   runs: readonly Pick<AgentRun, "status" | "role" | "startedAt" | "updatedAt">[],
   locks: readonly Pick<ProjectLock, "expiresAt">[],
   hasConnectedWatcher: boolean,
   now: number = Date.now(),
+  agents: readonly Pick<
+    ProjectAgent,
+    "state" | "updatedAt" | "activityUpdatedAt"
+  >[] = [],
 ): boolean => {
   if (!hasConnectedWatcher) return false;
   return (
     runs.some((r) => isRunActive(r, now)) ||
-    locks.some((l) => l.expiresAt > now)
+    locks.some((l) => l.expiresAt > now) ||
+    agents.some((a) => isAgentActivelyWorking(a, now))
   );
 };
 
@@ -104,10 +140,79 @@ export const getActiveIssueLock = (
 export const formatActiveIssueWorkNote = (
   note?: string | null,
 ): string | null => {
-  const trimmed = (note ?? "").trim();
+  const trimmed = (note ?? "").replace(/\s+/g, " ").trim();
   if (!trimmed) return null;
-  if (/^working on issue$/i.test(trimmed)) return null;
+  if (/^(?:working on issue|background worker running)$/i.test(trimmed)) {
+    return null;
+  }
   return trimmed;
+};
+
+export const formatAgentActivityText = (
+  text?: string | null,
+): string | null => {
+  const trimmed = (text ?? "").replace(/\s+/g, " ").trim();
+  if (!trimmed) return null;
+  return trimmed;
+};
+
+const isGenericLiveStep = (text: string): boolean =>
+  /^(?:starting|working|finishing|working on issue|background worker running)(?:\.{3}|…)?$/i.test(
+    text.trim(),
+  );
+
+const isAutoWakeStep = (text: string): boolean =>
+  /^(?:picked up new issue|responding to reply|scheduled follow-up due|experiment evaluation due)$/i.test(
+    text.trim(),
+  );
+
+const composeIssueDoingLine = (input: {
+  note: string | null;
+  noteUpdatedAt: number;
+  noteIsAutoWake: boolean;
+  liveStep: string | null;
+  liveStepUpdatedAt: number;
+}): string => {
+  const note = input.note?.trim() || null;
+  const live = input.liveStep?.trim() || null;
+
+  if (note && live) {
+    if (isGenericLiveStep(live)) return note;
+    if (note.toLowerCase() === live.toLowerCase()) return note;
+    if (input.noteIsAutoWake) return live;
+    if (
+      input.noteUpdatedAt > 0 &&
+      input.liveStepUpdatedAt > 0 &&
+      input.noteUpdatedAt > input.liveStepUpdatedAt + 1_500
+    ) {
+      return note;
+    }
+    return `${note} · ${live}`;
+  }
+
+  if (note) return note;
+  if (live) return live;
+  return "Working on this";
+};
+
+export const getActiveIssueAgent = (
+  agents: readonly ProjectAgent[],
+  issue: Pick<Issue, "number" | "status">,
+  now: number = Date.now(),
+): ProjectAgent | null => {
+  if (issue.status !== "open" || agents.length === 0) return null;
+  let best: ProjectAgent | null = null;
+  let bestUpdated = 0;
+  for (const agent of agents) {
+    if (agent.issueNumber !== issue.number) continue;
+    if (!isAgentActivelyWorking(agent, now)) continue;
+    const updated = Math.max(agent.activityUpdatedAt || 0, agent.updatedAt || 0);
+    if (!best || updated > bestUpdated) {
+      best = agent;
+      bestUpdated = updated;
+    }
+  }
+  return best;
 };
 
 export const getActiveIssueWork = (
@@ -115,36 +220,262 @@ export const getActiveIssueWork = (
   locks: readonly ProjectLock[],
   issue: Pick<Issue, "id" | "number" | "status" | "assigneeType" | "nextWakeAt">,
   now: number = Date.now(),
+  agents: readonly ProjectAgent[] = [],
 ): ActiveIssueWork | null => {
   if (issue.status !== "open") return null;
   const activeLock = getActiveIssueLock(locks, issue, now);
   const activeRun = getActiveIssueRun(runs, issue, now);
+  const activeAgent = getActiveIssueAgent(agents, issue, now);
+
+  if (!activeLock && !activeRun && !activeAgent) return null;
+
+  const lockNote = formatActiveIssueWorkNote(activeLock?.note);
+  const runNote = formatActiveIssueWorkNote(activeRun?.currentStep);
+  const liveStep = formatAgentActivityText(activeAgent?.activityText);
+  const liveStepUpdatedAt = activeAgent
+    ? Math.max(activeAgent.activityUpdatedAt || 0, activeAgent.updatedAt || 0)
+    : 0;
+
+  let chosenNote: string | null = null;
+  let chosenNoteUpdatedAt = 0;
+  let chosenNoteIsAutoWake = false;
+
+  if (lockNote && runNote) {
+    if (!isAutoWakeStep(runNote) && activeRun!.updatedAt > activeLock!.updatedAt) {
+      chosenNote = runNote;
+      chosenNoteUpdatedAt = activeRun!.updatedAt;
+      chosenNoteIsAutoWake = false;
+    } else {
+      chosenNote = lockNote;
+      chosenNoteUpdatedAt = activeLock!.updatedAt;
+      chosenNoteIsAutoWake = false;
+    }
+  } else if (lockNote) {
+    chosenNote = lockNote;
+    chosenNoteUpdatedAt = activeLock!.updatedAt;
+  } else if (runNote) {
+    chosenNote = runNote;
+    chosenNoteUpdatedAt = activeRun!.updatedAt;
+    chosenNoteIsAutoWake = isAutoWakeStep(runNote);
+  }
+
+  const doingLine = composeIssueDoingLine({
+    note: chosenNote,
+    noteUpdatedAt: chosenNoteUpdatedAt,
+    noteIsAutoWake: chosenNoteIsAutoWake,
+    liveStep,
+    liveStepUpdatedAt,
+  });
+
+  const startedCandidates = [
+    activeLock?.acquiredAt,
+    activeRun?.startedAt,
+    activeAgent?.activityUpdatedAt ?? activeAgent?.updatedAt,
+  ].filter((t): t is number => typeof t === "number" && t > 0);
+  const startedAt =
+    startedCandidates.length > 0 ? Math.min(...startedCandidates) : now;
+  const updatedAt = Math.max(
+    activeLock?.updatedAt ?? 0,
+    activeRun?.updatedAt ?? 0,
+    liveStepUpdatedAt,
+  );
 
   if (activeLock) {
-    const lockNote = formatActiveIssueWorkNote(activeLock.note);
-    const runNote = formatActiveIssueWorkNote(activeRun?.currentStep);
     return {
       source: "lock",
-      agentName: activeLock.owner || activeRun?.agentName || "claire",
-      note: lockNote ?? runNote,
-      startedAt: activeLock.acquiredAt,
-      updatedAt: activeLock.updatedAt,
+      agentName: activeAgent?.name || activeLock.owner || activeRun?.agentName || "claire",
+      note: chosenNote,
+      liveStep,
+      doingLine,
+      startedAt,
+      updatedAt: updatedAt || activeLock.updatedAt,
       expiresAt: activeLock.expiresAt,
     };
   }
 
-  if (activeRun) {
+  if (activeAgent) {
     return {
-      source: "run",
-      agentName: activeRun.agentName || "claire",
-      note: formatActiveIssueWorkNote(activeRun.currentStep),
-      startedAt: activeRun.startedAt,
-      updatedAt: activeRun.updatedAt,
+      source: "agent",
+      agentName: activeAgent.name || "claire",
+      note: chosenNote ?? liveStep,
+      liveStep,
+      doingLine,
+      startedAt,
+      updatedAt: updatedAt || liveStepUpdatedAt,
       expiresAt: null,
     };
   }
 
-  return null;
+  return {
+    source: "run",
+    agentName: activeRun!.agentName || "claire",
+    note: runNote,
+    liveStep: null,
+    doingLine,
+    startedAt: activeRun!.startedAt,
+    updatedAt: activeRun!.updatedAt,
+    expiresAt: null,
+  };
+};
+
+export const buildLiveStatusLines = (input: {
+  issues: readonly Pick<
+    Issue,
+    "id" | "number" | "title" | "status" | "assigneeType" | "nextWakeAt"
+  >[];
+  runs: AgentRun[];
+  locks: readonly ProjectLock[];
+  agents?: readonly ProjectAgent[];
+  now?: number;
+}): LiveStatusLine[] => {
+  const now = input.now ?? Date.now();
+  const agents = input.agents ?? [];
+  const issueLines: LiveStatusLine[] = [];
+  const generalLines: LiveStatusLine[] = [];
+  const coveredIssueNumbers = new Set<number>();
+  const coveredAgentNames = new Set<string>();
+  const issueStatusByNumber = new Map<number, Issue["status"]>();
+
+  for (const issue of input.issues) {
+    issueStatusByNumber.set(issue.number, issue.status);
+    if (issue.status !== "open") continue;
+    const work = getActiveIssueWork(
+      input.runs,
+      input.locks,
+      issue,
+      now,
+      agents,
+    );
+    if (!work) continue;
+    coveredIssueNumbers.add(issue.number);
+    if (work.agentName) {
+      coveredAgentNames.add(work.agentName.trim().toLowerCase());
+    }
+    for (const agent of agents) {
+      if (
+        agent.issueNumber === issue.number &&
+        isAgentActivelyWorking(agent, now)
+      ) {
+        coveredAgentNames.add(agent.name.trim().toLowerCase());
+      }
+    }
+    issueLines.push({
+      id: `issue:${issue.number}`,
+      issueNumber: issue.number,
+      issueTitle: issue.title,
+      agentName: work.agentName,
+      doingLine: work.doingLine,
+      startedAt: work.startedAt,
+      updatedAt: work.updatedAt,
+    });
+  }
+
+  for (const agent of agents) {
+    if (!isAgentActivelyWorking(agent, now)) continue;
+    const lowerName = agent.name.trim().toLowerCase();
+    if (agent.issueNumber != null && coveredIssueNumbers.has(agent.issueNumber)) {
+      continue;
+    }
+    if (
+      agent.issueNumber != null &&
+      issueStatusByNumber.has(agent.issueNumber) &&
+      issueStatusByNumber.get(agent.issueNumber) !== "open"
+    ) {
+      continue;
+    }
+    if (agent.issueNumber == null && coveredAgentNames.has(lowerName)) {
+      continue;
+    }
+    coveredAgentNames.add(lowerName);
+    const ts = Math.max(agent.activityUpdatedAt || 0, agent.updatedAt || 0) || now;
+    generalLines.push({
+      id: `agent:${agent.name}`,
+      issueNumber: agent.issueNumber ?? null,
+      issueTitle: null,
+      agentName: agent.name,
+      doingLine: formatAgentActivityText(agent.activityText) ?? "Working",
+      startedAt: ts,
+      updatedAt: ts,
+    });
+  }
+
+  for (const lock of input.locks) {
+    if (lock.expiresAt <= now) continue;
+    const issueNum = parseIssueNumberFromLockScope(lock.scope);
+    if (issueNum != null) {
+      if (coveredIssueNumbers.has(issueNum)) continue;
+      if (
+        issueStatusByNumber.has(issueNum) &&
+        issueStatusByNumber.get(issueNum) !== "open"
+      ) {
+        continue;
+      }
+      coveredIssueNumbers.add(issueNum);
+      if (lock.owner) coveredAgentNames.add(lock.owner.trim().toLowerCase());
+      issueLines.push({
+        id: `lock:${lock.scope}`,
+        issueNumber: issueNum,
+        issueTitle: null,
+        agentName: lock.owner || "claire",
+        doingLine: formatActiveIssueWorkNote(lock.note) ?? "Working on this",
+        startedAt: lock.acquiredAt,
+        updatedAt: lock.updatedAt,
+      });
+      continue;
+    }
+    if (lock.owner) coveredAgentNames.add(lock.owner.trim().toLowerCase());
+    generalLines.push({
+      id: `lock:${lock.scope}`,
+      issueNumber: null,
+      issueTitle: lock.scope,
+      agentName: lock.owner || "claire",
+      doingLine: formatActiveIssueWorkNote(lock.note) ?? "Working",
+      startedAt: lock.acquiredAt,
+      updatedAt: lock.updatedAt,
+    });
+  }
+
+  for (const run of input.runs) {
+    if (!isRunActive(run, now)) continue;
+    if (run.issueNumber != null && coveredIssueNumbers.has(run.issueNumber)) {
+      continue;
+    }
+    if (
+      run.issueNumber != null &&
+      issueStatusByNumber.has(run.issueNumber) &&
+      issueStatusByNumber.get(run.issueNumber) !== "open"
+    ) {
+      continue;
+    }
+    const lowerName = (run.agentName || "claire").trim().toLowerCase();
+    const isCoordRun =
+      run.role === "claire" &&
+      (coveredAgentNames.has("claire") ||
+        coveredAgentNames.has("coordinator") ||
+        coveredAgentNames.has(lowerName));
+    if (isCoordRun) continue;
+    coveredAgentNames.add(lowerName);
+    generalLines.push({
+      id: `run:${run.id}`,
+      issueNumber: run.issueNumber ?? null,
+      issueTitle: null,
+      agentName: run.agentName || "claire",
+      doingLine: formatAgentActivityText(run.currentStep) ?? "Working",
+      startedAt: run.startedAt,
+      updatedAt: run.updatedAt,
+    });
+  }
+
+  issueLines.sort(
+    (a, b) =>
+      a.startedAt - b.startedAt ||
+      (a.issueNumber ?? 0) - (b.issueNumber ?? 0),
+  );
+  generalLines.sort(
+    (a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id),
+  );
+
+  return [...issueLines, ...generalLines];
 };
 
 export const formatRunAgentLabel = (

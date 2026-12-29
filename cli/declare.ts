@@ -554,15 +554,29 @@ export const buildTurnHeaders = (
 
 export const extractWakeIssueNumbers = (events: WakeEventMsg[]): number[] => {
   const nums = new Set<number>();
+  const addNum = (raw: unknown) => {
+    const cleaned = typeof raw === "string" ? raw.trim().replace(/^#/, "") : raw;
+    const n = Number(cleaned);
+    if (Number.isInteger(n) && n > 0) {
+      nums.add(n);
+    }
+  };
   for (const ev of events) {
     const payload = ev.payload;
-    if (!payload || typeof payload !== "object") continue;
-    const raw =
-      (payload as Record<string, unknown>).issueNumber ??
-      (payload as Record<string, unknown>).number;
-    const n = Number(raw);
-    if (Number.isFinite(n) && n > 0) {
-      nums.add(Math.floor(n));
+    if (payload && typeof payload === "object") {
+      const rec = payload as Record<string, unknown>;
+      addNum(rec.issueNumber ?? rec.number);
+      if (Array.isArray(rec.issueNumbers)) {
+        for (const item of rec.issueNumbers) addNum(item);
+      }
+      if (
+        ev.kind === "agent.spawned" &&
+        rec.issueNumber == null &&
+        typeof rec.brief === "string"
+      ) {
+        const m = rec.brief.match(/\bissue\s*(?:#|:|\s)\s*(\d+)\b/i);
+        if (m) addNum(m[1]);
+      }
     }
   }
   return Array.from(nums);
@@ -1170,6 +1184,7 @@ export const buildWakePrompt = (
               ]
             : []),
           "Work the most important, highest-impact items first, align with the owner on a numeric daily uncached token budget by declare's usage formula (`uncachedTokens = inputTokens + outputTokens` — never Low/Medium/High or Light/Steady/Fast labels). ONLY defer with `--wait-hours` or a one-shot `dcl schedule create --in-hours <N>` when a concrete numeric daily uncached token budget IS set in the document and trailing uncached token burn (`last24h.uncachedTokens` / `last7d.uncachedTokensPerDay`, not cached `totalTokens`) approaches or exceeds that cap — never self-hibernate when no numeric cap is set or the owner chose \"No daily token cap\".",
+          "Keep live per-issue status fresh while working: `dcl watch` streams your live activity automatically, and you can set a crisp plain-English one-liner on any issue you're actively working on via `dcl issue status <N> \"...\"` or `dcl lock acquire issue:<N> --note \"...\"` (and pass `--issue <N>` on `dcl worker add` when spawning a worker for a specific issue).",
           "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents or `dcl worker add` workers (`--workspace share` for isolated git worktrees), and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
           "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
           "`--notify` (Acknowledge) is strictly zero-action — ONLY for pure FYIs or answering a human's question where NO human action is requested. NEVER put a human action request (clicking a CAPTCHA, submitting a form, approving, replying, emailing, testing) inside a `--notify` comment on a `bot`-assigned issue: either hand the issue to `human` (`--reassign human` + `--actions`), or if you still own a separate bot wait/subtask on the same issue (e.g. `--wait-hours 6`), open a tiny dedicated human-assigned child issue (`--parent <N> --assignee human --actions '[{\"label\":\"Done\",\"style\":\"primary\"},{\"label\":\"Skip for now\"}]'`) for that human action and keep the parent quietly on `bot` without `--notify`.",
@@ -2089,23 +2104,278 @@ const compactActivityArg = (value: unknown, maxLen = 42): string => {
     : singleLine;
 };
 
-const summarizeToolCall = (name: string, input: unknown): string => {
-  const cleanName = name.trim();
-  if (!cleanName) return "tool";
-  if (!input || typeof input !== "object") return cleanName;
-  const rec = input as Record<string, unknown>;
-  const cmd = compactActivityArg(rec.command ?? rec.CommandLine ?? rec.cmd);
-  if (cmd) return `${cleanName}: ${cmd}`;
-  const pathVal = rec.file_path ?? rec.path ?? rec.TargetFile ?? rec.AbsolutePath;
-  if (typeof pathVal === "string" && pathVal.trim()) {
-    return `${cleanName} ${compactActivityArg(basename(pathVal.trim()), 36)}`;
+const SHELL_TOOL_NAMES = new Set([
+  "bash",
+  "run_command",
+  "shell",
+  "execute_command",
+  "command_execution",
+  "terminal",
+]);
+const READ_TOOL_NAMES = new Set([
+  "read",
+  "read_file",
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
+]);
+const EDIT_TOOL_NAMES = new Set([
+  "edit",
+  "edit_file",
+  "multiedit",
+  "replace_file_content",
+  "multi_replace_file_content",
+]);
+const WRITE_TOOL_NAMES = new Set(["write", "write_file", "write_to_file"]);
+const SEARCH_TOOL_NAMES = new Set([
+  "grep",
+  "grep_search",
+  "ripgrep",
+  "glob",
+  "find_by_name",
+  "list_dir",
+]);
+const WEB_SEARCH_TOOL_NAMES = new Set([
+  "search_web",
+  "web_search",
+  "websearch",
+]);
+const WEB_FETCH_TOOL_NAMES = new Set([
+  "read_url_content",
+  "webfetch",
+  "fetch",
+]);
+const SUBAGENT_TOOL_NAMES = new Set([
+  "invoke_subagent",
+  "agent",
+  "task",
+]);
+
+const extractIssueNumberFromCommand = (cmd: string): number | null => {
+  const patterns = [
+    /\b(?:dcl|declare)\s+issue\s+(?:read|comment|status|close|verdict|reassign)\s+#?(\d+)\b/i,
+    /\b(?:dcl|declare)\s+lock\s+(?:acquire|renew|run)\s+issue:#?(\d+)\b/i,
+    /\b(?:dcl|declare)\s+board\s+post\b[^\n]*--issue(?:=|\s+)#?(\d+)\b/i,
+  ];
+  for (const re of patterns) {
+    const m = cmd.match(re);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > 0) return n;
+    }
   }
+  return null;
+};
+
+const summarizeShellCommand = (
+  rawCmd: string,
+  summaryHint?: string,
+): string | null => {
+  const trimmed = rawCmd.replace(/\s+/g, " ").trim();
+  if (!trimmed) return summaryHint ? compactActivityArg(summaryHint, 64) : "Running command";
+
+  // Strip leading `cd <dir> &&` boilerplate so the real command shines
+  const stripped = trimmed.replace(/^cd\s+[^;&|]+&&\s*/i, "").trim();
+
+  // Suppress pure status/lock bookkeeping so explicit human notes aren't overwritten
+  if (/^(?:dcl|declare)\s+issue\s+status\b/i.test(stripped)) return null;
+  if (/^(?:dcl|declare)\s+lock\s+(?:acquire|renew|release)\b/i.test(stripped)) {
+    return null;
+  }
+
+  // Friendly labels for declare CLI commands
+  if (/^(?:dcl|declare)\s+state\b/i.test(stripped)) return "Checking project state";
+  if (/^(?:dcl|declare)\s+doc\s+read\b/i.test(stripped)) return "Reading project doc";
+  if (/^(?:dcl|declare)\s+doc\s+update\b/i.test(stripped)) return "Updating status page";
+  const issueRead = stripped.match(/^(?:dcl|declare)\s+issue\s+read\s+#?(\d+)\b/i);
+  if (issueRead) return `Reading issue #${issueRead[1]}`;
+  const issueComment = stripped.match(/^(?:dcl|declare)\s+issue\s+comment\s+#?(\d+)\b/i);
+  if (issueComment) return `Posting update on #${issueComment[1]}`;
+  if (/^(?:dcl|declare)\s+issue\s+open\b/i.test(stripped)) return "Opening new issue";
+  const issueClose = stripped.match(/^(?:dcl|declare)\s+issue\s+close\s+#?(\d+)\b/i);
+  if (issueClose) return `Closing issue #${issueClose[1]}`;
+  const issueVerdict = stripped.match(/^(?:dcl|declare)\s+issue\s+verdict\s+#?(\d+)\b/i);
+  if (issueVerdict) return `Recording verdict on #${issueVerdict[1]}`;
+  if (/^(?:dcl|declare)\s+board\s+read\b/i.test(stripped)) return "Reading team board";
+  if (/^(?:dcl|declare)\s+board\s+post\b/i.test(stripped)) return "Posting to team board";
+  if (/^(?:dcl|declare)\s+worker\s+add\b/i.test(stripped)) return "Spawning worker";
+  if (/^(?:dcl|declare)\s+vault\s+proxy\b/i.test(stripped)) return "Calling external API";
+  if (/^(?:dcl|declare)\s+finish\b/i.test(stripped)) return "Wrapping up";
+
+  if (summaryHint) {
+    const cleanHint = compactActivityArg(summaryHint, 64);
+    if (cleanHint) return cleanHint;
+  }
+
+  return `Running ${compactActivityArg(stripped, 48)}`;
+};
+
+const summarizeToolCall = (name: string, input: unknown): string | null => {
+  const cleanName = name.trim();
+  if (!cleanName) return "Working";
+  const lower = cleanName.toLowerCase();
+  const rec =
+    input && typeof input === "object" && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : null;
+
+  const rawCmd =
+    rec && typeof (rec.command ?? rec.CommandLine ?? rec.cmd) === "string"
+      ? String(rec.command ?? rec.CommandLine ?? rec.cmd)
+      : "";
+  const summaryHint =
+    rec && typeof (rec.toolSummary ?? rec.description) === "string"
+      ? String(rec.toolSummary ?? rec.description)
+      : "";
+
+  if (SHELL_TOOL_NAMES.has(lower) || rawCmd) {
+    return summarizeShellCommand(rawCmd, summaryHint || undefined);
+  }
+
+  const pathVal =
+    rec &&
+    typeof (rec.file_path ?? rec.path ?? rec.Path ?? rec.TargetFile ?? rec.AbsolutePath) === "string"
+      ? String(rec.file_path ?? rec.path ?? rec.Path ?? rec.TargetFile ?? rec.AbsolutePath).trim()
+      : "";
+  const fileLabel = pathVal ? compactActivityArg(basename(pathVal), 40) : "";
+
+  if (READ_TOOL_NAMES.has(lower)) {
+    return fileLabel ? `Reading ${fileLabel}` : "Reading file";
+  }
+  if (EDIT_TOOL_NAMES.has(lower)) {
+    return fileLabel ? `Editing ${fileLabel}` : "Editing file";
+  }
+  if (WRITE_TOOL_NAMES.has(lower)) {
+    return fileLabel ? `Writing ${fileLabel}` : "Writing file";
+  }
+  if (SEARCH_TOOL_NAMES.has(lower)) {
+    const q = compactActivityArg(rec?.pattern ?? rec?.query ?? rec?.Query, 40);
+    if (q) return `Searching ${q}`;
+    if (fileLabel) return `Inspecting ${fileLabel}`;
+    return "Searching codebase";
+  }
+  if (WEB_SEARCH_TOOL_NAMES.has(lower)) {
+    const q = compactActivityArg(rec?.query ?? rec?.Query, 44);
+    return q ? `Searching web: ${q}` : "Searching web";
+  }
+  if (WEB_FETCH_TOOL_NAMES.has(lower)) {
+    const rawUrl = typeof (rec?.url ?? rec?.Url) === "string" ? String(rec?.url ?? rec?.Url).trim() : "";
+    if (rawUrl) {
+      try {
+        return `Reading ${new URL(rawUrl).hostname}`;
+      } catch {
+        return `Reading ${compactActivityArg(rawUrl, 40)}`;
+      }
+    }
+    return "Fetching page";
+  }
+  if (SUBAGENT_TOOL_NAMES.has(lower)) {
+    const roleOrDesc = compactActivityArg(rec?.Role ?? rec?.role ?? rec?.description, 44);
+    return roleOrDesc ? `Delegating: ${roleOrDesc}` : "Delegating task";
+  }
+
+  if (fileLabel) return `${cleanName} ${fileLabel}`;
   const query = compactActivityArg(
-    rec.pattern ?? rec.query ?? rec.description ?? rec.url ?? rec.prompt,
-    36,
+    rec?.toolSummary ??
+      rec?.pattern ??
+      rec?.query ??
+      rec?.description ??
+      rec?.url ??
+      rec?.prompt,
+    40,
   );
   if (query) return `${cleanName}: ${query}`;
   return cleanName;
+};
+
+export const extractIssueNumberFromHarnessLine = (
+  harness: SupportedHarness,
+  line: string,
+): number | null => {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return null;
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  const fromInput = (input: unknown): number | null => {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+    const rec = input as Record<string, unknown>;
+    const cmd = rec.command ?? rec.CommandLine ?? rec.cmd;
+    if (typeof cmd === "string" && cmd.trim()) {
+      return extractIssueNumberFromCommand(cmd);
+    }
+    if (rec.input && typeof rec.input === "object") {
+      return fromInput(rec.input);
+    }
+    return null;
+  };
+
+  if (harness === "agy") {
+    if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
+      const su = obj.step_update as Record<string, unknown>;
+      return fromInput(su.tool_input ?? su.input) ??
+        (typeof su.tool_action === "string" ? extractIssueNumberFromCommand(su.tool_action) : null);
+    }
+    return null;
+  }
+
+  if (harness === "claude") {
+    if (obj.type === "assistant" && obj.message && typeof obj.message === "object") {
+      const msg = obj.message as Record<string, unknown>;
+      const content = Array.isArray(msg.content) ? msg.content : [];
+      for (let i = content.length - 1; i >= 0; i -= 1) {
+        const block = content[i];
+        if (!block || typeof block !== "object") continue;
+        const b = block as Record<string, unknown>;
+        if (b.type === "tool_use") {
+          const found = fromInput(b.input);
+          if (found != null) return found;
+        }
+      }
+    }
+    return null;
+  }
+
+  if (harness === "codex") {
+    if (
+      (obj.type === "item.started" ||
+        obj.type === "item.updated" ||
+        obj.type === "item.completed") &&
+      obj.item &&
+      typeof obj.item === "object"
+    ) {
+      const item = obj.item as Record<string, unknown>;
+      if (item.type === "command_execution" && typeof item.command === "string") {
+        return extractIssueNumberFromCommand(item.command);
+      }
+    }
+    return null;
+  }
+
+  if (harness === "opencode") {
+    const part = (obj.part && typeof obj.part === "object" ? obj.part : obj) as Record<
+      string,
+      unknown
+    >;
+    const pType =
+      typeof part.type === "string"
+        ? part.type
+        : typeof obj.type === "string"
+          ? obj.type
+          : "";
+    if (pType === "tool" || pType === "tool_use") {
+      return fromInput(part.state ?? part.input);
+    }
+    return null;
+  }
+
+  return null;
 };
 
 export const extractHarnessActivityFromLine = (
@@ -2124,32 +2394,42 @@ export const extractHarnessActivityFromLine = (
   }
 
   if (harness === "agy") {
-    if (obj.event === "init") return "starting";
-    if (obj.event === "result") return "finishing";
+    if (obj.event === "init") return "Starting";
+    if (obj.event === "result") return "Finishing";
     if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
       const su = obj.step_update as Record<string, unknown>;
+      const toolName = compactActivityArg(su.tool_name ?? su.tool ?? su.name, 32);
+      const toolInput = su.tool_input ?? su.input;
+      if (toolName && SHELL_TOOL_NAMES.has(toolName.toLowerCase())) {
+        const shellSummary = summarizeToolCall(toolName, toolInput);
+        if (shellSummary === null) return null;
+        const actionHint = compactActivityArg(
+          su.tool_action ?? su.tool_summary ?? su.title ?? su.summary,
+          64,
+        );
+        return actionHint || shellSummary;
+      }
       const action = compactActivityArg(
         su.tool_action ?? su.tool_summary ?? su.title ?? su.summary,
-        48,
+        64,
       );
       if (action) return action;
-      const toolName = compactActivityArg(su.tool_name ?? su.tool ?? su.name, 32);
-      if (toolName) return summarizeToolCall(toolName, su.tool_input ?? su.input);
+      if (toolName) return summarizeToolCall(toolName, toolInput);
       const stepType = compactActivityArg(su.step_type, 24);
       if (stepType) {
-        return stepType === "planner" || stepType === "thought" ? "thinking" : stepType;
+        return stepType === "planner" || stepType === "thought" ? "Thinking" : stepType;
       }
     }
     if (obj.event === "assistant" || obj.event === "delta" || obj.event === "message") {
-      return "writing response";
+      return "Writing response";
     }
     return null;
   }
 
   if (harness === "claude") {
-    if (obj.type === "system" && obj.subtype === "init") return "starting";
-    if (obj.type === "result") return "finishing";
-    if (obj.type === "user") return "processing tool result";
+    if (obj.type === "system" && obj.subtype === "init") return "Starting";
+    if (obj.type === "result") return "Finishing";
+    if (obj.type === "user") return "Processing tool result";
     if (obj.type === "assistant" && obj.message && typeof obj.message === "object") {
       const msg = obj.message as Record<string, unknown>;
       const content = Array.isArray(msg.content) ? msg.content : [];
@@ -2160,9 +2440,9 @@ export const extractHarnessActivityFromLine = (
         if (b.type === "tool_use" && typeof b.name === "string") {
           return summarizeToolCall(b.name, b.input);
         }
-        if (b.type === "thinking") return "thinking";
+        if (b.type === "thinking") return "Thinking";
         if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-          return "writing response";
+          return "Writing response";
         }
       }
     }
@@ -2170,9 +2450,9 @@ export const extractHarnessActivityFromLine = (
   }
 
   if (harness === "codex") {
-    if (obj.type === "thread.started") return "starting";
-    if (obj.type === "turn.started") return "thinking";
-    if (obj.type === "turn.completed") return "finishing";
+    if (obj.type === "thread.started") return "Starting";
+    if (obj.type === "turn.started") return "Thinking";
+    if (obj.type === "turn.completed") return "Finishing";
     if (
       (obj.type === "item.started" ||
         obj.type === "item.updated" ||
@@ -2183,15 +2463,16 @@ export const extractHarnessActivityFromLine = (
       const item = obj.item as Record<string, unknown>;
       const itemType = typeof item.type === "string" ? item.type : "";
       if (itemType === "command_execution") {
-        const cmd = compactActivityArg(item.command, 42);
-        return cmd ? `cmd: ${cmd}` : "running command";
+        return typeof item.command === "string"
+          ? summarizeShellCommand(item.command)
+          : "Running command";
       }
-      if (itemType === "reasoning") return "thinking";
-      if (itemType === "agent_message") return "writing response";
-      if (itemType === "file_change") return "editing files";
+      if (itemType === "reasoning") return "Thinking";
+      if (itemType === "agent_message") return "Writing response";
+      if (itemType === "file_change") return "Editing files";
       if (itemType === "mcp_tool_call") {
         const tool = compactActivityArg(item.tool ?? item.name, 36);
-        return tool ? `mcp: ${tool}` : "mcp tool";
+        return tool ? `Using ${tool}` : "Running tool";
       }
       if (itemType) return itemType.replace(/_/g, " ");
     }
@@ -2206,11 +2487,11 @@ export const extractHarnessActivityFromLine = (
     const pType = typeof part.type === "string" ? part.type : typeof obj.type === "string" ? obj.type : "";
     if (pType === "tool" || pType === "tool_use") {
       const tool = compactActivityArg(part.tool ?? part.name, 36);
-      return tool ? summarizeToolCall(tool, part.state ?? part.input) : "running tool";
+      return tool ? summarizeToolCall(tool, part.state ?? part.input) : "Running tool";
     }
-    if (pType === "reasoning") return "thinking";
-    if (pType === "text") return "writing response";
-    if (pType === "step-start" || pType === "step_start") return "working";
+    if (pType === "reasoning") return "Thinking";
+    if (pType === "text") return "Writing response";
+    if (pType === "step-start" || pType === "step_start") return "Working";
     return null;
   }
 
@@ -4430,6 +4711,7 @@ const dispatchToHarness = async (opts: {
   turnTimeoutMs?: number;
   onThreadId?: (id: string) => void;
   onActivityLabel?: (label: string) => void;
+  onIssueNumber?: (issueNumber: number) => void;
   onOutput?: () => void;
   onSpawn?: (controller: HarnessProcessController) => void;
 }): Promise<{
@@ -4463,6 +4745,10 @@ const dispatchToHarness = async (opts: {
       const activity = extractHarnessActivityFromLine(opts.harness, line);
       if (activity) {
         opts.onActivityLabel?.(activity);
+      }
+      const detectedIssue = extractIssueNumberFromHarnessLine(opts.harness, line);
+      if (detectedIssue != null) {
+        opts.onIssueNumber?.(detectedIssue);
       }
     },
   });
@@ -4875,6 +5161,7 @@ interface ActiveTurnState {
   startedAt: number;
   harness: SupportedHarness | null;
   threadId?: string;
+  issueNumber: number | null;
   controller: HarnessProcessController | null;
   interruptRequested: boolean;
   cancelKind:
@@ -4895,6 +5182,7 @@ interface RemoteProjectAgentInfo {
   role?: string;
   model?: string | null;
   state?: string;
+  issueNumber?: number | null;
   workspaceMode?: "inherit" | "share";
   workspaceBranch?: string | null;
   workspacePath?: string | null;
@@ -4923,6 +5211,7 @@ interface AgentRuntime {
   activeTurn: ActiveTurnState | null;
   pendingInterruptedEvents: WakeEventMsg[];
   seenSkillRevision: number;
+  assignedIssueNumber?: number | null;
   forkFrom?: string;
   forkUsed: boolean;
   lastHeartbeatAt: number;
@@ -5042,6 +5331,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     payload: {
       state?: "waiting" | "working" | "stopped" | "killed";
       activityText?: string | null;
+      issueNumber?: number | null;
       lastErrorKind?: "quota" | "rate_limit" | "error" | "timeout" | null;
       lastErrorDetail?: string | null;
       quota?: Record<string, unknown> | null;
@@ -5067,6 +5357,9 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           ...(payload.activityText !== undefined
             ? { activityText: payload.activityText }
             : {}),
+          ...(payload.issueNumber !== undefined
+            ? { issueNumber: payload.issueNumber }
+            : {}),
           ...(payload.lastErrorKind !== undefined
             ? { lastErrorKind: payload.lastErrorKind }
             : {}),
@@ -5087,17 +5380,26 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     ).catch(() => {});
   };
 
-  const queueActivityHeartbeat = (rt: AgentRuntime, activityText: string) => {
+  const queueActivityHeartbeat = (
+    rt: AgentRuntime,
+    activityText: string,
+    forceImmediate = false,
+  ) => {
     rt.pendingActivityText = activityText;
     const now = Date.now();
     const elapsed = now - rt.lastHeartbeatAt;
-    if (elapsed >= DEFAULT_ACTIVITY_HEARTBEAT_MS) {
+    const issueNumber = rt.activeTurn?.issueNumber ?? null;
+    if (forceImmediate || elapsed >= DEFAULT_ACTIVITY_HEARTBEAT_MS) {
       rt.lastHeartbeatAt = now;
       if (rt.heartbeatTimer) {
         clearTimeout(rt.heartbeatTimer);
         rt.heartbeatTimer = null;
       }
-      void sendAgentHeartbeat(rt, { state: "working", activityText });
+      void sendAgentHeartbeat(rt, {
+        state: "working",
+        activityText,
+        issueNumber,
+      });
       return;
     }
     if (!rt.heartbeatTimer) {
@@ -5107,7 +5409,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         rt.lastHeartbeatAt = Date.now();
         void sendAgentHeartbeat(rt, {
           state: "working",
-          activityText: rt.pendingActivityText ?? "working",
+          activityText: rt.pendingActivityText ?? "Working",
+          issueNumber: rt.activeTurn.issueNumber ?? null,
         });
       }, DEFAULT_ACTIVITY_HEARTBEAT_MS - elapsed);
       rt.heartbeatTimer.unref?.();
@@ -5134,6 +5437,9 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       if (meta?.workspacePath) existing.state.workspacePath = meta.workspacePath;
       if (meta?.workspaceBranch) existing.state.workspaceBranch = meta.workspaceBranch;
       if (meta?.forkFrom && !existing.forkFrom) existing.forkFrom = meta.forkFrom;
+      if (typeof meta?.issueNumber === "number" && meta.issueNumber > 0) {
+        existing.assignedIssueNumber = meta.issueNumber;
+      }
       return existing;
     }
     const isCoordinator = name === "claire";
@@ -5194,6 +5500,10 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       activeTurn: null,
       pendingInterruptedEvents: [],
       seenSkillRevision: 0,
+      assignedIssueNumber:
+        typeof meta?.issueNumber === "number" && meta.issueNumber > 0
+          ? meta.issueNumber
+          : null,
       forkFrom: meta?.forkFrom,
       forkUsed: Boolean(savedAgent.threadId),
       lastHeartbeatAt: 0,
@@ -5377,6 +5687,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       await sendAgentHeartbeat(rt, {
         state: "waiting",
         activityText: null,
+        issueNumber: null,
         ...(controlId > 0 ? { ackControlId: controlId } : {}),
       });
     } else if (action === "kill") {
@@ -5409,6 +5720,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       await sendAgentHeartbeat(rt, {
         state: "killed",
         activityText: null,
+        issueNumber: null,
         ...(controlId > 0 ? { ackControlId: controlId } : {}),
       });
     } else if (action === "switch_model" && desiredModel) {
@@ -5612,11 +5924,19 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         warmContext,
       });
       attemptedThreadId = !customCmd ? dispatchThreadId : undefined;
+      const wakeIssueNumbers = extractWakeIssueNumbers(batch);
+      const initialTurnIssueNumber =
+        wakeIssueNumbers.length === 1
+          ? wakeIssueNumbers[0]
+          : !rt.isCoordinator && rt.assignedIssueNumber
+            ? rt.assignedIssueNumber
+            : null;
       const turn: ActiveTurnState = {
         batch,
         startedAt: Date.now(),
         harness: customCmd ? null : harness,
         threadId: dispatchThreadId,
+        issueNumber: initialTurnIssueNumber,
         controller: null,
         interruptRequested: false,
         cancelKind: "none",
@@ -5640,7 +5960,6 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       const maxId = batch[batch.length - 1].id;
       const startedAt = turn.startedAt;
       const turnId = `turn_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-      const wakeIssueNumbers = extractWakeIssueNumbers(batch);
       const waitedNote =
         slot.waitedMs >= 1_000
           ? ` after waiting ${formatWatchDuration(slot.waitedMs)}`
@@ -5657,7 +5976,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       rt.lastHeartbeatAt = Date.now();
       void sendAgentHeartbeat(rt, {
         state: "working",
-        activityText: "starting",
+        activityText: "Starting",
+        issueNumber: turn.issueNumber,
         lastErrorKind: null,
         lastErrorDetail: null,
       });
@@ -5722,6 +6042,16 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           onActivityLabel: (label) => {
             slot.updateActivity(label);
             queueActivityHeartbeat(rt, label);
+          },
+          onIssueNumber: (detectedIssueNum) => {
+            if (rt.activeTurn !== turn) return;
+            if (turn.issueNumber === detectedIssueNum) return;
+            turn.issueNumber = detectedIssueNum;
+            queueActivityHeartbeat(
+              rt,
+              rt.pendingActivityText ?? `Working on #${detectedIssueNum}`,
+              true,
+            );
           },
           onSpawn: (controller) => {
             if (rt.activeTurn !== turn) return;
@@ -5812,6 +6142,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             sendAgentHeartbeat(rt, {
               state: turn.cancelKind === "control_kill" ? "killed" : "waiting",
               activityText: null,
+              issueNumber: null,
             }),
             apiCall(conn, `/api/projects/${encodeURIComponent(projectId)}/events/ack`, {
               agentName: rt.name,
@@ -5834,6 +6165,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           void sendAgentHeartbeat(rt, {
             state: "waiting",
             activityText: null,
+            issueNumber: null,
             lastErrorKind: "timeout",
             lastErrorDetail: `stalled after ${formatWatchDuration(stallTimeoutMs)} silence`,
           });
@@ -5848,6 +6180,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           void sendAgentHeartbeat(rt, {
             state: "waiting",
             activityText: null,
+            issueNumber: null,
             lastErrorKind: "timeout",
             lastErrorDetail: `hit turn timeout (${formatWatchDuration(turnTimeoutMs)})`,
           });
@@ -5859,7 +6192,11 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           log(
             `${agentPrefix(rt)} turn cancelled by user after ${elapsedSec}s — requeuing ${batch.length} event(s)`,
           );
-          void sendAgentHeartbeat(rt, { state: "waiting", activityText: null });
+          void sendAgentHeartbeat(rt, {
+            state: "waiting",
+            activityText: null,
+            issueNumber: null,
+          });
           rt.wakeQueue.requeueBatch(batch, rt.state.lastEventId);
           return;
         }
@@ -5952,6 +6289,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         sendAgentHeartbeat(rt, {
           state: "waiting",
           activityText: null,
+          issueNumber: null,
           lastErrorKind: null,
           lastErrorDetail: null,
         }),
@@ -6028,6 +6366,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             state: "waiting",
             model: nextFallback,
             activityText: null,
+            issueNumber: null,
             lastErrorKind: "quota",
             lastErrorDetail: classification.detail,
             ...(quota ? { quota } : {}),
@@ -6040,6 +6379,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           await sendAgentHeartbeat(rt, {
             state: "waiting",
             activityText: null,
+            issueNumber: null,
             lastErrorKind: "quota",
             lastErrorDetail: classification.detail,
             ...(quota ? { quota } : {}),
@@ -6051,6 +6391,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         await sendAgentHeartbeat(rt, {
           state: "waiting",
           activityText: null,
+          issueNumber: null,
           lastErrorKind:
             classification.kind === "rate_limit"
               ? "rate_limit"
@@ -6201,6 +6542,10 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
                   : undefined,
               forkFrom:
                 typeof payloadRec.forkFrom === "string" ? payloadRec.forkFrom : undefined,
+              issueNumber:
+                typeof payloadRec.issueNumber === "number" && payloadRec.issueNumber > 0
+                  ? payloadRec.issueNumber
+                  : undefined,
             });
             if (wake.kind === "agent.control") {
               void handleControlWake(rt, wake);
@@ -7635,12 +7980,13 @@ Usage:
   dcl issue open --title "..." (--body-file <md|-> | --body '...') [--kind goal_blocker|rule_violation|...|experiment] [--hypothesis "..." --lever "..." --blast-radius auto|gated --cheapest-test "..." --win-criteria "..." --kill-criteria "..." --eval-days <N>|--eval-at <ISO> [--bottleneck-ref "..."]] [--media <file|url>] [--media-alt "..."] [--assignee bot|human] [--assignee-email <email>] [--notify] [--notify-email <email>] [--tag "..."] [--tag-color <color>] [--wait-hours <N>] [--parent <id>] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
   dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--media <file|url>] [--media-alt "..."] [--reassign bot|human] [--assignee-email <email>] [--notify] [--notify-email <email>] [--wait-hours <N>] [--receipt "..."] [--proposed-doc-edit <file|->] [--actions '<json>'] [--vault-requests '<json>' | --vault-requests-file <path>] [--urgent] [--allow-raw-body]
   dcl issue reassign <number-or-id> <human|bot> [--assignee-email <email>] [--wait-hours <N>]
+  dcl issue status <number-or-id> (<one-liner> | --text '...' | --clear)
   dcl issue verdict <number-or-id> <scale|pivot|kill> (--learning '...' | --learning-file <md|->) [--close] [--closure-receipt "..."]
   dcl issue close <number-or-id> (--summary-file <md|-> | --summary '...') --closure-receipt "..." [--allow-raw-body]
   dcl board post [--channel main] [--issue N] [--park] [--wake-mode mentions|all] (--text '...' | --body-file <md|->)
   dcl board read [--since N] [--seqs 4,6] [--channel main|*] [--limit N] [--status]
   dcl board park [--since N] [--mentions-only | --all]
-  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
+  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--issue <N>] [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
   dcl worker status
   dcl worker kill <name> [--force]
   dcl worker model <name> <model>
@@ -7692,14 +8038,14 @@ Usage:
   worker: `dcl worker — manage peer workers & isolated git worktrees
 
 Usage:
-  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
+  dcl worker add <name> (--brief '...' | --brief-file <md|->) [--issue <N>] [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <name>]
   dcl worker status
   dcl worker kill <name> [--force]
   dcl worker model <name> <model>
 
 Examples:
   dcl worker add explore --n 3 --brief "Investigate signup drop-off from different angles and post findings to dcl board"
-  dcl worker add fix-checkout --brief "Fix Stripe webhook race" --workspace share --repo /path/to/repo
+  dcl worker add fix-checkout --issue 12 --brief "Fix Stripe webhook race" --workspace share --repo /path/to/repo
 `,
   lock: `dcl lock — cooperative TTL locks & auto-renewed command execution
 
@@ -7717,6 +8063,7 @@ Usage:
   dcl issue open --title "..." (--body-file <md|-> | --body '...') [--kind goal_blocker|rule_violation|...|experiment] [--hypothesis "..." --lever "..." --blast-radius auto|gated --cheapest-test "..." --win-criteria "..." --kill-criteria "..." --eval-days <N>|--eval-at <ISO> [--bottleneck-ref "..."]] [...]
   dcl issue comment <number-or-id> (--body-file <md|-> | --body '...') [--reassign bot|human] [--wait-hours <N>] [...]
   dcl issue reassign <number-or-id> <human|bot> [--assignee-email <email>] [--wait-hours <N>]
+  dcl issue status <number-or-id> (<one-liner> | --text '...' | --clear)
   dcl issue verdict <number-or-id> <scale|pivot|kill> (--learning '...' | --learning-file <md|->) [--close] [--closure-receipt "..."]
   dcl issue close <number-or-id> (--summary-file <md|-> | --summary '...') --closure-receipt "..."
 `,
@@ -9301,6 +9648,38 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       );
       return;
     }
+    if (sub === "status") {
+      const ref = positional[2];
+      const clear = boolFlag(flags, "clear");
+      const textArg =
+        strFlag(flags, "text", "status") ??
+        (positional.slice(3).join(" ").trim() || undefined);
+      if (!ref || (!clear && !textArg?.trim())) {
+        throw new Error(
+          'Usage: dcl issue status <number-or-id> (<one-liner> | --text "..." | --clear)',
+        );
+      }
+      if (!clear && textArg) {
+        assertNoShellMangledText(
+          { status: textArg },
+          flags,
+          `dcl issue status ${ref} '...'`,
+        );
+      }
+      const issueNum = Number(String(ref).replace(/^#/, ""));
+      printJson(
+        await apiCall(conn, `/api/projects/${p}/agent/update_issue_activity`, {
+          body: {
+            ...(Number.isInteger(issueNum) && issueNum > 0
+              ? { issueNumber: issueNum }
+              : { issueId: ref }),
+            ...(clear ? { clear: true } : { status: textArg }),
+            ...(allowRawBody ? { allowSuspiciousFormatting: true } : {}),
+          },
+        }),
+      );
+      return;
+    }
     if (sub === "verdict") {
       const ref = positional[2];
       const verdict = (positional[3] || strFlag(flags, "verdict") || "").toLowerCase();
@@ -9583,6 +9962,17 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const channel = strFlag(flags, "channel") || "main";
       const modelArg = strFlag(flags, "model");
       const forkFrom = strFlag(flags, "fork");
+      const issueRaw = strFlag(flags, "issue");
+      const issueNumber =
+        issueRaw !== undefined
+          ? Math.floor(Number(issueRaw.replace(/^#/, "")))
+          : undefined;
+      if (
+        issueRaw !== undefined &&
+        (!Number.isInteger(issueNumber) || (issueNumber ?? 0) <= 0)
+      ) {
+        throw new Error(`Invalid --issue "${issueRaw}". Expected a positive issue number.`);
+      }
 
       const specs: Array<{ name: string; brief: string }> =
         tasks.length > 0
@@ -9635,6 +10025,7 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             ...(workspacePath ? { workspacePath } : {}),
             channel,
             channels: channel === "main" ? ["main"] : ["main", channel],
+            ...(issueNumber ? { issueNumber } : {}),
             ...(forkFrom ? { forkFrom } : {}),
           },
         });

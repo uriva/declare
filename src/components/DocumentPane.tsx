@@ -6,19 +6,24 @@ import {
   FileText,
   Film,
   History,
+  Loader2,
   MessageSquare,
   Send,
   X,
 } from "lucide-react";
 import type {
+  AgentRun,
   DocVersion,
   Issue,
+  ProjectAgent,
+  ProjectLock,
   ProjectMedia,
   ProjectStatus,
   ScheduledWakeup,
   SharedFile,
 } from "../types";
 import { diffLines } from "../../worker/lib/diff";
+import { detectTextDirection } from "../lib/bidi";
 import {
   isStarterDocContent,
   parseDocGraph,
@@ -35,6 +40,7 @@ import {
 } from "../lib/format";
 import { isAssignedToOwner } from "../lib/issues";
 import { getDocPillPresentation, resolveIssueTag } from "../lib/issueTag";
+import { buildLiveStatusLines, formatElapsedCompact } from "../lib/runs";
 import { buildIssuePath } from "../lib/urls";
 import { extractMediaFilesFromDataTransfer } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
@@ -58,6 +64,9 @@ interface DocumentPaneProps {
   viewerEmail: string | null;
   versions: DocVersion[];
   issues: Issue[];
+  runs?: AgentRun[];
+  locks?: ProjectLock[];
+  agents?: ProjectAgent[];
   upcomingWakeups: ScheduledWakeup[];
   isClaireActive: boolean;
   now: number;
@@ -81,6 +90,9 @@ export const DocumentPane = ({
   viewerEmail,
   versions,
   issues,
+  runs = [],
+  locks = [],
+  agents = [],
   upcomingWakeups,
   isClaireActive,
   now,
@@ -111,6 +123,7 @@ export const DocumentPane = ({
   );
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [liveNow, setLiveNow] = useState(now);
   const [showHistory, setShowHistory] = useState(false);
   const [selectedVerIdx, setSelectedVerIdx] = useState(0);
   const [chatInput, setChatInput] = useState("");
@@ -132,6 +145,34 @@ export const DocumentPane = ({
       setChatAttachments((prev) => [...prev, media]);
     },
   });
+
+  useEffect(() => {
+    setLiveNow(now);
+  }, [now]);
+
+  const hasLiveInputs =
+    runs.length > 0 ||
+    locks.length > 0 ||
+    agents.some((a) => a.state === "working");
+
+  useEffect(() => {
+    if (!hasLiveInputs) return;
+    setLiveNow(Date.now());
+    const t = setInterval(() => setLiveNow(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [hasLiveInputs]);
+
+  const liveLines = useMemo(
+    () =>
+      buildLiveStatusLines({
+        issues,
+        runs,
+        locks,
+        agents,
+        now: liveNow,
+      }),
+    [issues, runs, locks, agents, liveNow],
+  );
 
   const activePage = useMemo(
     () =>
@@ -424,6 +465,148 @@ export const DocumentPane = ({
                       </div>
                     )}
                   </div>
+                )}
+
+                {activePage.isHome && liveLines.length > 0 && (
+                  <section
+                    aria-label="Currently happening"
+                    data-live-activity="status"
+                    className="rounded-2xl border border-neutral-200/90 dark:border-neutral-800 bg-neutral-50/60 dark:bg-[#111111] overflow-hidden"
+                  >
+                    <div className="px-3.5 py-2 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between gap-2 text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Loader2
+                          aria-hidden="true"
+                          className="w-3 h-3 animate-spin text-emerald-500 shrink-0"
+                        />
+                        <span>Happening now</span>
+                      </span>
+                      {liveLines.length > 1 && (
+                        <span className="tabular-nums text-neutral-400 dark:text-neutral-500">
+                          {liveLines.length} active
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="divide-y divide-neutral-100 dark:divide-neutral-800/70">
+                      {liveLines.map((line) => {
+                        const showWorker =
+                          Boolean(line.agentName) &&
+                          line.agentName.toLowerCase() !== "claire" &&
+                          line.agentName.toLowerCase() !== "coordinator";
+                        const elapsedLabel = formatElapsedCompact(
+                          Math.max(0, liveNow - line.startedAt),
+                        );
+                        const fullTitle = [
+                          line.issueNumber != null
+                            ? `#${line.issueNumber}${line.issueTitle ? ` ${line.issueTitle}` : ""}`
+                            : line.issueTitle || formatUserHandle(line.agentName),
+                          line.doingLine,
+                          showWorker
+                            ? `(${formatUserHandle(line.agentName)})`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" — ");
+
+                        const content = (
+                          <>
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2.5 min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0 sm:max-w-[42%] shrink-0">
+                                <span
+                                  aria-hidden="true"
+                                  className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                                />
+                                {line.issueNumber != null ? (
+                                  <>
+                                    <span className="font-mono text-xs text-neutral-500 dark:text-neutral-400 shrink-0">
+                                      #{line.issueNumber}
+                                    </span>
+                                    {line.issueTitle && (
+                                      <span
+                                        dir={
+                                          detectTextDirection(line.issueTitle) ??
+                                          "auto"
+                                        }
+                                        className="text-xs sm:text-[13px] font-medium text-neutral-900 dark:text-neutral-100 truncate"
+                                      >
+                                        {line.issueTitle}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="font-mono text-xs font-medium text-neutral-700 dark:text-neutral-200 truncate">
+                                    {line.issueTitle ||
+                                      formatUserHandle(line.agentName)}
+                                  </span>
+                                )}
+                              </div>
+
+                              <span
+                                aria-hidden="true"
+                                className="hidden sm:inline text-neutral-300 dark:text-neutral-700 shrink-0"
+                              >
+                                ·
+                              </span>
+
+                              <span
+                                dir="auto"
+                                className="pl-3 sm:pl-0 text-xs sm:text-[13px] truncate flex-1 min-w-0 bg-gradient-to-r from-neutral-800 via-neutral-400 to-neutral-800 dark:from-neutral-100 dark:via-neutral-500 dark:to-neutral-100 bg-clip-text text-transparent animate-live-shimmer font-medium"
+                              >
+                                {line.doingLine}
+                              </span>
+                            </div>
+
+                            <div className="hidden sm:flex items-center gap-1.5 font-mono text-[11px] text-neutral-400 dark:text-neutral-500 shrink-0">
+                              {showWorker && (
+                                <span className="truncate max-w-[110px]">
+                                  {formatUserHandle(line.agentName)}
+                                </span>
+                              )}
+                              <span className="tabular-nums">
+                                {elapsedLabel}
+                              </span>
+                            </div>
+                          </>
+                        );
+
+                        if (line.issueNumber != null) {
+                          const num = line.issueNumber;
+                          return (
+                            <a
+                              key={line.id}
+                              href={buildIssuePath(projectSlug, num)}
+                              title={fullTitle}
+                              onClick={(e) => {
+                                if (
+                                  !e.metaKey &&
+                                  !e.ctrlKey &&
+                                  !e.shiftKey &&
+                                  !e.altKey
+                                ) {
+                                  e.preventDefault();
+                                  onOpenIssueNumber(num);
+                                }
+                              }}
+                              className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-neutral-100/70 dark:hover:bg-[#161616] transition-colors cursor-pointer"
+                            >
+                              {content}
+                            </a>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={line.id}
+                            title={fullTitle}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                          >
+                            {content}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
                 )}
 
                 {renderedBodyMarkdown && (

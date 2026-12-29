@@ -423,6 +423,21 @@ export const SwarmPanel = ({
             <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
               {agent.state}
             </span>
+            {isWorking && agent.issueNumber != null && (
+              onOpenIssueNumber ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenIssueNumber(agent.issueNumber!)}
+                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white dark:hover:bg-white dark:hover:text-[#0a0a0a] transition-colors cursor-pointer"
+                >
+                  #{agent.issueNumber}
+                </button>
+              ) : (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200">
+                  #{agent.issueNumber}
+                </span>
+              )
+            )}
             {unreadCount > 0 && (
               <span
                 title={`${unreadCount} unread board ${unreadCount === 1 ? "message" : "messages"}`}
@@ -476,7 +491,7 @@ export const SwarmPanel = ({
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500 shrink-0" />
-              <span className="truncate bg-gradient-to-r from-neutral-900 via-neutral-500 to-neutral-900 dark:from-white dark:via-neutral-400 dark:to-white bg-[length:200%_100%] bg-clip-text text-transparent animate-pulse font-medium">
+              <span className="truncate bg-gradient-to-r from-neutral-900 via-neutral-500 to-neutral-900 dark:from-white dark:via-neutral-400 dark:to-white bg-clip-text text-transparent animate-live-shimmer font-medium">
                 {agent.activityText}
               </span>
             </span>

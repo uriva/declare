@@ -16,6 +16,7 @@ import {
   extractEventIssueNumber,
   formatElapsedCompact,
   formatRelativeAge,
+  isAgentActivelyWorking,
 } from "../lib/runs";
 
 interface LiveActivityBadgeProps {
@@ -61,8 +62,25 @@ export const LiveActivityBadge = ({
     [runs, locks, now],
   );
   const workingAgents = useMemo(
-    () => agents.filter((a) => a.state === "working"),
-    [agents],
+    () => agents.filter((a) => isAgentActivelyWorking(a, now)),
+    [agents, now],
+  );
+  const workingAgentIssueNums = useMemo(
+    () =>
+      new Set(
+        workingAgents
+          .map((a) => a.issueNumber)
+          .filter((n): n is number => typeof n === "number" && n > 0),
+      ),
+    [workingAgents],
+  );
+  const unrepresentedItems = useMemo(
+    () =>
+      activeItems.filter(
+        (item) =>
+          item.issueNumber == null || !workingAgentIssueNums.has(item.issueNumber),
+      ),
+    [activeItems, workingAgentIssueNums],
   );
   const quotaErroredAgents = useMemo(
     () =>
@@ -194,7 +212,7 @@ export const LiveActivityBadge = ({
               className="w-3.5 h-3.5 shrink-0 animate-spin text-emerald-500"
             />
             {primaryActivityText ? (
-              <span className="truncate bg-gradient-to-r from-neutral-900 via-neutral-500 to-neutral-900 dark:from-white dark:via-neutral-400 dark:to-white bg-[length:200%_100%] bg-clip-text text-transparent animate-pulse font-medium">
+              <span className="truncate bg-gradient-to-r from-neutral-900 via-neutral-500 to-neutral-900 dark:from-white dark:via-neutral-400 dark:to-white bg-clip-text text-transparent animate-live-shimmer font-medium">
                 {primaryActivityText}
               </span>
             ) : (
@@ -302,6 +320,18 @@ export const LiveActivityBadge = ({
                         <span className="text-neutral-900 dark:text-neutral-100 font-medium truncate">
                           {formatUserHandle(agent.name)}
                         </span>
+                        {agent.issueNumber != null && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpen(false);
+                              onOpenIssueNumber(agent.issueNumber!);
+                            }}
+                            className="px-1.5 py-0.2 rounded bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-black hover:text-white dark:hover:bg-white dark:hover:text-[#0a0a0a] transition-colors cursor-pointer shrink-0"
+                          >
+                            #{agent.issueNumber}
+                          </button>
+                        )}
                         {agent.model && (
                           <span className="text-neutral-400 dark:text-neutral-500 truncate">
                             · {formatModelShort(agent.model)}
@@ -317,7 +347,7 @@ export const LiveActivityBadge = ({
                     </div>
 
                     {isWorking && agent.activityText && (
-                      <p className="text-xs leading-relaxed line-clamp-2 bg-gradient-to-r from-neutral-800 via-neutral-500 to-neutral-800 dark:from-neutral-100 dark:via-neutral-400 dark:to-neutral-100 bg-[length:200%_100%] bg-clip-text text-transparent animate-pulse">
+                      <p className="text-xs leading-relaxed line-clamp-2 bg-gradient-to-r from-neutral-800 via-neutral-500 to-neutral-800 dark:from-neutral-100 dark:via-neutral-400 dark:to-neutral-100 bg-clip-text text-transparent animate-live-shimmer">
                         {agent.activityText}
                       </p>
                     )}
@@ -411,9 +441,9 @@ export const LiveActivityBadge = ({
           )}
 
           {/* Legacy runs / locks items */}
-          {activeItems.length > 0 && (
+          {unrepresentedItems.length > 0 && (
             <div className="divide-y divide-neutral-100 dark:divide-neutral-800/70 bg-neutral-50/50 dark:bg-[#111111] border-t border-neutral-100 dark:border-neutral-800/80">
-              {activeItems.map((item) => {
+              {unrepresentedItems.map((item) => {
                 const inner = (
                   <>
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono">

@@ -5,7 +5,14 @@ import {
   getKnowledgeBaseSubPages,
 } from "../src/components/DocumentPane";
 import { parseDocGraph } from "../src/lib/docGraph";
-import type { DocVersion, Issue, SharedFile } from "../src/types";
+import type {
+  AgentRun,
+  DocVersion,
+  Issue,
+  ProjectAgent,
+  ProjectLock,
+  SharedFile,
+} from "../src/types";
 
 const NOW = 1_750_000_000_000;
 
@@ -259,5 +266,132 @@ Checkout conversion is up 12%.
     expect(html).not.toContain("Knowledge base");
     expect(html).not.toContain("Active experiments");
     expect(html).not.toContain("Shared");
+    expect(html).not.toContain("Happening now");
+  });
+
+  it("renders all live per-issue doing lines on Status Home only when connected agents are actively working", () => {
+    const issue12 = makeIssue({
+      number: 12,
+      assigneeType: "bot",
+      assigneeLabel: "claire",
+      title: "Fix Stripe webhook retry",
+    });
+    const issue15 = makeIssue({
+      number: 15,
+      assigneeType: "bot",
+      assigneeLabel: "explore-1",
+      title: "Audit signup drop-off",
+    });
+    const locks: ProjectLock[] = [
+      {
+        projectId: "prj_1",
+        scope: "issue:12",
+        owner: "claire",
+        note: "Testing retry backoff",
+        acquiredAt: NOW - 45_000,
+        updatedAt: NOW - 15_000,
+        expiresAt: NOW + 600_000,
+      },
+    ];
+    const agents: ProjectAgent[] = [
+      {
+        projectId: "prj_1",
+        name: "claire",
+        role: "coordinator",
+        parentName: null,
+        brief: null,
+        harness: "claude",
+        model: "claude-sonnet-4-6",
+        state: "working",
+        wakeMode: "mentions",
+        lastReadSeq: 0,
+        lastPostSeq: 0,
+        lastWakeId: 0,
+        channels: ["main"],
+        workspaceMode: "inherit",
+        workspaceBranch: null,
+        workspacePath: null,
+        activityText: "Editing webhook.ts",
+        activityUpdatedAt: NOW - 2_000,
+        issueNumber: 12,
+        lastErrorKind: null,
+        lastErrorDetail: null,
+        quota: null,
+        desiredAction: "none",
+        desiredModel: null,
+        controlId: 0,
+        ackedControlId: 0,
+        createdAt: NOW - 60_000,
+        updatedAt: NOW - 2_000,
+      },
+      {
+        projectId: "prj_1",
+        name: "explore-1",
+        role: "worker",
+        parentName: "claire",
+        brief: "Audit signup drop-off",
+        harness: "claude",
+        model: "claude-sonnet-4-6",
+        state: "working",
+        wakeMode: "mentions",
+        lastReadSeq: 0,
+        lastPostSeq: 0,
+        lastWakeId: 0,
+        channels: ["main"],
+        workspaceMode: "inherit",
+        workspaceBranch: null,
+        workspacePath: null,
+        activityText: "Querying PostHog funnel",
+        activityUpdatedAt: NOW - 5_000,
+        issueNumber: 15,
+        lastErrorKind: null,
+        lastErrorDetail: null,
+        quota: null,
+        desiredAction: "none",
+        desiredModel: null,
+        controlId: 0,
+        ackedControlId: 0,
+        createdAt: NOW - 60_000,
+        updatedAt: NOW - 5_000,
+      },
+    ];
+    const runs: AgentRun[] = [];
+
+    const activeHtml = renderPane({
+      issues: [issue12, issue15],
+      runs,
+      locks,
+      agents,
+    });
+    expect(activeHtml).toContain("Happening now");
+    expect(activeHtml).toContain("2 active");
+    expect(activeHtml).toContain("#12");
+    expect(activeHtml).toContain("Fix Stripe webhook retry");
+    expect(activeHtml).toContain("Testing retry backoff · Editing webhook.ts");
+    expect(activeHtml).toContain("#15");
+    expect(activeHtml).toContain("Audit signup drop-off");
+    expect(activeHtml).toContain("Querying PostHog funnel");
+    expect(activeHtml).toContain("explore-1");
+
+    // When agents are disconnected (empty live arrays gated by connected watcher), section vanishes completely
+    const disconnectedHtml = renderPane({
+      issues: [issue12, issue15],
+      runs: [],
+      locks: [],
+      agents: [],
+    });
+    expect(disconnectedHtml).not.toContain("Happening now");
+    expect(disconnectedHtml).not.toContain("Testing retry backoff");
+    expect(disconnectedHtml).not.toContain("Querying PostHog funnel");
+
+    // Sub-pages stay clean and omit the Status Home live doing section
+    const subPageHtml = renderPane({
+      activePageId: "strategy",
+      issues: [issue12, issue15],
+      runs,
+      locks,
+      agents,
+    });
+    expect(subPageHtml).not.toContain("Happening now");
   });
 });

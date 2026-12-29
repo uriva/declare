@@ -712,4 +712,164 @@ describe("swarm roster, persistent board, atomic CAS, and experiment engine (rea
     expect(coordPost.message.agent).toBe("claire");
     expect(coordPost.wokenAgents).toEqual([]);
   });
+
+  it("tracks issueNumber on spawn/heartbeat/park/disconnect and updates live issue activity via update_issue_activity", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const { project } = await createProject(db, {
+      name: "Live Doing Demo",
+      ownerEmail: "owner@example.com",
+      initialContent: "# Status\nLive demo.\n",
+    });
+    const { token: agentToken } = await createApiToken(db, {
+      userEmail: "owner@example.com",
+      projectId: project.id,
+      name: "Agent token",
+      scope: "agent",
+    });
+
+    // Open an issue
+    const openRes = await req(
+      `/api/projects/${project.id}/agent/open_issue`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Fix Stripe webhook retry",
+          body: "Webhook retries drop idempotency key.",
+          assigneeType: "bot",
+        }),
+      },
+      env,
+    );
+    expect(openRes.status).toBe(200);
+    const openJson = (await openRes.json()) as { issue: { number: number; id: string } };
+    const issueNum = openJson.issue.number;
+
+    // Acquire lock on issue:<N>
+    const lockRes = await req(
+      `/api/projects/${project.id}/locks/acquire`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "claire",
+        },
+        body: JSON.stringify({
+          scope: `issue:${issueNum}`,
+          note: "Initial investigation",
+        }),
+      },
+      env,
+    );
+    expect(lockRes.status).toBe(200);
+
+    // Update live issue status via update_issue_activity -> updates worker run & syncs active lock note
+    const statusRes = await req(
+      `/api/projects/${project.id}/agent/update_issue_activity`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "claire",
+        },
+        body: JSON.stringify({
+          issueNumber: issueNum,
+          status: "Running Stripe idempotency tests",
+        }),
+      },
+      env,
+    );
+    expect(statusRes.status).toBe(200);
+
+    // Heartbeat with issueNumber attaches live agent activity to the issue
+    const hbRes = await req(
+      `/api/projects/${project.id}/agents/claire/heartbeat`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "claire",
+        },
+        body: JSON.stringify({
+          state: "working",
+          activityText: "Editing webhook.ts",
+          issueNumber: issueNum,
+        }),
+      },
+      env,
+    );
+    expect(hbRes.status).toBe(200);
+
+    // Spawn a worker referencing `issue #<N>` in brief -> automatically binds issueNumber
+    const spawnRes = await req(
+      `/api/projects/${project.id}/agents`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+          "X-Declare-Agent": "claire",
+        },
+        body: JSON.stringify({
+          name: "fixer",
+          brief: `Investigate issue #${issueNum} logs`,
+        }),
+      },
+      env,
+    );
+    expect(spawnRes.status).toBe(201);
+    const spawnJson = (await spawnRes.json()) as {
+      agent: { issueNumber: number | null };
+      wakeEvents: Array<{ payload: { issueNumber?: number } }>;
+    };
+    expect(spawnJson.agent.issueNumber).toBe(issueNum);
+    expect(spawnJson.wakeEvents[0].payload.issueNumber).toBe(issueNum);
+
+    // Live delta includes synced lock note, running worker step, and agent issueNumber
+    const delta = await getProjectLiveDelta(db, project.id);
+    const claireAgent = delta.agents.find((a) => a.name === "claire");
+    expect(claireAgent?.issueNumber).toBe(issueNum);
+    expect(claireAgent?.activityText).toBe("Editing webhook.ts");
+    const issueLock = delta.locks.find((l) => l.scope === `issue:${issueNum}`);
+    expect(issueLock?.note).toBe("Running Stripe idempotency tests");
+    const issueRun = delta.runs.find(
+      (r) => r.role === "worker" && r.issueNumber === issueNum && r.status === "running",
+    );
+    expect(issueRun?.currentStep).toBe("Running Stripe idempotency tests");
+
+    // Claim watcher then disconnect -> clears working agents and running runs
+    await claimProjectWatcher(db, {
+      projectId: project.id,
+      watcherId: "watcher-live-1",
+      label: "devbox",
+    });
+    const disconnectRes = await req(
+      `/api/projects/${project.id}/events/disconnect`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${agentToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ watcherId: "watcher-live-1" }),
+      },
+      env,
+    );
+    expect(disconnectRes.status).toBe(200);
+
+    const afterDisconnect = await getProjectLiveDelta(db, project.id);
+    expect(afterDisconnect.watcherOnline).toBe(false);
+    const claireAfter = afterDisconnect.agents.find((a) => a.name === "claire");
+    expect(claireAfter?.state).toBe("waiting");
+    expect(claireAfter?.activityText).toBeNull();
+    expect(claireAfter?.issueNumber).toBeNull();
+    expect(afterDisconnect.runs.every((r) => r.status !== "running")).toBe(true);
+  });
 });

@@ -109,6 +109,7 @@ import {
 } from "./store";
 import {
   ackAgentWakeEvents,
+  clearWorkingAgentsOnDisconnect,
   controlProjectAgent,
   createProjectAgents,
   getProjectLiveDelta,
@@ -117,6 +118,7 @@ import {
   listProjectAgents,
   parkProjectAgent,
   postBoardMessage,
+  sanitizeOptionalIssueNumber,
 } from "./swarm";
 import {
   extractReferencedSecretNames,
@@ -1353,6 +1355,102 @@ export const handleAgentAction = async (
       return c.json({ ok: true, issue: res.issue });
     }
 
+    if (actionName === "update_issue_activity") {
+      const issueRef = String(params.issueId ?? params.issueNumber ?? "").trim();
+      if (!issueRef) {
+        return c.json({ ok: false, error: "issueNumber or issueId is required" }, 400);
+      }
+      const resolvedIssue = /^#?\d+$/.test(issueRef)
+        ? await getIssueByNumber(
+            c.env.DB,
+            project.id,
+            Number(issueRef.replace(/^#/, "")),
+          )
+        : await getIssueById(c.env.DB, project.id, issueRef);
+      if (!resolvedIssue) {
+        return c.json({ ok: false, error: `Issue ${issueRef} not found` }, 404);
+      }
+
+      const rawText = String(
+        params.status ?? params.text ?? params.activity ?? "",
+      )
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 160);
+      const shouldClear = parseBoolFlag(params.clear) || !rawText;
+
+      if (shouldClear) {
+        await finishAgentRun(c.env.DB, {
+          projectId: project.id,
+          role: "worker",
+          issueId: resolvedIssue.id,
+          status: "done",
+          summary: "Cleared live status",
+        });
+        return c.json({
+          ok: true,
+          issueNumber: resolvedIssue.number,
+          status: null,
+          cleared: true,
+        });
+      }
+
+      if (resolvedIssue.status !== "open") {
+        return c.json(
+          { ok: false, error: `Issue #${resolvedIssue.number} is ${resolvedIssue.status}` },
+          409,
+        );
+      }
+
+      const rejected = rejectIfShellMangled(
+        { status: rawText },
+        "dcl issue status <N> '...'",
+      );
+      if (rejected) return rejected;
+
+      const now = Date.now();
+      await touchIssueWorkerRun(c.env.DB, {
+        projectId: project.id,
+        issueId: resolvedIssue.id,
+        issueNumber: resolvedIssue.number,
+        currentStep: rawText,
+        agentName,
+      });
+
+      // Keep any active lock held by this agent on issue:<N> in sync so live UI stays consistent
+      await c.env.DB
+        .prepare(
+          `UPDATE project_locks
+           SET note = ?, updated_at = ?
+           WHERE project_id = ? AND scope = ? AND owner = ? AND expires_at > ?`,
+        )
+        .bind(
+          rawText,
+          now,
+          project.id,
+          `issue:${resolvedIssue.number}`,
+          agentName,
+          now,
+        )
+        .run()
+        .catch(() => {});
+
+      await recordTurnIssueTouch(
+        c.env.DB,
+        project.id,
+        turnCtx.turnId,
+        resolvedIssue.id,
+      );
+
+      return c.json({
+        ok: true,
+        issueNumber: resolvedIssue.number,
+        status: rawText,
+        agentName,
+      });
+    }
+
     if (actionName === "finish_cycle") {
       const explicitRole = resolveExplicitAgentRole(c, params);
       if (explicitRole && explicitRole !== "coordinator") {
@@ -1825,6 +1923,7 @@ export const registerControlPlaneRoutes = (
       n?: number | null;
       count?: number | null;
       forkFrom?: string | null;
+      issueNumber?: number | null;
     };
     const rawParentName =
       body.parentName?.trim() ||
@@ -1848,6 +1947,7 @@ export const registerControlPlaneRoutes = (
         tasks: Array.isArray(body.tasks) ? body.tasks : null,
         count: body.count ?? body.n ?? null,
         forkFrom: body.forkFrom ?? null,
+        issueNumber: sanitizeOptionalIssueNumber(body.issueNumber),
       });
       return c.json(
         {
@@ -1876,6 +1976,7 @@ export const registerControlPlaneRoutes = (
       model?: string | null;
       state?: AgentState;
       activityText?: string | null;
+      issueNumber?: number | null;
       lastErrorKind?: AgentErrorKind | null;
       lastErrorDetail?: string | null;
       quota?: Record<string, unknown> | null;
@@ -1893,6 +1994,9 @@ export const registerControlPlaneRoutes = (
         model: body.model,
         state: body.state,
         activityText: body.activityText,
+        ...(body.issueNumber !== undefined
+          ? { issueNumber: sanitizeOptionalIssueNumber(body.issueNumber) }
+          : {}),
         lastErrorKind: body.lastErrorKind,
         lastErrorDetail: body.lastErrorDetail,
         quota: body.quota,
@@ -2212,7 +2316,17 @@ export const registerControlPlaneRoutes = (
       },
       async cancel() {
         streamCancelled = true;
-        await releaseProjectWatcher(db, projectId, watcherId).catch(() => {});
+        const released = await releaseProjectWatcher(db, projectId, watcherId).catch(
+          () => false,
+        );
+        if (released) {
+          await Promise.all([
+            finishAllRunningAgentRuns(db, projectId, "Agent disconnected").catch(
+              () => {},
+            ),
+            clearWorkingAgentsOnDisconnect(db, projectId).catch(() => {}),
+          ]);
+        }
       },
     });
 
@@ -2241,11 +2355,14 @@ export const registerControlPlaneRoutes = (
     }
     const released = await releaseProjectWatcher(c.env.DB, projectId, watcherId);
     if (released) {
-      await finishAllRunningAgentRuns(
-        c.env.DB,
-        projectId,
-        "Agent disconnected",
-      ).catch(() => {});
+      await Promise.all([
+        finishAllRunningAgentRuns(
+          c.env.DB,
+          projectId,
+          "Agent disconnected",
+        ).catch(() => {}),
+        clearWorkingAgentsOnDisconnect(c.env.DB, projectId).catch(() => {}),
+      ]);
     }
     return c.json({ ok: true });
   });

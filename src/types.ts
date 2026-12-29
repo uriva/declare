@@ -736,6 +736,7 @@ export interface ProjectAgent {
   workspacePath: string | null;
   activityText: string | null;
   activityUpdatedAt: number | null;
+  issueNumber?: number | null;
   lastErrorKind: AgentErrorKind | null;
   lastErrorDetail: string | null;
   quota: Record<string, unknown> | null;
