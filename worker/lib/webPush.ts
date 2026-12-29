@@ -311,6 +311,7 @@ export const sendWebPushToSubscription = async (
 
     const res = await fetcher(subscription.endpoint, {
       method: "POST",
+      redirect: "manual",
       headers: {
         Authorization: authHeader,
         "Content-Encoding": "aes128gcm",

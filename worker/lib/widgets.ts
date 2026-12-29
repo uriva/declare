@@ -12,9 +12,31 @@ import {
   type WidgetRangeInput,
   type WidgetResolvedRange,
 } from "../../src/lib/widgetSpec";
-import { hostMatchesPattern, isBlockedPrivateHost } from "@uriv/vault";
+import {
+  BLOCKED_REQUEST_HEADERS,
+  hostAllowed as vaultHostAllowed,
+  isBlockedPrivateHost,
+  MAX_BODY_INSPECT_BYTES,
+  normalizeHost,
+  redactString,
+  scrubBytes,
+  substituteSentinelRequest,
+  type SentinelSecret,
+} from "@uriv/vault";
 import { sha256Hex } from "./crypto";
 import { resolveVaultSecretsWithOAuthRefresh } from "./oauth";
+import {
+  createSecretGuardedRegistry,
+  createSecretSentinelBindings,
+  formatDisallowedSecretHostError,
+  normalizeBasicAuthSentinelHeader,
+  scrubUnknownDeep,
+  scrubWithPatterns,
+  SENTINEL_PREFIX,
+  verifySafescriptSecretPolicy,
+  verifySafescriptSignatureStatic,
+  type VaultSecretInput,
+} from "./safescriptVault";
 import { getLatestDocVersion } from "./store";
 
 const MAX_HTTP_CALLS = 6;
@@ -40,16 +62,18 @@ export const scrubSecretsFromString = (
   text: string,
   secretValues: string[],
 ): string => {
-  let out = text;
+  const patterns = new Set<string>();
   for (const val of secretValues) {
     if (!val || val.length < 4) continue;
-    out = out.split(val).join("[redacted]");
+    patterns.add(val);
     const encoded = encodeURIComponent(val);
-    if (encoded !== val) {
-      out = out.split(encoded).join("[redacted]");
+    if (encoded !== val && encoded.length >= 4) {
+      patterns.add(encoded);
     }
   }
-  return out;
+  if (patterns.size === 0) return text;
+  const sorted = [...patterns].sort((a, b) => b.length - a.length);
+  return scrubWithPatterns(text, sorted);
 };
 
 const scrubWidgetData = (
@@ -60,14 +84,26 @@ const scrubWidgetData = (
   const scrub = (s: string | null | undefined): string | null | undefined =>
     typeof s === "string" ? scrubSecretsFromString(s, secretValues) : s;
 
+  let scrubbedFacts = data.facts;
+  if (data.facts && typeof data.facts === "object") {
+    const nextFacts: Record<string, number> = {};
+    for (const [k, v] of Object.entries(data.facts)) {
+      nextFacts[scrubSecretsFromString(k, secretValues)] = v;
+    }
+    scrubbedFacts = nextFacts;
+  }
+
   return {
     ...data,
     title: typeof data.title === "string" ? scrubSecretsFromString(data.title, secretValues) : undefined,
     value: scrubSecretsFromString(data.value, secretValues),
     delta: scrub(data.delta) ?? null,
     subtitle: scrub(data.subtitle) ?? null,
+    link: scrub(data.link) ?? null,
     linkLabel: scrub(data.linkLabel) ?? null,
+    targetLabel: scrub(data.targetLabel) ?? null,
     unit: scrub(data.unit) ?? null,
+    ...(scrubbedFacts ? { facts: scrubbedFacts } : {}),
     series: data.series?.map((pt) => ({
       ...pt,
       label: scrubSecretsFromString(pt.label, secretValues),
@@ -85,11 +121,51 @@ const scrubWidgetData = (
   };
 };
 
+const scrubUpstreamResponse = async (
+  res: Response,
+  redactionPatterns: ReadonlyArray<string>,
+): Promise<Response> => {
+  if (redactionPatterns.length === 0) return res;
+  const rawBytes = new Uint8Array(await res.arrayBuffer());
+  const contentType = res.headers.get("content-type");
+  const scrubbedBytes = scrubBytes(
+    rawBytes,
+    redactionPatterns,
+    contentType,
+    "[redacted]",
+  );
+  const scrubbedHeaders = new Headers();
+  res.headers.forEach((val, key) => {
+    const lower = key.toLowerCase();
+    if (lower === "content-length" || lower === "content-encoding") return;
+    scrubbedHeaders.append(
+      key,
+      redactString(val, redactionPatterns, "[redacted]"),
+    );
+  });
+  const isNullBodyStatus =
+    res.status === 204 || res.status === 205 || res.status === 304;
+  return new Response(isNullBodyStatus ? null : new Uint8Array(scrubbedBytes), {
+    status: res.status,
+    statusText: res.statusText,
+    headers: scrubbedHeaders,
+  });
+};
+
 export const createGuardedWidgetFetch = (options: {
-  allowedHosts: string[] | null; // null means no host restriction beyond private-host blocking
+  allowedHosts?: string[] | null; // optional legacy host allowlist beyond per-secret enforcement
+  secretsByPlaceholder?: ReadonlyMap<string, SentinelSecret>;
+  getRedactionPatterns?: () => string[];
   baseFetch?: typeof fetch;
 }): typeof fetch => {
   const baseFetch = options.baseFetch ?? globalThis.fetch;
+  const secretsByPlaceholder = options.secretsByPlaceholder;
+  const secretByName = new Map<string, SentinelSecret>();
+  if (secretsByPlaceholder) {
+    for (const secret of secretsByPlaceholder.values()) {
+      secretByName.set(secret.name, secret);
+    }
+  }
   let callCount = 0;
 
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -116,7 +192,11 @@ export const createGuardedWidgetFetch = (options: {
       throw new Error(`Blocked protocol in widget fetch: ${parsed.protocol}`);
     }
 
-    const host = parsed.hostname.toLowerCase();
+    if (parsed.username || parsed.password) {
+      throw new Error("URLs with embedded credentials are not allowed in widgets.");
+    }
+
+    const host = normalizeHost(parsed.hostname);
     if (isBlockedPrivateHost(host)) {
       throw new Error(`Host "${host}" is not allowed in widgets.`);
     }
@@ -124,7 +204,7 @@ export const createGuardedWidgetFetch = (options: {
     if (
       options.allowedHosts &&
       options.allowedHosts.length > 0 &&
-      !options.allowedHosts.some((p) => hostMatchesPattern(host, p))
+      !vaultHostAllowed(host, options.allowedHosts)
     ) {
       throw new Error(
         `Host "${host}" is not in the Vault secret's allowed hosts (${options.allowedHosts.join(", ")}).`,
@@ -136,53 +216,225 @@ export const createGuardedWidgetFetch = (options: {
       throw new Error(`HTTP method "${method}" is not allowed in read-only widgets.`);
     }
 
-    const headers = new Headers(init?.headers);
-    if (!headers.has("user-agent")) {
-      headers.set("User-Agent", "declare-widget/1.0");
+    const incomingHeaders = new Headers(init?.headers);
+    const rawHeaderEntries: Array<[string, string]> = [];
+    const sentinelHeaderNames = new Set<string>();
+    let hasUserAgent = false;
+    let contentType: string | null = null;
+
+    incomingHeaders.forEach((rawVal, rawKey) => {
+      const lowerKey = rawKey.toLowerCase();
+      if (
+        !lowerKey ||
+        BLOCKED_REQUEST_HEADERS.has(lowerKey) ||
+        lowerKey.startsWith("x-declare-")
+      ) {
+        return;
+      }
+      if (lowerKey === "user-agent") hasUserAgent = true;
+      if (lowerKey === "content-type" && contentType === null) {
+        contentType = rawVal;
+      }
+      const normalizedVal =
+        lowerKey === "authorization" && secretsByPlaceholder && secretsByPlaceholder.size > 0
+          ? normalizeBasicAuthSentinelHeader(rawVal, SENTINEL_PREFIX)
+          : rawVal;
+      if (
+        secretsByPlaceholder &&
+        secretsByPlaceholder.size > 0 &&
+        (normalizedVal.includes(SENTINEL_PREFIX) ||
+          (lowerKey === "authorization" && normalizedVal !== rawVal))
+      ) {
+        sentinelHeaderNames.add(lowerKey);
+      } else if (
+        lowerKey === "authorization" &&
+        secretsByPlaceholder &&
+        secretsByPlaceholder.size > 0
+      ) {
+        const basicMatch = normalizedVal.match(/^Basic\s+([A-Za-z0-9+/=]+)$/i);
+        if (basicMatch) {
+          try {
+            if (atob(basicMatch[1]).includes(SENTINEL_PREFIX)) {
+              sentinelHeaderNames.add(lowerKey);
+            }
+          } catch {
+            // ignore malformed base64
+          }
+        }
+      }
+      rawHeaderEntries.push([rawKey, normalizedVal]);
+    });
+
+    if (!hasUserAgent) {
+      rawHeaderEntries.push(["User-Agent", "declare-widget/1.0"]);
+    }
+
+    const rawBody = init?.body ?? null;
+    let finalUrl = `${parsed.origin}${parsed.pathname}${parsed.search}`;
+    let finalBody: BodyInit | null = method === "GET" ? null : rawBody;
+    const outgoingHeaders = new Headers();
+    const usedSecretEntries: SentinelSecret[] = [];
+
+    if (secretsByPlaceholder && secretsByPlaceholder.size > 0) {
+      if (rawBody !== null && method !== "GET") {
+        if (typeof rawBody === "string") {
+          if (
+            rawBody.includes(SENTINEL_PREFIX) &&
+            new TextEncoder().encode(rawBody).byteLength > MAX_BODY_INSPECT_BYTES
+          ) {
+            throw new Error(
+              "Request body exceeds maximum size for Vault secret inspection.",
+            );
+          }
+        } else if (
+          !(rawBody instanceof URLSearchParams) &&
+          !(rawBody instanceof ArrayBuffer) &&
+          !ArrayBuffer.isView(rawBody)
+        ) {
+          throw new Error(
+            "Unsupported request body type for Vault secret substitution.",
+          );
+        }
+      }
+
+      const sub = substituteSentinelRequest({
+        targetHost: host,
+        url: finalUrl,
+        method,
+        headers: rawHeaderEntries,
+        body:
+          typeof rawBody === "string" ||
+          rawBody instanceof URLSearchParams ||
+          rawBody instanceof ArrayBuffer ||
+          ArrayBuffer.isView(rawBody)
+            ? rawBody
+            : null,
+        contentType,
+        secretsByPlaceholder,
+        placeholderPrefix: SENTINEL_PREFIX,
+      });
+
+      if (!sub.ok) {
+        if (sub.code === "host_not_allowed") {
+          throw new Error(
+            formatDisallowedSecretHostError(
+              host,
+              sub.secretName ?? "unknown",
+              sub.allowedHosts ?? [],
+            ),
+          );
+        }
+        throw new Error(sub.error);
+      }
+
+      if (sub.unsubstitutedPlaceholders.length > 0) {
+        throw new Error(
+          `Vault secret(s) (${sub.unsubstitutedPlaceholders.join(", ")}) cannot be sent in ${sub.unsubstitutedLocations.join(", ")}. Only HTTP headers, auth query parameters, /bot paths, and top-level auth body fields are permitted.`,
+        );
+      }
+
+      if (typeof sub.body === "string" && sub.body.includes(SENTINEL_PREFIX)) {
+        for (const [placeholder, secret] of secretsByPlaceholder) {
+          if (sub.body.includes(placeholder)) {
+            throw new Error(
+              `Vault secret "${secret.name}" cannot be sent in a non-auth or multipart request body.`,
+            );
+          }
+        }
+      }
+
+      finalUrl = sub.url;
+      finalBody = sub.hasBody && sub.body != null ? (sub.body as BodyInit) : null;
+      for (const [k, v] of sub.headers) {
+        if (sub.bodyMutated && k.toLowerCase() === "content-length") continue;
+        outgoingHeaders.append(k, v);
+      }
+      for (const name of sub.secretsUsed) {
+        const entry = secretByName.get(name);
+        if (entry) usedSecretEntries.push(entry);
+      }
+    } else {
+      for (const [k, v] of rawHeaderEntries) {
+        outgoingHeaders.append(k, v);
+      }
     }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
     try {
-      const res = await baseFetch(parsed.toString(), {
-        ...init,
+      const res = await baseFetch(finalUrl, {
         method,
-        headers,
+        headers: outgoingHeaders,
+        ...(finalBody !== null ? { body: finalBody } : {}),
         redirect: "manual",
         signal: controller.signal,
       });
 
-      // Follow at most 1 safe redirect while re-checking host and stripping auth headers cross-host
+      const redactionPatterns = options.getRedactionPatterns?.() ?? [];
+
+      // Follow at most 1 safe redirect while re-checking per-secret hosts and stripping secret/auth headers cross-host
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get("location");
         if (location) {
           const nextUrl = new URL(location, parsed);
-          const nextHost = nextUrl.hostname.toLowerCase();
+          if (nextUrl.protocol !== "https:" && nextUrl.protocol !== "http:") {
+            throw new Error(`Redirect to blocked protocol "${nextUrl.protocol}".`);
+          }
+          if (nextUrl.username || nextUrl.password) {
+            throw new Error("Redirect to URL with embedded credentials is not allowed.");
+          }
+          const nextHost = normalizeHost(nextUrl.hostname);
           if (isBlockedPrivateHost(nextHost)) {
             throw new Error(`Redirect to blocked host "${nextHost}".`);
           }
           if (
             options.allowedHosts &&
             options.allowedHosts.length > 0 &&
-            !options.allowedHosts.some((p) => hostMatchesPattern(nextHost, p))
+            !vaultHostAllowed(nextHost, options.allowedHosts)
           ) {
             throw new Error(`Redirect to disallowed host "${nextHost}".`);
           }
-          const nextHeaders = new Headers(headers);
+          const nextUrlStr = nextUrl.toString();
+          for (const secret of usedSecretEntries) {
+            if (
+              secret.hosts.length === 0 ||
+              !vaultHostAllowed(nextHost, secret.hosts)
+            ) {
+              throw new Error(
+                `Redirect to disallowed host "${nextHost}" for Vault secret "${secret.name}".`,
+              );
+            }
+            if (
+              nextHost !== host &&
+              secret.value.length >= 4 &&
+              (nextUrlStr.includes(secret.value) ||
+                nextUrlStr.includes(encodeURIComponent(secret.value)))
+            ) {
+              throw new Error(
+                "Blocked redirect containing a Vault secret in the Location URL.",
+              );
+            }
+          }
+          const nextHeaders = new Headers(outgoingHeaders);
           if (nextHost !== host) {
             nextHeaders.delete("authorization");
             nextHeaders.delete("cookie");
             nextHeaders.delete("x-api-key");
+            nextHeaders.delete("proxy-authorization");
+            for (const headerName of sentinelHeaderNames) {
+              nextHeaders.delete(headerName);
+            }
           }
-          return await baseFetch(nextUrl.toString(), {
+          const redirectRes = await baseFetch(nextUrlStr, {
             method: "GET",
             headers: nextHeaders,
             redirect: "error",
             signal: controller.signal,
           });
+          return await scrubUpstreamResponse(redirectRes, redactionPatterns);
         }
       }
-      return res;
+      return await scrubUpstreamResponse(res, redactionPatterns);
     } finally {
       clearTimeout(timer);
     }
@@ -191,7 +443,8 @@ export const createGuardedWidgetFetch = (options: {
 
 export const executeSafescriptWidget = async (input: {
   code: string;
-  vaultSecrets: Array<{ name: string; value: string; hosts: string[] }>;
+  vaultSecrets: VaultSecretInput[];
+  extraRedactionValues?: string[];
   range?: WidgetRangeInput;
   nowMs?: number;
   baseFetch?: typeof fetch;
@@ -214,7 +467,7 @@ export const executeSafescriptWidget = async (input: {
   );
 
   const args: Record<string, unknown> = {};
-  const usedSecrets: Array<{ name: string; value: string; hosts: string[] }> = [];
+  const boundSecretParams: Array<{ paramName: string; secret: VaultSecretInput }> = [];
   const missingSecrets: string[] = [];
   let usesServerRange = false;
   let resolvedRange: WidgetResolvedRange | null = null;
@@ -238,8 +491,7 @@ export const executeSafescriptWidget = async (input: {
       missingSecrets.push(requestedName);
       continue;
     }
-    args[param.name] = matched.value;
-    usedSecrets.push(matched);
+    boundSecretParams.push({ paramName: param.name, secret: matched });
   }
 
   if (missingSecrets.length > 0) {
@@ -248,23 +500,48 @@ export const executeSafescriptWidget = async (input: {
     );
   }
 
-  // If any used secret specifies host restrictions, enforce the union of restricted hosts
-  const hostLists = usedSecrets
-    .map((s) => s.hosts.filter((h) => h.trim().length > 0))
-    .filter((list) => list.length > 0);
-  const allowedHosts =
-    hostLists.length > 0 ? Array.from(new Set(hostLists.flat())) : null;
+  // Bind opaque per-execution sentinels instead of plaintext secrets so raw
+  // secret values never enter the Safescript interpreter.
+  const bindings = createSecretSentinelBindings(
+    boundSecretParams,
+    input.extraRedactionValues,
+  );
+  for (const [paramName, placeholder] of bindings.placeholderByParam) {
+    args[paramName] = placeholder;
+  }
 
-  const secretValues = usedSecrets.map((s) => s.value);
+  // Run Safescript static signature + per-secret host policy check before execution.
+  const { secretsFlowingToHost } = verifySafescriptSecretPolicy({
+    program,
+    entryName: "main",
+    secretByParam: bindings.secretByParam,
+    contextLabel: "widget",
+  });
+
+  const guardedRegistry = createSecretGuardedRegistry({
+    trackedSentinels: bindings.trackedSentinels,
+    extraSentinelRedactions: bindings.extraSentinelRedactions,
+    secretsFlowingToHost,
+  });
+
   const guardedFetch = createGuardedWidgetFetch({
-    allowedHosts,
+    secretsByPlaceholder: bindings.secretsByPlaceholder,
+    getRedactionPatterns: bindings.getAllRedactionPatterns,
     baseFetch: input.baseFetch,
   });
 
   try {
-    const rawOutput = await interpret(program, "main", args, {
-      fetch: guardedFetch,
-    });
+    const rawOutput = await interpret(
+      program,
+      "main",
+      args,
+      { fetch: guardedFetch },
+      guardedRegistry,
+    );
+    const allPatterns = bindings.getAllRedactionPatterns();
+    // Scrub rawOutput BEFORE normalizeWidgetData so length truncation in normalizeWidgetData
+    // (e.g. 28/32/48-char field caps) cannot slice a sentinel/secret in half before redaction.
+    const scrubbedRawOutput = scrubUnknownDeep(rawOutput, allPatterns);
     const appliedRange: WidgetAppliedRange | null = resolvedRange
       ? {
           preset: resolvedRange.preset,
@@ -273,7 +550,7 @@ export const executeSafescriptWidget = async (input: {
           days: resolvedRange.days,
         }
       : null;
-    const normalized = normalizeWidgetData(rawOutput, {
+    const normalized = normalizeWidgetData(scrubbedRawOutput, {
       ...directives,
       ...(usesServerRange
         ? {
@@ -284,15 +561,17 @@ export const executeSafescriptWidget = async (input: {
           }
         : {}),
     });
-    const scrubbed = scrubWidgetData(normalized, secretValues);
-    const payloadError = detectWidgetPayloadError(rawOutput, scrubbed);
+    const scrubbed = scrubWidgetData(normalized, allPatterns);
+    const payloadError = detectWidgetPayloadError(scrubbedRawOutput, scrubbed);
     if (payloadError) {
-      throw new Error(scrubSecretsFromString(payloadError, secretValues));
+      throw new Error(scrubSecretsFromString(payloadError, allPatterns));
     }
     return scrubbed;
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
-    throw new Error(scrubSecretsFromString(rawMsg, secretValues));
+    throw new Error(
+      scrubSecretsFromString(rawMsg, bindings.getAllRedactionPatterns()),
+    );
   }
 };
 
@@ -363,7 +642,8 @@ export const runProjectDocumentWidget = async (
   const masterSecret = env.VAULT_ENCRYPTION_KEY || env.AUTH_SECRET || "";
   let result: WidgetMetricData;
   try {
-    let vaultSecrets: Array<{ name: string; value: string; hosts: string[] }> = [];
+    let vaultSecrets: VaultSecretInput[] = [];
+    let extraRedactionValues: string[] = [];
     if (masterSecret) {
       const referencedNames = new Set(
         Object.values(directives.secrets).map((n) => n.toLowerCase()),
@@ -381,11 +661,13 @@ export const runProjectDocumentWidget = async (
         );
       }
       vaultSecrets = resolved.vaultSecrets;
+      extraRedactionValues = resolved.extraRedactionValues;
     }
 
     result = await executeSafescriptWidget({
       code: normalizedCode,
       vaultSecrets,
+      extraRedactionValues,
       range: input.range,
       nowMs: now,
       baseFetch,
@@ -467,7 +749,13 @@ export const validateDocumentWidgetsStatic = (
           title,
           error: `Missing Vault secret${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}.`,
         });
+        continue;
       }
+      verifySafescriptSignatureStatic({
+        program,
+        entryName: "main",
+        contextLabel: "widget",
+      });
     } catch (err) {
       warnings.push({
         title,

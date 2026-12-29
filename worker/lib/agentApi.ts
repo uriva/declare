@@ -1456,12 +1456,24 @@ export const registerControlPlaneRoutes = (
 
   // --- API Tokens (CLI & external agents) ---
   app.get("/api/tokens", async (c) => {
+    if (c.get("tokenProjectId")) {
+      return c.json(
+        { error: "Project-scoped tokens cannot manage API tokens" },
+        403,
+      );
+    }
     const projectId = c.req.query("projectId") || null;
     const tokens = await listApiTokens(c.env.DB, c.get("userEmail"), projectId);
     return c.json({ tokens });
   });
 
   app.post("/api/tokens", async (c) => {
+    if (c.get("tokenProjectId")) {
+      return c.json(
+        { error: "Project-scoped tokens cannot create API tokens" },
+        403,
+      );
+    }
     const userEmail = c.get("userEmail");
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
@@ -1491,6 +1503,12 @@ export const registerControlPlaneRoutes = (
   });
 
   app.delete("/api/tokens/:tokenId", async (c) => {
+    if (c.get("tokenProjectId")) {
+      return c.json(
+        { error: "Project-scoped tokens cannot revoke API tokens" },
+        403,
+      );
+    }
     const revoked = await revokeApiToken(
       c.env.DB,
       c.get("userEmail"),

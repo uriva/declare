@@ -11,6 +11,14 @@ import type {
   WakeEvent,
 } from "../../src/types";
 import { newId, randomToken, sha256Hex } from "./crypto";
+import {
+  createSecretGuardedRegistry,
+  createSecretSentinelBindings,
+  scrubUnknownDeep,
+  verifySafescriptSecretPolicy,
+  verifySafescriptSignatureStatic,
+  type VaultSecretInput,
+} from "./safescriptVault";
 import { createGuardedWidgetFetch, scrubSecretsFromString } from "./widgets";
 
 type Row = Record<string, unknown>;
@@ -724,6 +732,11 @@ const validateWebhookFilterCode = (filterCode: string): void => {
   if (!program.functions.some((f) => f.name === "main")) {
     throw new Error('Webhook filter script must define a "main" function.');
   }
+  verifySafescriptSignatureStatic({
+    program,
+    entryName: "main",
+    contextLabel: "webhook filter",
+  });
 };
 
 export const createProjectWebhook = async (
@@ -957,7 +970,7 @@ export const executeWebhookSafescriptFilter = async (input: {
     body: unknown;
     rawBody: string;
   };
-  vaultSecrets: Array<{ name: string; value: string; hosts: string[] }>;
+  vaultSecrets: VaultSecretInput[];
   baseFetch?: typeof fetch;
 }): Promise<{
   notify: boolean;
@@ -979,7 +992,7 @@ export const executeWebhookSafescriptFilter = async (input: {
     input.vaultSecrets.map((s) => [s.name.toLowerCase(), s]),
   );
   const args: Record<string, unknown> = {};
-  const usedSecrets: Array<{ name: string; value: string; hosts: string[] }> = [];
+  const boundSecretParams: Array<{ paramName: string; secret: VaultSecretInput }> = [];
 
   for (const param of entry.params) {
     const key = param.name.toLowerCase();
@@ -996,32 +1009,63 @@ export const executeWebhookSafescriptFilter = async (input: {
     } else {
       const secret = secretByLower.get(key);
       if (secret) {
-        args[param.name] = secret.value;
-        usedSecrets.push(secret);
+        boundSecretParams.push({ paramName: param.name, secret });
       } else {
         args[param.name] = null;
       }
     }
   }
 
-  const hostLists = usedSecrets.map((s) => s.hosts).filter((h) => h.length > 0);
-  const allowedHosts =
-    hostLists.length > 0 ? Array.from(new Set(hostLists.flat())) : null;
+  // Bind opaque per-execution sentinels instead of plaintext secrets so raw
+  // secret values never enter the Safescript interpreter.
+  const bindings = createSecretSentinelBindings(boundSecretParams);
+  for (const [paramName, placeholder] of bindings.placeholderByParam) {
+    args[paramName] = placeholder;
+  }
+
+  // Run Safescript static signature + per-secret host policy check before execution.
+  const { secretsFlowingToHost } = verifySafescriptSecretPolicy({
+    program,
+    entryName: "main",
+    secretByParam: bindings.secretByParam,
+    contextLabel: "webhook filter",
+  });
+
+  const guardedRegistry = createSecretGuardedRegistry({
+    trackedSentinels: bindings.trackedSentinels,
+    extraSentinelRedactions: bindings.extraSentinelRedactions,
+    secretsFlowingToHost,
+  });
+
   const guardedFetch = createGuardedWidgetFetch({
-    allowedHosts,
+    secretsByPlaceholder: bindings.secretsByPlaceholder,
+    getRedactionPatterns: bindings.getAllRedactionPatterns,
     baseFetch: input.baseFetch,
   });
 
-  const secretValues = usedSecrets.map((s) => s.value);
-  const rawResult = await interpret(program, "main", args, {
-    fetch: guardedFetch,
-  });
+  let rawResult: unknown;
+  try {
+    rawResult = await interpret(
+      program,
+      "main",
+      args,
+      { fetch: guardedFetch },
+      guardedRegistry,
+    );
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      scrubSecretsFromString(rawMsg, bindings.getAllRedactionPatterns()),
+    );
+  }
+
+  const allPatterns = bindings.getAllRedactionPatterns();
 
   if (rawResult === null || rawResult === undefined || rawResult === false) {
     return { notify: false, log: false, summary: null, payload: null };
   }
   if (typeof rawResult === "string") {
-    const summary = scrubSecretsFromString(rawResult.trim(), secretValues);
+    const summary = scrubSecretsFromString(rawResult.trim(), allPatterns);
     const hasText = summary.length > 0;
     return {
       notify: hasText,
@@ -1039,21 +1083,23 @@ export const executeWebhookSafescriptFilter = async (input: {
           ? rec.message.trim()
           : null;
     const summary = rawSummary
-      ? scrubSecretsFromString(rawSummary, secretValues)
+      ? scrubSecretsFromString(rawSummary, allPatterns)
       : null;
     const suppressed =
       rec.notify === false || rec.ignore === true || rec.skip === true;
     if (suppressed) {
       if (rec.log === true) {
-        const scrubbedPayload = JSON.parse(
-          scrubSecretsFromString(JSON.stringify(rec), secretValues),
+        const scrubbedPayload = scrubUnknownDeep(
+          rec,
+          allPatterns,
         ) as Record<string, unknown>;
         return { notify: false, log: true, summary, payload: scrubbedPayload };
       }
       return { notify: false, log: false, summary: null, payload: null };
     }
-    const scrubbedPayload = JSON.parse(
-      scrubSecretsFromString(JSON.stringify(rec), secretValues),
+    const scrubbedPayload = scrubUnknownDeep(
+      rec,
+      allPatterns,
     ) as Record<string, unknown>;
     return {
       notify: true,

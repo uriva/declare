@@ -96,6 +96,7 @@ import {
   getUsageByProjectIds,
 } from "./lib/usage";
 import { getOrCreateVapidKeys, notifyUserAssignedPush } from "./lib/webPush";
+import { isBlockedPrivateHost } from "./lib/vaultProxy";
 import {
   buildDirectWakePayload,
   deleteProject,
@@ -983,6 +984,12 @@ app.get("/api/billing/status", async (c) => {
 });
 
 app.post("/api/billing/checkout", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Billing checkout can only be started from a browser session" },
+      403,
+    );
+  }
   const secretKey = c.env.STRIPE_SECRET_KEY?.trim();
   if (!secretKey) {
     return c.json(
@@ -1025,6 +1032,12 @@ app.post("/api/billing/checkout", async (c) => {
 });
 
 app.post("/api/billing/portal", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Billing portal can only be opened from a browser session" },
+      403,
+    );
+  }
   const secretKey = c.env.STRIPE_SECRET_KEY?.trim();
   if (!secretKey) {
     return c.json({ error: "Billing portal is not configured yet." }, 503);
@@ -1089,6 +1102,12 @@ app.get("/api/push/public-key", async (c) => {
 });
 
 app.post("/api/push/subscribe", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Push subscriptions can only be managed from a browser session" },
+      403,
+    );
+  }
   const userEmail = c.get("userEmail");
   const body = (await c.req.json().catch(() => ({}))) as {
     endpoint?: string;
@@ -1104,8 +1123,13 @@ app.post("/api/push/subscribe", async (c) => {
   } catch {
     return c.json({ error: "Invalid push endpoint URL" }, 400);
   }
-  if (parsedUrl.protocol !== "https:") {
-    return c.json({ error: "Push endpoint must use HTTPS" }, 400);
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.username ||
+    parsedUrl.password ||
+    isBlockedPrivateHost(parsedUrl.hostname)
+  ) {
+    return c.json({ error: "Push endpoint must be a public HTTPS URL" }, 400);
   }
   if (!p256dh || !auth || p256dh.length > 200 || auth.length > 100) {
     return c.json({ error: "Invalid push subscription keys" }, 400);
@@ -1122,6 +1146,12 @@ app.post("/api/push/subscribe", async (c) => {
 });
 
 app.delete("/api/push/subscribe", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Push subscriptions can only be managed from a browser session" },
+      403,
+    );
+  }
   const userEmail = c.get("userEmail");
   const body = (await c.req.json().catch(() => ({}))) as {
     endpoint?: string;
@@ -1163,7 +1193,12 @@ app.get("/api/shared-files", async (c) => {
   const viewerEmail = c.get("userEmail");
   const tokenProjectId = c.get("tokenProjectId");
   if (tokenProjectId) {
-    const sharedFiles = await listProjectSharedFiles(c.env.DB, tokenProjectId);
+    const access = await getProjectAccess(c, tokenProjectId);
+    if (!access) return c.json({ sharedFiles: [] });
+    const sharedFiles = await listProjectSharedFiles(
+      c.env.DB,
+      access.project.id,
+    );
     return c.json({ sharedFiles });
   }
   const sharedFiles = await listSharedFilesByOwner(c.env.DB, viewerEmail);
@@ -1239,8 +1274,18 @@ app.post("/api/shared-files", async (c) => {
 
 app.get("/api/shared-files/:id", async (c) => {
   const viewerEmail = c.get("userEmail");
+  const tokenProjectId = c.get("tokenProjectId");
   const file = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!file) return c.json({ error: "Shared file not found" }, 404);
+  if (tokenProjectId) {
+    if (
+      !file.projectIds.includes(tokenProjectId) ||
+      !(await getProjectAccess(c, tokenProjectId))
+    ) {
+      return c.json({ error: "Shared file not found" }, 404);
+    }
+    return c.json({ sharedFile: file });
+  }
   if (normalizeEmail(file.ownerEmail) !== normalizeEmail(viewerEmail)) {
     // Allow read if viewer has access to at least one connected project
     let allowed = false;
@@ -1256,6 +1301,12 @@ app.get("/api/shared-files/:id", async (c) => {
 });
 
 app.patch("/api/shared-files/:id", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot edit shared files" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!existing) return c.json({ error: "Shared file not found" }, 404);
@@ -1307,6 +1358,12 @@ app.patch("/api/shared-files/:id", async (c) => {
 });
 
 app.post("/api/shared-files/:id/wake", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot wake shared file projects" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!existing) return c.json({ error: "Shared file not found" }, 404);
@@ -1346,6 +1403,12 @@ app.post("/api/shared-files/:id/wake", async (c) => {
 });
 
 app.delete("/api/shared-files/:id", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot delete shared files" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!existing) return c.json({ error: "Shared file not found" }, 404);
@@ -1372,6 +1435,12 @@ app.delete("/api/shared-files/:id", async (c) => {
 });
 
 app.post("/api/shared-files/:id/projects/:projectId", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot manage shared file connections" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!existing) return c.json({ error: "Shared file not found" }, 404);
@@ -1411,6 +1480,12 @@ app.post("/api/shared-files/:id/projects/:projectId", async (c) => {
 });
 
 app.delete("/api/shared-files/:id/projects/:projectId", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot manage shared file connections" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!existing) return c.json({ error: "Shared file not found" }, 404);
@@ -1446,6 +1521,12 @@ app.delete("/api/shared-files/:id/projects/:projectId", async (c) => {
 });
 
 app.put("/api/shared-files/:id/projects", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot manage shared file connections" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!existing) return c.json({ error: "Shared file not found" }, 404);
@@ -1573,6 +1654,12 @@ app.get("/api/projects", async (c) => {
 });
 
 app.post("/api/projects", async (c) => {
+  if (c.get("tokenProjectId")) {
+    return c.json(
+      { error: "Project-scoped tokens cannot create projects" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const body = (await c.req.json()) as {
     name?: string;
@@ -2244,6 +2331,12 @@ app.delete("/api/projects/:id/members/:email", async (c) => {
 });
 
 app.post("/api/projects/:id/secrets", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Vault secrets can only be managed from a browser session" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
@@ -2295,6 +2388,12 @@ app.post("/api/projects/:id/secrets", async (c) => {
 });
 
 app.post("/api/projects/:id/secrets/batch", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Vault secrets can only be managed from a browser session" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
@@ -2642,6 +2741,12 @@ app.post("/api/projects/:id/oauth/:secretId/refresh", async (c) => {
 });
 
 app.patch("/api/projects/:id/secrets/:secretId", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Vault secrets can only be managed from a browser session" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
@@ -2691,6 +2796,12 @@ app.patch("/api/projects/:id/secrets/:secretId", async (c) => {
 });
 
 app.delete("/api/projects/:id/secrets/:secretId", async (c) => {
+  if (c.get("authType") !== "session") {
+    return c.json(
+      { error: "Vault secrets can only be managed from a browser session" },
+      403,
+    );
+  }
   const actorEmail = c.get("userEmail");
   const project = await getOwnedProject(c, c.req.param("id"));
   if (!project) return c.json({ error: "Project not found" }, 404);
