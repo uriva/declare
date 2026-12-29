@@ -427,6 +427,7 @@ export const api = {
       maxOpenIssues?: number;
       maxHumanIssues?: number;
       status?: "active" | "paused";
+      coordinatorEmail?: string | null;
     },
   ) =>
     request<{ project: Project }>(`/api/projects/${id}/settings`, {

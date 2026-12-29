@@ -230,6 +230,7 @@ import {
   removeProjectMember,
   renameProject,
   resolveIssueByRef,
+  resolveProjectCoordinatorEmail,
   updateProjectMemberRole,
   updateVaultSecretHosts,
   upsertPushSubscription,
@@ -2298,7 +2299,27 @@ app.patch("/api/projects/:id/members/:email", async (c) => {
       role: body.role,
       actorEmail,
     });
-    return c.json({ member: res.member });
+    if (res.coordinatorReassignedTo) {
+      await Promise.all([
+        clearProjectWatcher(c.env.DB, access.project.id).catch(() => {}),
+        finishAllRunningAgentRuns(
+          c.env.DB,
+          access.project.id,
+          `Coordinator reassigned to ${res.coordinatorReassignedTo}`,
+        ).catch(() => {}),
+        c.env.DB
+          .prepare("DELETE FROM agent_watchers WHERE project_id = ?")
+          .bind(access.project.id)
+          .run()
+          .catch(() => {}),
+      ]);
+    }
+    return c.json({
+      member: res.member,
+      ...(res.coordinatorReassignedTo
+        ? { coordinatorEmail: res.coordinatorReassignedTo }
+        : {}),
+    });
   } catch (err) {
     return c.json(
       { error: err instanceof Error ? err.message : String(err) },
@@ -2316,12 +2337,32 @@ app.delete("/api/projects/:id/members/:email", async (c) => {
   }
   const targetEmail = normalizeEmail(decodeURIComponent(c.req.param("email")));
   try {
-    await removeProjectMember(c.env.DB, {
+    const res = await removeProjectMember(c.env.DB, {
       projectId: access.project.id,
       email: targetEmail,
       actorEmail,
     });
-    return c.json({ ok: true });
+    if (res.coordinatorReassignedTo) {
+      await Promise.all([
+        clearProjectWatcher(c.env.DB, access.project.id).catch(() => {}),
+        finishAllRunningAgentRuns(
+          c.env.DB,
+          access.project.id,
+          `Coordinator reassigned to ${res.coordinatorReassignedTo}`,
+        ).catch(() => {}),
+        c.env.DB
+          .prepare("DELETE FROM agent_watchers WHERE project_id = ?")
+          .bind(access.project.id)
+          .run()
+          .catch(() => {}),
+      ]);
+    }
+    return c.json({
+      ok: true,
+      ...(res.coordinatorReassignedTo
+        ? { coordinatorEmail: res.coordinatorReassignedTo }
+        : {}),
+    });
   } catch (err) {
     return c.json(
       { error: err instanceof Error ? err.message : String(err) },
@@ -2863,6 +2904,7 @@ app.patch("/api/projects/:id/settings", async (c) => {
     maxOpenIssues?: number;
     maxHumanIssues?: number;
     status?: "active" | "paused";
+    coordinatorEmail?: string | null;
   };
 
   if (
@@ -2872,6 +2914,37 @@ app.patch("/api/projects/:id/settings", async (c) => {
   ) {
     return c.json({ error: 'Invalid status; expected "active" or "paused".' }, 400);
   }
+
+  let nextCoordinatorColumn: string | null = project.coordinatorEmail ?? null;
+  const prevEffectiveCoordinator = resolveProjectCoordinatorEmail(project);
+  let nextEffectiveCoordinator = prevEffectiveCoordinator;
+
+  if (body.coordinatorEmail !== undefined) {
+    const requestedRaw =
+      body.coordinatorEmail === null || !String(body.coordinatorEmail).trim()
+        ? project.ownerEmail
+        : String(body.coordinatorEmail);
+    const normalizedCoordinator = normalizeEmail(requestedRaw);
+    if (!isValidEmail(normalizedCoordinator)) {
+      return c.json({ error: "Enter a valid admin email for coordinator" }, 400);
+    }
+    const targetRole = await getProjectMemberRole(
+      c.env.DB,
+      project,
+      normalizedCoordinator,
+    );
+    if (targetRole !== "admin") {
+      return c.json(
+        { error: "Coordinator must be a project admin" },
+        400,
+      );
+    }
+    nextCoordinatorColumn = normalizedCoordinator;
+    nextEffectiveCoordinator = normalizedCoordinator;
+  }
+
+  const coordinatorChanged =
+    prevEffectiveCoordinator !== nextEffectiveCoordinator;
 
   const nextStatus = body.status ?? project.status;
   const actorEmail = c.get("userEmail");
@@ -2914,7 +2987,7 @@ app.patch("/api/projects/:id/settings", async (c) => {
   await c.env.DB
     .prepare(
       `UPDATE projects
-       SET repo_slug = ?, max_open_issues = ?, max_human_issues = ?, status = ?, updated_at = ?
+       SET repo_slug = ?, max_open_issues = ?, max_human_issues = ?, status = ?, coordinator_email = ?, updated_at = ?
        WHERE id = ?`,
     )
     .bind(
@@ -2922,18 +2995,24 @@ app.patch("/api/projects/:id/settings", async (c) => {
       body.maxOpenIssues ?? project.maxOpenIssues,
       body.maxHumanIssues ?? project.maxHumanIssues,
       nextStatus,
+      nextCoordinatorColumn,
       now,
       project.id,
     )
     .run();
 
-  if (project.status === "active" && nextStatus === "paused") {
+  if (
+    (project.status === "active" && nextStatus === "paused") ||
+    coordinatorChanged
+  ) {
     await Promise.all([
       clearProjectWatcher(c.env.DB, project.id).catch(() => {}),
       finishAllRunningAgentRuns(
         c.env.DB,
         project.id,
-        "Project paused",
+        coordinatorChanged
+          ? `Coordinator switched to ${nextEffectiveCoordinator}`
+          : "Project paused",
       ).catch(() => {}),
       c.env.DB
         .prepare("DELETE FROM agent_watchers WHERE project_id = ?")
@@ -2948,13 +3027,17 @@ app.patch("/api/projects/:id/settings", async (c) => {
       ? "project.paused"
       : project.status === "paused" && nextStatus === "active"
         ? "project.resumed"
-        : "project.updated";
+        : coordinatorChanged
+          ? "project.coordinator_updated"
+          : "project.updated";
   const summary =
     action === "project.paused"
       ? "Paused project"
       : action === "project.resumed"
         ? "Resumed project"
-        : "Updated project settings";
+        : action === "project.coordinator_updated"
+          ? `Switched coordinator to ${nextEffectiveCoordinator}`
+          : "Updated project settings";
 
   await appendEvent(c.env.DB, {
     projectId: project.id,
@@ -2963,6 +3046,14 @@ app.patch("/api/projects/:id/settings", async (c) => {
     summary,
     targetType: "project",
     targetId: project.id,
+    ...(coordinatorChanged
+      ? {
+          metadata: {
+            previousCoordinatorEmail: prevEffectiveCoordinator,
+            coordinatorEmail: nextEffectiveCoordinator,
+          },
+        }
+      : {}),
   });
 
   return c.json({ project: await getProjectById(c.env.DB, project.id) });

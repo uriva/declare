@@ -13,6 +13,11 @@ import {
 } from "../cli/declare";
 import { registerControlPlaneRoutes, type WorkerVariables } from "../worker/lib/agentApi";
 import { listConnectedAgentWatchersByProjectIds } from "../worker/lib/controlPlane";
+import {
+  removeProjectMember,
+  resolveProjectCoordinatorEmail,
+  updateProjectMemberRole,
+} from "../worker/lib/store";
 import type { Env } from "../worker/types";
 import type { Project, ProjectMemberRole } from "../src/types";
 
@@ -64,13 +69,14 @@ describe("dcl watch interactive setup helpers", () => {
     ]);
   });
 
-  it("filters watchable projects strictly to active admin projects (excluding collaborators and paused projects)", () => {
+  it("filters watchable projects strictly to active admin projects where viewer is coordinator", () => {
     const projects = [
-      { id: "prj_1", slug: "mine", status: "active", viewerRole: "admin" as const },
-      { id: "prj_2", slug: "friends-proj", status: "active", viewerRole: "member" as const },
-      { id: "prj_3", slug: "paused-proj", status: "paused", viewerRole: "admin" as const },
-      { id: "prj_4", slug: "killed-proj", status: "killed", viewerRole: "admin" as const },
+      { id: "prj_1", slug: "mine", status: "active", viewerRole: "admin" as const, canCoordinate: true },
+      { id: "prj_2", slug: "friends-proj", status: "active", viewerRole: "member" as const, canCoordinate: false },
+      { id: "prj_3", slug: "paused-proj", status: "paused", viewerRole: "admin" as const, canCoordinate: true },
+      { id: "prj_4", slug: "killed-proj", status: "killed", viewerRole: "admin" as const, canCoordinate: true },
       { id: "prj_5", slug: "legacy-no-role", status: "active" },
+      { id: "prj_6", slug: "other-admin-coord", status: "active", viewerRole: "admin" as const, canCoordinate: false },
     ];
     const watchable = filterWatchableAdminProjects(projects);
     expect(watchable.map((p) => p.id)).toEqual(["prj_1", "prj_5"]);
@@ -242,5 +248,173 @@ describe("orchestrator admin-only enforcement and batch watcher lookup", () => {
       lastSeenAt: now - 1_000,
     });
     expect(map.has("prj_2")).toBe(false);
+  });
+
+  it("restricts coordinator watcher endpoints to the selected admin and allows switching", async () => {
+    const buildApp = (actorEmail: string, coordinatorEmail: string | null) => {
+      const app = new Hono<{ Bindings: Env; Variables: WorkerVariables }>();
+      app.use("*", async (c, next) => {
+        c.set("userEmail", actorEmail);
+        c.set("authType", "token");
+        c.set("tokenProjectId", null);
+        c.set("tokenScope", "agent");
+        await next();
+      });
+      const proj: Project = {
+        ...makeProject("prj_1"),
+        ownerEmail: "rachel@example.com",
+        coordinatorEmail,
+      };
+      registerControlPlaneRoutes(app, {
+        getProjectAccess: async () => ({ project: proj, role: "admin" }),
+        runInBackground: () => {},
+      });
+      const fakeDb = {
+        prepare: (sql: string) => ({
+          bind: (...args: unknown[]) => ({
+            all: async () => ({ results: [] }),
+            first: async () => {
+              if (sql.includes("FROM project_members")) {
+                const email = String(args[1] ?? "").toLowerCase();
+                if (email === "rachel@example.com" || email === "uri@example.com") {
+                  return { role: "admin" };
+                }
+                return null;
+              }
+              return null;
+            },
+            run: async () => ({ meta: { changes: 0 } }),
+          }),
+        }),
+      } as unknown as D1Database;
+      const env = { DB: fakeDb } as unknown as Env;
+      return { app, env };
+    };
+
+    // Default (coordinatorEmail = null -> owner rachel@example.com): uri is blocked with 409 coordinator_mismatch
+    {
+      const { app, env } = buildApp("uri@example.com", null);
+      for (const path of ["/api/projects/prj_1/events/stream", "/api/projects/prj_1/events/wake"]) {
+        const res = await app.request(path, { method: "GET" }, env);
+        expect(res.status, path).toBe(409);
+        const data = (await res.json()) as { code?: string; coordinatorEmail?: string };
+        expect(data.code).toBe("coordinator_mismatch");
+        expect(data.coordinatorEmail).toBe("rachel@example.com");
+      }
+    }
+
+    // Switched to uri@example.com: rachel is blocked and uri is allowed
+    {
+      const { app, env } = buildApp("rachel@example.com", "uri@example.com");
+      const res = await app.request("/api/projects/prj_1/events/wake", { method: "GET" }, env);
+      expect(res.status).toBe(409);
+      const data = (await res.json()) as { code?: string; coordinatorEmail?: string };
+      expect(data.code).toBe("coordinator_mismatch");
+      expect(data.coordinatorEmail).toBe("uri@example.com");
+    }
+    {
+      const { app, env } = buildApp("uri@example.com", "uri@example.com");
+      const res = await app.request("/api/projects/prj_1/events/wake", { method: "GET" }, env);
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it("resolves effective coordinator email and reassigns on admin demotion or removal", async () => {
+    expect(
+      resolveProjectCoordinatorEmail({
+        ownerEmail: "Rachel@Example.com",
+        coordinatorEmail: null,
+      }),
+    ).toBe("rachel@example.com");
+    expect(
+      resolveProjectCoordinatorEmail({
+        ownerEmail: "rachel@example.com",
+        coordinatorEmail: "Uri@Example.com",
+      }),
+    ).toBe("uri@example.com");
+
+    let currentCoordinator: string | null = "uri@example.com";
+    const members = [
+      {
+        project_id: "prj_1",
+        email: "rachel@example.com",
+        role: "admin",
+        invited_by: "rachel@example.com",
+        created_at: 1000,
+      },
+      {
+        project_id: "prj_1",
+        email: "uri@example.com",
+        role: "admin",
+        invited_by: "rachel@example.com",
+        created_at: 2000,
+      },
+    ];
+
+    const fakeDb = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          all: async () => {
+            if (sql.includes("FROM project_members")) {
+              return { results: members.map((m) => ({ ...m })) };
+            }
+            return { results: [] };
+          },
+          first: async () => {
+            if (sql.includes("FROM projects WHERE id = ?")) {
+              return {
+                id: "prj_1",
+                slug: "ensemble",
+                name: "Ensemble",
+                owner_email: "rachel@example.com",
+                coordinator_email: currentCoordinator,
+                status: "active",
+                repo_slug: null,
+                github_webhook_secret: "sec",
+                claire_bot_id: null,
+                claire_chat_link: null,
+                claire_conversations_link: null,
+                claire_view_chat_group_id: null,
+                max_open_issues: 30,
+                max_human_issues: 3,
+                created_at: 1000,
+                updated_at: 1000,
+              };
+            }
+            return null;
+          },
+          run: async () => {
+            if (sql.includes("UPDATE projects SET coordinator_email = ?")) {
+              currentCoordinator = String(args[0]);
+            }
+            if (sql.includes("UPDATE project_members SET role = ?")) {
+              const target = members.find((m) => m.email === String(args[2]));
+              if (target) target.role = String(args[0]);
+            }
+            return { meta: { changes: 1 } };
+          },
+        }),
+      }),
+      batch: async (stmts: Array<{ run?: () => Promise<unknown> }>) => stmts.map(() => ({ results: [] })),
+    } as unknown as D1Database;
+
+    const demoted = await updateProjectMemberRole(fakeDb, {
+      projectId: "prj_1",
+      email: "uri@example.com",
+      role: "member",
+      actorEmail: "rachel@example.com",
+    });
+    expect(demoted.coordinatorReassignedTo).toBe("rachel@example.com");
+    expect(currentCoordinator).toBe("rachel@example.com");
+
+    // Promote uri back and remove rachel -> coordinator moves to uri
+    members[1].role = "admin";
+    const removed = await removeProjectMember(fakeDb, {
+      projectId: "prj_1",
+      email: "rachel@example.com",
+      actorEmail: "uri@example.com",
+    });
+    expect(removed.coordinatorReassignedTo).toBe("uri@example.com");
+    expect(currentCoordinator).toBe("uri@example.com");
   });
 });

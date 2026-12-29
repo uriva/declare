@@ -4740,6 +4740,7 @@ export const App = () => {
           members={detail.members}
           viewerEmail={userEmail}
           viewerRole={detail.viewerRole}
+          coordinatorEmail={project.coordinatorEmail ?? project.ownerEmail}
           onClose={() => setShowCollaboratorsModal(false)}
           onUpgradeRequired={() => {
             setShowCollaboratorsModal(false);
@@ -4757,12 +4758,26 @@ export const App = () => {
           }}
           onUpdateRole={async (email, role) => {
             await api.updateMemberRole(project.id, email, role);
-            await loadDetail(project.id, false);
+            await Promise.all([
+              loadDetail(project.id, false),
+              loadProjects().catch(() => {}),
+            ]);
             flash(`Updated ${formatUserHandle(email)} to ${role}`);
+          }}
+          onUpdateCoordinator={async (email) => {
+            await api.updateSettings(project.id, { coordinatorEmail: email });
+            await Promise.all([
+              loadDetail(project.id, false),
+              loadProjects().catch(() => {}),
+            ]);
+            flash(`Coordinator set to ${formatUserHandle(email)}'s agent`);
           }}
           onRemove={async (email) => {
             await api.removeMember(project.id, email);
-            await loadDetail(project.id, false);
+            await Promise.all([
+              loadDetail(project.id, false),
+              loadProjects().catch(() => {}),
+            ]);
             flash(`Removed ${formatUserHandle(email)}`);
           }}
         />
@@ -4855,6 +4870,8 @@ export const App = () => {
         <ConnectAgentModal
           project={project}
           projects={projects}
+          members={project ? (detail?.members ?? []) : []}
+          viewerEmail={userEmail}
           viewerRole={detail?.viewerRole ?? "admin"}
           locks={project ? (detail?.locks ?? []) : []}
           connectedWatchers={project ? (detail?.connectedWatchers ?? []) : []}
@@ -4865,6 +4882,22 @@ export const App = () => {
           onControlAgent={
             project
               ? (name, input) => handleControlAgent(project.id, name, input)
+              : undefined
+          }
+          onUpdateCoordinator={
+            project
+              ? async (email) => {
+                  await api.updateSettings(project.id, {
+                    coordinatorEmail: email,
+                  });
+                  await Promise.all([
+                    loadDetail(project.id, false),
+                    loadProjects().catch(() => {}),
+                  ]);
+                  flash(
+                    `Coordinator set to ${formatUserHandle(email)}'s agent`,
+                  );
+                }
               : undefined
           }
           onClose={() => setShowConnectAgentModal(false)}

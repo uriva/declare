@@ -21,7 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { formatModelShort, formatTimestamp } from "../lib/format";
+import { formatModelShort, formatTimestamp, formatUserHandle } from "../lib/format";
 import type {
   AgentWatcher,
   ApiTokenInfo,
@@ -29,6 +29,7 @@ import type {
   Project,
   ProjectAgent,
   ProjectLock,
+  ProjectMember,
   ProjectMemberRole,
   ProjectSchedule,
   ProjectSummary,
@@ -40,6 +41,8 @@ type ModalView = "choose" | "orchestrator" | "user-api" | "manage";
 interface ConnectAgentModalProps {
   project?: Project | null;
   projects?: ProjectSummary[];
+  members?: ProjectMember[];
+  viewerEmail?: string | null;
   viewerRole?: ProjectMemberRole;
   locks?: ProjectLock[];
   connectedWatchers?: AgentWatcher[];
@@ -51,6 +54,7 @@ interface ConnectAgentModalProps {
     name: string,
     input: { action: "cancel" | "kill" | "switch_model"; model?: string },
   ) => Promise<void>;
+  onUpdateCoordinator?: (email: string) => Promise<void>;
   onClose: () => void;
   onChanged: () => void;
 }
@@ -119,6 +123,8 @@ const CommandRow = ({
 export const ConnectAgentModal = ({
   project = null,
   projects = [],
+  members = [],
+  viewerEmail = null,
   viewerRole = "admin",
   locks = [],
   connectedWatchers = [],
@@ -127,6 +133,7 @@ export const ConnectAgentModal = ({
   schedules = [],
   agents = [],
   onControlAgent,
+  onUpdateCoordinator,
   onClose,
   onChanged,
 }: ConnectAgentModalProps) => {
@@ -143,6 +150,7 @@ export const ConnectAgentModal = ({
   const [switchingAgent, setSwitchingAgent] = useState<string | null>(null);
   const [modelDraft, setModelDraft] = useState("");
   const [busyControlKey, setBusyControlKey] = useState<string | null>(null);
+  const [savingCoordinator, setSavingCoordinator] = useState(false);
   const [installOs, setInstallOs] = useState<"unix" | "windows">(() => {
     if (typeof navigator !== "undefined") {
       const ua = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
@@ -298,12 +306,41 @@ export const ConnectAgentModal = ({
     : `curl -s -H "Authorization: Bearer ${newToken ?? "<YOUR_TOKEN>"}" ${origin}/api/projects`;
 
   const adminActiveProjects = projects.filter(
-    (p) => p.status === "active" && p.viewerRole === "admin",
+    (p) =>
+      p.status === "active" &&
+      p.viewerRole === "admin" &&
+      p.canCoordinate !== false,
   );
   const connectedAdminCount = adminActiveProjects.filter(
     (p) => Boolean(p.activeWatcher),
   ).length;
   const isProjectAdmin = !project || viewerRole === "admin";
+  const projectAdmins = members.filter((m) => m.role === "admin");
+  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? "";
+  const effectiveCoordinator = project
+    ? (project.coordinatorEmail?.trim() || project.ownerEmail).toLowerCase()
+    : null;
+  const isDesignatedCoordinator =
+    !project ||
+    !normalizedViewer ||
+    !effectiveCoordinator ||
+    effectiveCoordinator === normalizedViewer;
+
+  const handleCoordinatorChange = async (nextEmail: string) => {
+    if (!project || !onUpdateCoordinator || savingCoordinator) return;
+    if (nextEmail === effectiveCoordinator) return;
+    setSavingCoordinator(true);
+    setError(null);
+    try {
+      await onUpdateCoordinator(nextEmail);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not switch coordinator",
+      );
+    } finally {
+      setSavingCoordinator(false);
+    }
+  };
 
   const liveAgents = agents.filter((a) => a.state !== "killed");
 
@@ -501,6 +538,54 @@ export const ConnectAgentModal = ({
                 to run projects, or using the API to represent you.
               </p>
 
+              {project && projectAdmins.length > 1 && onUpdateCoordinator && (
+                <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 px-3.5 py-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="connect-coordinator-select"
+                      className="text-xs font-medium text-neutral-700 dark:text-neutral-200 shrink-0"
+                    >
+                      Coordinator agent
+                    </label>
+                    {isProjectAdmin ? (
+                      <select
+                        id="connect-coordinator-select"
+                        value={effectiveCoordinator ?? ""}
+                        disabled={savingCoordinator}
+                        onChange={(e) =>
+                          void handleCoordinatorChange(e.target.value)
+                        }
+                        className="min-w-0 max-w-[220px] px-2.5 py-1 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-full text-neutral-800 dark:text-neutral-200 focus:outline-none focus:border-black dark:focus:border-white disabled:opacity-40 cursor-pointer"
+                      >
+                        {projectAdmins.map((a) => {
+                          const isSelf =
+                            a.email.toLowerCase() === normalizedViewer;
+                          return (
+                            <option
+                              key={a.email}
+                              value={a.email.toLowerCase()}
+                              className="bg-white dark:bg-[#111111]"
+                            >
+                              {formatUserHandle(a.email)}
+                              {isSelf ? " (you)" : ""}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    ) : (
+                      <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                        {formatUserHandle(effectiveCoordinator ?? "")}&apos;s
+                        agent
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                    Only the selected admin&apos;s machine can connect as Claire
+                    for {project.name}.
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-2.5">
                 <button
                   type="button"
@@ -539,6 +624,17 @@ export const ConnectAgentModal = ({
                           on projects you admin.
                         </p>
                       )}
+                      {project &&
+                        viewerRole === "admin" &&
+                        !isDesignatedCoordinator &&
+                        effectiveCoordinator && (
+                          <p className="text-[11px] text-amber-700 dark:text-amber-300/90 leading-relaxed pt-0.5">
+                            {project.name} is currently coordinated by{" "}
+                            {formatUserHandle(effectiveCoordinator)}&apos;s
+                            agent. Switch the coordinator above to connect your
+                            own.
+                          </p>
+                        )}
                     </div>
                     <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 mt-1 shrink-0 transition-colors" />
                   </div>

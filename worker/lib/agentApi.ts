@@ -89,6 +89,7 @@ import {
   getIssuesWithComments,
   getLatestDocVersion,
   getProjectById,
+  getProjectMemberRole,
   listDecryptedVaultSecrets,
   listEvents,
   listProjectMembers,
@@ -100,6 +101,7 @@ import {
   reconcileWorkerRunsOnFinishCycle,
   recordExperimentVerdict,
   resolveNotificationTargetEmail,
+  resolveProjectCoordinatorEmail,
   sanitizeExperimentSpec,
   saveProjectMovieHighlights,
   touchIssueWorkerRun,
@@ -1454,6 +1456,39 @@ export const registerControlPlaneRoutes = (
     return { ok: true as const, access };
   };
 
+  const requireProjectCoordinator = async (
+    c: AppContext,
+    projectId: string,
+    message = "Only project admins can connect an orchestrator to this project.",
+  ) => {
+    const admin = await requireProjectAdmin(c, projectId, message);
+    if (!admin.ok) return admin;
+    const { access } = admin;
+    const actorEmail = (c.get("userEmail") ?? "").trim().toLowerCase();
+    const coordinatorEmail = resolveProjectCoordinatorEmail(access.project);
+    if (actorEmail && coordinatorEmail && actorEmail !== coordinatorEmail) {
+      const coordRole = await getProjectMemberRole(
+        c.env.DB,
+        access.project,
+        coordinatorEmail,
+      ).catch(() => "admin" as const);
+      if (coordRole === "admin") {
+        return {
+          ok: false as const,
+          response: c.json(
+            {
+              error: `This project's coordinator is set to ${coordinatorEmail}. An admin can switch the coordinator in Collaborators or Connect Agent.`,
+              code: "coordinator_mismatch",
+              coordinatorEmail,
+            },
+            409,
+          ),
+        };
+      }
+    }
+    return admin;
+  };
+
   // --- API Tokens (CLI & external agents) ---
   app.get("/api/tokens", async (c) => {
     if (c.get("tokenProjectId")) {
@@ -1658,7 +1693,7 @@ export const registerControlPlaneRoutes = (
 
   // --- Unified Wake Events (JSON poll, server-side ack cursor, single-agent SSE stream) ---
   app.get("/api/projects/:id/events/wake", async (c) => {
-    const admin = await requireProjectAdmin(
+    const admin = await requireProjectCoordinator(
       c,
       c.req.param("id"),
       "Only project admins can connect an orchestrator to this project.",
@@ -2021,13 +2056,14 @@ export const registerControlPlaneRoutes = (
   });
 
   app.get("/api/projects/:id/events/stream", async (c) => {
-    const admin = await requireProjectAdmin(
+    const admin = await requireProjectCoordinator(
       c,
       c.req.param("id"),
       "Only project admins can connect an orchestrator to this project.",
     );
     if (!admin.ok) return admin.response;
     const { access } = admin;
+    const actorEmail = (c.get("userEmail") ?? "").trim().toLowerCase();
     if (access.project.status !== "active") {
       return c.json(
         {
@@ -2134,9 +2170,21 @@ export const registerControlPlaneRoutes = (
                 label: watcherLabel,
               }).catch(() => true);
               if (!stillOwner) {
+                const latestProject = await getProjectById(db, projectId).catch(
+                  () => null,
+                );
+                const latestCoordinator = latestProject
+                  ? resolveProjectCoordinatorEmail(latestProject)
+                  : null;
+                const reason =
+                  latestCoordinator &&
+                  actorEmail &&
+                  latestCoordinator !== actorEmail
+                    ? `Project coordinator switched to ${latestCoordinator}`
+                    : "Another watcher took over this project";
                 send(
                   `event: evicted\ndata: ${JSON.stringify({
-                    reason: "Another watcher took over this project",
+                    reason,
                   })}\n\n`,
                 );
                 break;

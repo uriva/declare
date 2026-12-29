@@ -9,6 +9,7 @@ interface CollaboratorsModalProps {
   members: ProjectMember[];
   viewerEmail: string | null;
   viewerRole: ProjectMemberRole;
+  coordinatorEmail?: string | null;
   onClose: () => void;
   onUpgradeRequired?: () => void;
   onInvite: (
@@ -16,6 +17,7 @@ interface CollaboratorsModalProps {
     role: ProjectMemberRole,
   ) => Promise<{ emailSent: boolean; emailError?: string }>;
   onUpdateRole: (email: string, role: ProjectMemberRole) => Promise<void>;
+  onUpdateCoordinator?: (email: string) => Promise<void>;
   onRemove: (email: string) => Promise<void>;
 }
 
@@ -24,22 +26,52 @@ export const CollaboratorsModal = ({
   members,
   viewerEmail,
   viewerRole,
+  coordinatorEmail,
   onClose,
   onUpgradeRequired,
   onInvite,
   onUpdateRole,
+  onUpdateCoordinator,
   onRemove,
 }: CollaboratorsModalProps) => {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<ProjectMemberRole>("member");
   const [busy, setBusy] = useState(false);
   const [busyEmail, setBusyEmail] = useState<string | null>(null);
+  const [savingCoordinator, setSavingCoordinator] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const isAdmin = viewerRole === "admin";
-  const adminCount = members.filter((m) => m.role === "admin").length;
+  const admins = members.filter((m) => m.role === "admin");
+  const adminCount = admins.length;
   const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? "";
+  const normalizedCoordinator = (() => {
+    const explicit = coordinatorEmail?.trim().toLowerCase();
+    if (explicit && admins.some((a) => a.email.toLowerCase() === explicit)) {
+      return explicit;
+    }
+    return admins[0]?.email.toLowerCase() ?? "";
+  })();
+
+  const handleCoordinatorChange = async (nextEmail: string) => {
+    if (!onUpdateCoordinator || savingCoordinator || nextEmail === normalizedCoordinator) {
+      return;
+    }
+    setSavingCoordinator(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await onUpdateCoordinator(nextEmail);
+      setNotice(`Coordinator set to ${formatUserHandle(nextEmail)}'s agent.`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update coordinator",
+      );
+    } finally {
+      setSavingCoordinator(false);
+    }
+  };
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -198,6 +230,50 @@ export const CollaboratorsModal = ({
             </p>
           )}
 
+          {adminCount > 1 && onUpdateCoordinator && (
+            <div className="space-y-1.5 pt-1 border-t border-neutral-100 dark:border-neutral-800/80">
+              <div className="flex items-center justify-between gap-3 pt-2">
+                <label
+                  htmlFor="project-coordinator-select"
+                  className="text-xs font-medium text-neutral-700 dark:text-neutral-200 shrink-0"
+                >
+                  Coordinator agent
+                </label>
+                {isAdmin ? (
+                  <select
+                    id="project-coordinator-select"
+                    value={normalizedCoordinator}
+                    disabled={savingCoordinator || busy || Boolean(busyEmail)}
+                    onChange={(e) => void handleCoordinatorChange(e.target.value)}
+                    className="min-w-0 max-w-[230px] px-3 py-1.5 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-full text-neutral-800 dark:text-neutral-200 focus:outline-none focus:border-black dark:focus:border-white disabled:opacity-40 cursor-pointer"
+                  >
+                    {admins.map((a) => {
+                      const isSelf = a.email.toLowerCase() === normalizedViewer;
+                      return (
+                        <option
+                          key={a.email}
+                          value={a.email.toLowerCase()}
+                          className="bg-white dark:bg-[#111111]"
+                        >
+                          {formatUserHandle(a.email)}
+                          {isSelf ? " (you)" : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                ) : (
+                  <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                    {formatUserHandle(normalizedCoordinator)}&apos;s agent
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                Only the chosen admin&apos;s agent can connect as Claire.
+                Switching disconnects the current watcher.
+              </p>
+            </div>
+          )}
+
           {notice && (
             <div className="text-xs text-neutral-600 dark:text-neutral-300">
               {notice}
@@ -240,6 +316,13 @@ export const CollaboratorsModal = ({
                       >
                         {m.role === "admin" ? "admin" : "collaborator"}
                       </span>
+                      {adminCount > 1 &&
+                        m.role === "admin" &&
+                        m.email.toLowerCase() === normalizedCoordinator && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-mono border border-emerald-200 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-400">
+                            coordinator
+                          </span>
+                        )}
                     </div>
                     <div className="text-xs font-mono text-neutral-400 dark:text-neutral-500 truncate">
                       {m.email}

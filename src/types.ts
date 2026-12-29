@@ -53,6 +53,7 @@ export interface Project {
   slug: string;
   name: string;
   ownerEmail: string;
+  coordinatorEmail?: string | null;
   status: ProjectStatus;
   repoSlug: string | null;
   githubWebhookSecret: string;
@@ -217,6 +218,7 @@ export interface ProjectSummary extends Project {
   humanIssuesCount: number;
   unreadIssuesCount: number;
   viewerRole: ProjectMemberRole;
+  canCoordinate?: boolean;
   activeWatcher?: AgentWatcher | null;
   usage24hTokens?: number;
   usage7dTokens?: number;

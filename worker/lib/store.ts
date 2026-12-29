@@ -75,11 +75,22 @@ type Row = Record<string, unknown>;
 
 const DEFAULT_OWNER_EMAIL = "owner@localhost";
 
+export const resolveProjectCoordinatorEmail = (
+  project: Pick<Project, "ownerEmail" | "coordinatorEmail">,
+): string => {
+  const explicit = project.coordinatorEmail?.trim().toLowerCase();
+  if (explicit) return explicit;
+  return project.ownerEmail.trim().toLowerCase();
+};
+
 const mapProject = (r: Row): Project => ({
   id: String(r.id),
   slug: String(r.slug),
   name: String(r.name),
   ownerEmail: r.owner_email ? String(r.owner_email) : DEFAULT_OWNER_EMAIL,
+  coordinatorEmail: r.coordinator_email
+    ? String(r.coordinator_email).trim().toLowerCase()
+    : null,
   status: String(r.status) as ProjectStatus,
   repoSlug: r.repo_slug ? String(r.repo_slug) : null,
   githubWebhookSecret: String(r.github_webhook_secret),
@@ -855,7 +866,11 @@ export const updateProjectMemberRole = async (
     role: ProjectMemberRole;
     actorEmail: string;
   },
-): Promise<{ member: ProjectMember; event: LedgerEvent }> => {
+): Promise<{
+  member: ProjectMember;
+  event: LedgerEvent;
+  coordinatorReassignedTo?: string | null;
+}> => {
   const normalized = input.email.trim().toLowerCase();
   const nextRole: ProjectMemberRole = input.role === "admin" ? "admin" : "member";
   const members = await listProjectMembers(db, input.projectId);
@@ -864,10 +879,23 @@ export const updateProjectMemberRole = async (
     throw new Error(`Member ${normalized} not found`);
   }
 
+  let coordinatorReassignedTo: string | null = null;
   if (target.role === "admin" && nextRole !== "admin") {
-    const adminCount = members.filter((m) => m.role === "admin").length;
-    if (adminCount <= 1) {
+    const remainingAdmins = members.filter(
+      (m) => m.role === "admin" && m.email !== normalized,
+    );
+    if (remainingAdmins.length === 0) {
       throw new Error("Cannot demote the last admin on a project");
+    }
+    const project = await getProjectById(db, input.projectId);
+    if (project && resolveProjectCoordinatorEmail(project) === normalized) {
+      coordinatorReassignedTo = remainingAdmins[0].email;
+      await db
+        .prepare(
+          "UPDATE projects SET coordinator_email = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(coordinatorReassignedTo, Date.now(), input.projectId)
+        .run();
     }
   }
 
@@ -882,13 +910,19 @@ export const updateProjectMemberRole = async (
     projectId: input.projectId,
     actor: input.actorEmail.trim().toLowerCase(),
     action: "member.role_updated",
-    summary: `Changed ${normalized} role to ${nextRole}`,
+    summary: coordinatorReassignedTo
+      ? `Changed ${normalized} role to ${nextRole} and reassigned coordinator to ${coordinatorReassignedTo}`
+      : `Changed ${normalized} role to ${nextRole}`,
     targetType: "member",
     targetId: normalized,
-    metadata: { email: normalized, role: nextRole },
+    metadata: {
+      email: normalized,
+      role: nextRole,
+      ...(coordinatorReassignedTo ? { coordinatorReassignedTo } : {}),
+    },
   });
 
-  return { member: { ...target, role: nextRole }, event };
+  return { member: { ...target, role: nextRole }, event, coordinatorReassignedTo };
 };
 
 export const removeProjectMember = async (
@@ -898,7 +932,7 @@ export const removeProjectMember = async (
     email: string;
     actorEmail: string;
   },
-): Promise<LedgerEvent> => {
+): Promise<{ event: LedgerEvent; coordinatorReassignedTo?: string | null }> => {
   const normalized = input.email.trim().toLowerCase();
   const members = await listProjectMembers(db, input.projectId);
   const target = members.find((m) => m.email === normalized);
@@ -906,10 +940,23 @@ export const removeProjectMember = async (
     throw new Error(`Member ${normalized} not found`);
   }
 
+  let coordinatorReassignedTo: string | null = null;
   if (target.role === "admin") {
-    const adminCount = members.filter((m) => m.role === "admin").length;
-    if (adminCount <= 1) {
+    const remainingAdmins = members.filter(
+      (m) => m.role === "admin" && m.email !== normalized,
+    );
+    if (remainingAdmins.length === 0) {
       throw new Error("Cannot remove the last admin from a project");
+    }
+    const project = await getProjectById(db, input.projectId);
+    if (project && resolveProjectCoordinatorEmail(project) === normalized) {
+      coordinatorReassignedTo = remainingAdmins[0].email;
+      await db
+        .prepare(
+          "UPDATE projects SET coordinator_email = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(coordinatorReassignedTo, Date.now(), input.projectId)
+        .run();
     }
   }
 
@@ -931,14 +978,21 @@ export const removeProjectMember = async (
       .bind(input.projectId, normalized),
   ]);
 
-  return appendEvent(db, {
+  const event = await appendEvent(db, {
     projectId: input.projectId,
     actor: input.actorEmail.trim().toLowerCase(),
     action: "member.removed",
-    summary: `Removed ${normalized} from project`,
+    summary: coordinatorReassignedTo
+      ? `Removed ${normalized} from project and reassigned coordinator to ${coordinatorReassignedTo}`
+      : `Removed ${normalized} from project`,
     targetType: "member",
     targetId: normalized,
+    ...(coordinatorReassignedTo
+      ? { metadata: { coordinatorReassignedTo } }
+      : {}),
   });
+
+  return { event, coordinatorReassignedTo };
 };
 
 export const resolveHumanAssigneeEmail = async (
@@ -1028,14 +1082,22 @@ export const listProjects = async (
     )
     .all();
 
-  return (results as Row[]).map((r) => ({
-    ...mapProject(r),
-    latestVersion: Number(r.latest_version ?? 0),
-    openIssuesCount: Number(r.open_issues_count ?? 0),
-    humanIssuesCount: Number(r.human_issues_count ?? 0),
-    unreadIssuesCount: Number(r.unread_issues_count ?? 0),
-    viewerRole: String(r.viewer_role) === "admin" ? "admin" : "member",
-  }));
+  return (results as Row[]).map((r) => {
+    const project = mapProject(r);
+    const viewerRole: ProjectMemberRole =
+      String(r.viewer_role) === "admin" ? "admin" : "member";
+    const effectiveCoordinator = resolveProjectCoordinatorEmail(project);
+    return {
+      ...project,
+      latestVersion: Number(r.latest_version ?? 0),
+      openIssuesCount: Number(r.open_issues_count ?? 0),
+      humanIssuesCount: Number(r.human_issues_count ?? 0),
+      unreadIssuesCount: Number(r.unread_issues_count ?? 0),
+      viewerRole,
+      canCoordinate:
+        viewerRole === "admin" && normalizedViewer === effectiveCoordinator,
+    };
+  });
 };
 
 export const listAssignedIssues = async (

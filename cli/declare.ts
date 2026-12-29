@@ -6136,7 +6136,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           },
         },
       );
-      if (res.status === 409) {
+      if (res.status === 409 || res.status === 403) {
         const errBody = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(
           `CONFLICT: ${errBody.error || "Another agent is already connected. Pass --takeover to replace it."}`,
@@ -6280,6 +6280,8 @@ export interface WatchProjectSummary {
   name?: string;
   status?: string;
   viewerRole?: "admin" | "member";
+  coordinatorEmail?: string | null;
+  canCoordinate?: boolean;
   activeWatcher?: {
     watcherId: string;
     label: string;
@@ -6294,7 +6296,8 @@ export const filterWatchableAdminProjects = (
   projects.filter(
     (p) =>
       (p.status ?? "active") === "active" &&
-      (p.viewerRole ?? "admin") === "admin",
+      (p.viewerRole ?? "admin") === "admin" &&
+      p.canCoordinate !== false,
   );
 
 export const parseExplicitProjectFilter = (
@@ -7037,19 +7040,41 @@ const runWatchLoop = async (
     const memberOnlyCount = fetchedProjects.filter(
       (p) => (p.status ?? "active") === "active" && p.viewerRole === "member",
     ).length;
+    const otherCoordinatorCount = fetchedProjects.filter(
+      (p) =>
+        (p.status ?? "active") === "active" &&
+        (p.viewerRole ?? "admin") === "admin" &&
+        p.canCoordinate === false,
+    ).length;
 
-    if (watchable.length === 0 && memberOnlyCount > 0) {
+    if (watchable.length === 0 && (memberOnlyCount > 0 || otherCoordinatorCount > 0)) {
+      const reasons = [
+        memberOnlyCount > 0
+          ? `${memberOnlyCount} collaborator project${memberOnlyCount === 1 ? "" : "s"}`
+          : null,
+        otherCoordinatorCount > 0
+          ? `${otherCoordinatorCount} project${otherCoordinatorCount === 1 ? "" : "s"} assigned to another admin's agent`
+          : null,
+      ].filter(Boolean);
       process.stderr.write(
-        `[dcl watch] note: skipping ${memberOnlyCount} collaborator project${memberOnlyCount === 1 ? "" : "s"} — only project admins can connect an orchestrator.\n`,
+        `[dcl watch] note: skipping ${reasons.join(" and ")}.\n`,
       );
     }
 
     if (watchable.length > 0) {
+      const excludedParts = [
+        memberOnlyCount > 0
+          ? `${memberOnlyCount} collaborator`
+          : null,
+        otherCoordinatorCount > 0
+          ? `${otherCoordinatorCount} coordinated by another admin`
+          : null,
+      ].filter(Boolean);
       const scopeChoice = await promptSelect<"all" | "selected">({
         title: "Activate this agent for which projects?",
         subtitle:
-          memberOnlyCount > 0
-            ? `Showing ${watchable.length} active project${watchable.length === 1 ? "" : "s"} you admin (${memberOnlyCount} collaborator project${memberOnlyCount === 1 ? "" : "s"} excluded).`
+          excludedParts.length > 0
+            ? `Showing ${watchable.length} active project${watchable.length === 1 ? "" : "s"} you coordinate (${excludedParts.join(", ")} excluded).`
             : undefined,
         summaryPrefix: "Projects",
         options: [
