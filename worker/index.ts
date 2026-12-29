@@ -21,6 +21,7 @@ import {
   isSubscriptionActiveStatus,
   isUnlimitedUserEmail,
   resolveEffectivePlanId,
+  type PlanId,
 } from "../src/lib/pricing";
 import { sanitizeHighlightInput } from "../src/lib/highlightsFeed";
 import {
@@ -738,13 +739,27 @@ app.use("/api/*", async (c, next) => {
 
 app.get("/api/health", (c) => c.json({ ok: true, service: "declare" }));
 
+interface StripeSyncResult {
+  synced: boolean;
+  email: string | null;
+  previousPlan: PlanId | null;
+  plan: PlanId | null;
+  upgradedToPro: boolean;
+}
+
 const syncStripeSubscriptionToUser = async (
   env: Env,
   sub: StripeSubscriptionObject,
   fallbackEmail?: string | null,
-): Promise<boolean> => {
+): Promise<StripeSyncResult> => {
   if (!isDeclareStripeMetadata(sub.metadata)) {
-    return false;
+    return {
+      synced: false,
+      email: null,
+      previousPlan: null,
+      plan: null,
+      upgradedToPro: false,
+    };
   }
   const customerId =
     typeof sub.customer === "string" ? sub.customer : sub.customer?.id ?? null;
@@ -760,12 +775,20 @@ const syncStripeSubscriptionToUser = async (
     const existingByCust = await getUserBillingByStripeCustomer(env.DB, customerId);
     if (existingByCust) email = existingByCust.email;
   }
-  if (!email) return false;
+  if (!email) {
+    return {
+      synced: false,
+      email: null,
+      previousPlan: null,
+      plan: null,
+      upgradedToPro: false,
+    };
+  }
 
   const active = isSubscriptionActiveStatus(sub.status);
   const plan = active ? inferPlanFromStripeSubscription(sub) : "free";
   const { startMs, endMs } = extractSubscriptionPeriodMs(sub);
-  await upsertUserBillingFromStripe(env.DB, {
+  const result = await upsertUserBillingFromStripe(env.DB, {
     email,
     plan,
     stripeCustomerId: customerId,
@@ -775,7 +798,13 @@ const syncStripeSubscriptionToUser = async (
     currentPeriodEnd: endMs,
     clearBudgetExhausted: active,
   });
-  return true;
+  return {
+    synced: true,
+    email: result.email,
+    previousPlan: result.previousPlan,
+    plan: result.plan,
+    upgradedToPro: result.upgradedToPro,
+  };
 };
 
 app.post("/api/stripe/webhook", async (c) => {
@@ -805,6 +834,7 @@ app.post("/api/stripe/webhook", async (c) => {
 
   const eventType = event.type ?? "";
   const obj = event.data?.object ?? {};
+  let upgradedEmail: string | null = null;
 
   if (eventType === "checkout.session.completed") {
     if (!isDeclareStripeMetadata(obj.metadata)) {
@@ -824,38 +854,21 @@ app.post("/api/stripe/webhook", async (c) => {
         ? String((obj.metadata as Record<string, unknown>).plan)
         : null;
 
-    let upgradedEmail: string | null = null;
-    if (subscriptionId && c.env.STRIPE_SECRET_KEY) {
-      const sub = await fetchStripeSubscription(
-        c.env.STRIPE_SECRET_KEY,
-        subscriptionId,
-      ).catch(() => null);
-      if (sub) {
-        const synced = await syncStripeSubscriptionToUser(c.env, sub, email);
-        if (
-          synced &&
-          isSubscriptionActiveStatus(sub.status) &&
-          isPaidPlanId(inferPlanFromStripeSubscription(sub))
-        ) {
-          upgradedEmail =
-            sub.metadata?.userEmail?.trim().toLowerCase() ||
-            email?.trim().toLowerCase() ||
-            null;
-        }
-      } else if (email && isPaidPlanId(metaPlan)) {
-        await upsertUserBillingFromStripe(c.env.DB, {
-          email,
-          plan: metaPlan,
-          stripeCustomerId: customerId,
-          stripeSubscriptionId: subscriptionId,
-          subscriptionStatus: "active",
-          currentPeriodStart: Date.now(),
-          clearBudgetExhausted: true,
-        });
-        upgradedEmail = normalizeEmail(email);
+    const sub =
+      subscriptionId && c.env.STRIPE_SECRET_KEY
+        ? await fetchStripeSubscription(
+            c.env.STRIPE_SECRET_KEY,
+            subscriptionId,
+          ).catch(() => null)
+        : null;
+
+    if (sub) {
+      const result = await syncStripeSubscriptionToUser(c.env, sub, email);
+      if (result.upgradedToPro && result.email) {
+        upgradedEmail = result.email;
       }
     } else if (email && isPaidPlanId(metaPlan)) {
-      await upsertUserBillingFromStripe(c.env.DB, {
+      const result = await upsertUserBillingFromStripe(c.env.DB, {
         email,
         plan: metaPlan,
         stripeCustomerId: customerId,
@@ -864,24 +877,22 @@ app.post("/api/stripe/webhook", async (c) => {
         currentPeriodStart: Date.now(),
         clearBudgetExhausted: true,
       });
-      upgradedEmail = normalizeEmail(email);
-    }
-    if (upgradedEmail) {
-      captureServerEvent(c.env, getSafeExecutionCtx(c), {
-        distinctId: normalizeEmail(upgradedEmail),
-        event: "pro_upgraded",
-        properties: { plan: "pro" },
-      });
+      if (result.upgradedToPro) {
+        upgradedEmail = result.email;
+      }
     }
   } else if (
     eventType === "customer.subscription.created" ||
     eventType === "customer.subscription.updated" ||
     eventType === "customer.subscription.deleted"
   ) {
-    await syncStripeSubscriptionToUser(
+    const result = await syncStripeSubscriptionToUser(
       c.env,
       obj as unknown as StripeSubscriptionObject,
     );
+    if (result.upgradedToPro && result.email) {
+      upgradedEmail = result.email;
+    }
   } else if (eventType === "invoice.paid") {
     const subDetailsMeta =
       (obj.subscription_details as { metadata?: unknown } | undefined)?.metadata ??
@@ -917,9 +928,24 @@ app.post("/api/stripe/webhook", async (c) => {
         subscriptionId,
       ).catch(() => null);
       if (sub) {
-        await syncStripeSubscriptionToUser(c.env, sub, customerEmail);
+        const result = await syncStripeSubscriptionToUser(
+          c.env,
+          sub,
+          customerEmail,
+        );
+        if (result.upgradedToPro && result.email) {
+          upgradedEmail = result.email;
+        }
       }
     }
+  }
+
+  if (upgradedEmail) {
+    captureServerEvent(c.env, getSafeExecutionCtx(c), {
+      distinctId: normalizeEmail(upgradedEmail),
+      event: "pro_upgraded",
+      properties: { plan: "pro" },
+    });
   }
 
   return c.json({ received: true });

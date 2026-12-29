@@ -31,6 +31,11 @@ import type {
   VaultSecret,
   VaultSecretOAuthInfo,
 } from "../../src/types";
+import {
+  isPaidPlanId,
+  resolveEffectivePlanId,
+  type PlanId,
+} from "../../src/lib/pricing";
 import { parseDocGraph } from "../../src/lib/docGraph";
 import {
   extractDocumentWidgetCodes,
@@ -3911,6 +3916,13 @@ export const getUserBillingByStripeSubscription = async (
   return row ? mapUserBilling(row) : null;
 };
 
+export interface StripeBillingUpsertResult {
+  email: string;
+  previousPlan: PlanId;
+  plan: PlanId;
+  upgradedToPro: boolean;
+}
+
 export const upsertUserBillingFromStripe = async (
   db: D1Database,
   input: {
@@ -3923,8 +3935,14 @@ export const upsertUserBillingFromStripe = async (
     currentPeriodEnd?: number | null;
     clearBudgetExhausted?: boolean;
   },
-): Promise<void> => {
+): Promise<StripeBillingUpsertResult> => {
   const clean = input.email.trim().toLowerCase();
+  const existing = await getUserBilling(db, clean);
+  const previousPlan = resolveEffectivePlanId(existing);
+  const nextPlan = resolveEffectivePlanId({
+    plan: input.plan,
+    subscriptionStatus: input.subscriptionStatus ?? null,
+  });
   const now = Date.now();
   await db
     .prepare(
@@ -3959,6 +3977,12 @@ export const upsertUserBillingFromStripe = async (
       input.clearBudgetExhausted ? 1 : 0,
     )
     .run();
+  return {
+    email: clean,
+    previousPlan,
+    plan: nextPlan,
+    upgradedToPro: !isPaidPlanId(previousPlan) && isPaidPlanId(nextPlan),
+  };
 };
 
 export const markUserBudgetExhausted = async (
