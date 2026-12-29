@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Loader2, Sparkles, Square } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  Loader2,
+  Sparkles,
+  Square,
+} from "lucide-react";
+import type { EventLogSubView } from "./EventLogTab";
 import type {
   AgentRun,
   LedgerEvent,
@@ -33,6 +40,8 @@ interface LiveActivityBadgeProps {
   onOpenEvent: (eventId: string) => void;
   onOpenLog: () => void;
   onOpenSwarm?: () => void;
+  activeLogView?: EventLogSubView | null;
+  defaultOpen?: boolean;
   align?: "left" | "right";
 }
 
@@ -47,9 +56,11 @@ export const LiveActivityBadge = ({
   onOpenEvent,
   onOpenLog,
   onOpenSwarm,
+  activeLogView = null,
+  defaultOpen = false,
   align = "right",
 }: LiveActivityBadgeProps) => {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [now, setNow] = useState(Date.now);
   const [switchingAgent, setSwitchingAgent] = useState<string | null>(null);
   const [modelDraft, setModelDraft] = useState("");
@@ -182,6 +193,8 @@ export const LiveActivityBadge = ({
     ...workingAgents,
     ...quotaErroredAgents.filter((a) => a.state !== "working"),
   ];
+  const isOnLogEvents = activeLogView === "events";
+  const isOnLogSwarm = activeLogView === "swarm";
 
   return (
     <div ref={containerRef} className="relative shrink-0">
@@ -190,11 +203,16 @@ export const LiveActivityBadge = ({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-haspopup="dialog"
+        data-state={open ? "open" : "closed"}
         title={tooltip}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs whitespace-nowrap border transition-colors cursor-pointer shrink-0 max-w-[260px] ${
           hasQuotaAlert && !isActive
-            ? "border-amber-400/80 bg-amber-50/80 text-amber-900 hover:border-amber-500 dark:border-amber-700/80 dark:bg-amber-950/35 dark:text-amber-200"
-            : "text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600"
+            ? open
+              ? "border-amber-500 bg-amber-100 text-amber-950 ring-2 ring-amber-500/20 dark:border-amber-500 dark:bg-amber-950/65 dark:text-amber-100 dark:ring-amber-400/20"
+              : "border-amber-400/80 bg-amber-50/80 text-amber-900 hover:border-amber-500 dark:border-amber-700/80 dark:bg-amber-950/35 dark:text-amber-200"
+            : open
+              ? "border-neutral-400 bg-neutral-100 text-black ring-2 ring-neutral-900/10 dark:border-neutral-600 dark:bg-neutral-800 dark:text-white dark:ring-white/10"
+              : "text-neutral-700 hover:text-black dark:text-neutral-200 dark:hover:text-white border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600"
         }`}
       >
         {hasQuotaAlert && !isActive ? (
@@ -236,6 +254,12 @@ export const LiveActivityBadge = ({
             )}
           </>
         )}
+        <ChevronDown
+          aria-hidden="true"
+          className={`w-3 h-3 shrink-0 opacity-60 transition-transform ${
+            open ? "rotate-180" : ""
+          }`}
+        />
       </button>
 
       {open && (
@@ -267,28 +291,45 @@ export const LiveActivityBadge = ({
               )}
             </span>
             <div className="flex items-center gap-2.5">
-              {onOpenSwarm && (
+              {onOpenSwarm &&
+                (isOnLogSwarm ? (
+                  <span
+                    aria-current="page"
+                    className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500"
+                  >
+                    On Swarm
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onOpenSwarm();
+                    }}
+                    className="text-[11px] font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+                  >
+                    Swarm →
+                  </button>
+                ))}
+              {isOnLogEvents ? (
+                <span
+                  aria-current="page"
+                  className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500"
+                >
+                  On Activity log
+                </span>
+              ) : (
                 <button
                   type="button"
                   onClick={() => {
                     setOpen(false);
-                    onOpenSwarm();
+                    onOpenLog();
                   }}
                   className="text-[11px] font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
                 >
-                  Swarm →
+                  Full log →
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenLog();
-                }}
-                className="text-[11px] font-medium text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
-              >
-                Full log →
-              </button>
             </div>
           </div>
 

@@ -45,14 +45,17 @@ import {
 } from "../lib/format";
 import {
   buildIssueTree,
-  DEFAULT_ISSUE_FILTER,
+  createInitialIssueFilterState,
   filterAndSortIssues,
   isAcknowledgeableByViewer,
   isAssignedToOwner,
   isInUserQueue,
   isSnoozedForViewer,
+  reconcileIssueFilterState,
+  selectIssueFilter,
   sortSubIssues,
   type IssueFilter,
+  type IssueTabFilterSelection,
   type IssueTreeNode,
 } from "../lib/issues";
 import { formatSnoozeUntil } from "../lib/snooze";
@@ -97,6 +100,7 @@ interface IssuesTabProps {
   agents?: ProjectAgent[];
   viewerEmail: string | null;
   selectedIssueNumber: number | null;
+  navigationNonce?: number;
   scrollToBottomTarget?: IssueScrollToBottomTarget | null;
   mobileChromeHidden?: boolean;
   onMobileChromeHiddenChange?: (hidden: boolean) => void;
@@ -566,6 +570,7 @@ export const IssuesTab = ({
   agents = [],
   viewerEmail,
   selectedIssueNumber,
+  navigationNonce = 0,
   scrollToBottomTarget = null,
   mobileChromeHidden = false,
   onMobileChromeHiddenChange,
@@ -584,7 +589,20 @@ export const IssuesTab = ({
   onMarkAllRead,
   onTriggerKill,
 }: IssuesTabProps) => {
-  const [filter, setFilter] = useState<TabIssueFilter>(DEFAULT_ISSUE_FILTER);
+  const openIssuesList = issues.filter((i) => i.status === "open");
+  const openCount = openIssuesList.length;
+  const mineIssuesList = issues.filter((i) => isInUserQueue(i, viewerEmail));
+  const mineCount = mineIssuesList.length;
+
+  const [filterState, setFilterState] = useState<
+    IssueTabFilterSelection<TabIssueFilter>
+  >(() => createInitialIssueFilterState({ mineCount, openCount }));
+  const effectiveFilterState = reconcileIssueFilterState(filterState, {
+    mineCount,
+    openCount,
+  });
+  const filter = effectiveFilterState.filter;
+  const filterResetKeyRef = useRef({ projectSlug, navigationNonce });
   const [snoozeModalIssue, setSnoozeModalIssue] = useState<Issue | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [pendingActionLabel, setPendingActionLabel] = useState<string | null>(
@@ -663,10 +681,25 @@ export const IssuesTab = ({
     return () => clearInterval(t);
   }, [hasAnyLiveActivity, runs, locks, agents]);
 
-  // Reset filter to "Assigned to you" when switching projects
+  // Reset filter to smart default when switching projects or re-clicking the Issues tab
   useEffect(() => {
-    setFilter(DEFAULT_ISSUE_FILTER);
-  }, [projectSlug]);
+    if (
+      filterResetKeyRef.current.projectSlug === projectSlug &&
+      filterResetKeyRef.current.navigationNonce === navigationNonce
+    ) {
+      return;
+    }
+    filterResetKeyRef.current = { projectSlug, navigationNonce };
+    setFilterState(createInitialIssueFilterState({ mineCount, openCount }));
+  }, [projectSlug, navigationNonce, mineCount, openCount]);
+
+  // Persist automatic fallback from empty "Assigned to you" to "All open"
+  // once issues hydrate so later updates do not unexpectedly yank the list.
+  useEffect(() => {
+    if (effectiveFilterState.filter !== filterState.filter) {
+      setFilterState(effectiveFilterState);
+    }
+  }, [effectiveFilterState, filterState.filter]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1169,10 +1202,6 @@ export const IssuesTab = ({
     onMobileChromeHiddenChange,
   ]);
 
-  const openIssuesList = issues.filter((i) => i.status === "open");
-  const openCount = openIssuesList.length;
-  const mineIssuesList = issues.filter((i) => isInUserQueue(i, viewerEmail));
-  const mineCount = mineIssuesList.length;
   const experimentIssuesList = issues.filter(
     (i) => i.kind === "experiment" || Boolean(i.experiment),
   );
@@ -2280,7 +2309,9 @@ export const IssuesTab = ({
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setFilter(tab.id)}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilterState(selectIssueFilter(tab.id))}
                   className={`min-h-[36px] sm:min-h-0 px-3 py-1.5 sm:py-1 rounded-full text-[13px] sm:text-xs font-medium active:scale-95 transition-[colors,transform] cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                     active
                       ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
@@ -2329,7 +2360,7 @@ export const IssuesTab = ({
               {filter === "mine" && openCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => setFilter("open")}
+                  onClick={() => setFilterState(selectIssueFilter("open"))}
                   className="text-xs font-medium text-neutral-700 dark:text-neutral-200 underline underline-offset-4 hover:text-black dark:hover:text-white cursor-pointer"
                 >
                   View {openCount} open with agent

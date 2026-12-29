@@ -304,6 +304,7 @@ export const App = () => {
     initialRoute.eventId ?? null,
   );
   const [logSubView, setLogSubView] = useState<EventLogSubView>("events");
+  const [issuesTabNavNonce, setIssuesTabNavNonce] = useState(0);
   const pendingProjectRef = useRef<string | null>(initialRoute.projectRef);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const detailRef = useRef<ProjectDetail | null>(null);
@@ -2332,6 +2333,9 @@ export const App = () => {
     setSelectedDocPage(null);
     setSelectedDocVersion(null);
     setSelectedEventId(null);
+    if (tab === "issues") {
+      setIssuesTabNavNonce((n) => n + 1);
+    }
     if (project) {
       syncUrl(project.slug, tab, null, "push");
       refreshActiveProject(project.id);
@@ -4145,6 +4149,7 @@ export const App = () => {
                         eventId,
                       });
                     }}
+                    activeLogView={activeTab === "events" ? logSubView : null}
                     onOpenLog={() => {
                       setLogSubView("events");
                       navigateTab("events");
@@ -4288,6 +4293,7 @@ export const App = () => {
                 agents={liveActiveAgents}
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
+                navigationNonce={issuesTabNavNonce}
                 scrollToBottomTarget={scrollIssueToBottomTarget}
                 mobileChromeHidden={false}
                 onMobileChromeHiddenChange={setMobileChromeHidden}

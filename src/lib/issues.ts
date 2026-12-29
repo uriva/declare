@@ -9,6 +9,51 @@ export type IssueFilter = "mine" | "open" | "closed";
 
 export const DEFAULT_ISSUE_FILTER: IssueFilter = "mine";
 
+export interface IssueFilterCounts {
+  mineCount: number;
+  openCount: number;
+}
+
+export interface IssueTabFilterSelection<T extends string = IssueFilter> {
+  filter: T;
+  isUserSelected: boolean;
+}
+
+export const resolveDefaultIssueFilter = ({
+  mineCount,
+  openCount,
+}: IssueFilterCounts): IssueFilter =>
+  mineCount === 0 && openCount > 0 ? "open" : DEFAULT_ISSUE_FILTER;
+
+export const createInitialIssueFilterState = (
+  counts: IssueFilterCounts,
+): IssueTabFilterSelection<IssueFilter> => ({
+  filter: resolveDefaultIssueFilter(counts),
+  isUserSelected: false,
+});
+
+export const selectIssueFilter = <T extends string>(
+  filter: T,
+): IssueTabFilterSelection<T> => ({
+  filter,
+  isUserSelected: true,
+});
+
+export const reconcileIssueFilterState = <T extends string>(
+  state: IssueTabFilterSelection<T>,
+  counts: IssueFilterCounts,
+): IssueTabFilterSelection<T | IssueFilter> => {
+  if (state.isUserSelected) return state;
+  if (
+    state.filter === "mine" &&
+    counts.mineCount === 0 &&
+    counts.openCount > 0
+  ) {
+    return { filter: "open", isUserSelected: false };
+  }
+  return state;
+};
+
 export const deriveStarterChatTitle = (message: string): string => {
   const withoutMedia = message.replace(/!\[[^\]]*\]\([^)]+\)/g, " ");
   const firstLine =
