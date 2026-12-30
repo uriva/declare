@@ -57,6 +57,7 @@ Common `dcl watch` flags:
 - `--effort <level>` — pass reasoning effort when supported by the harness
 - `--all` / `--projects <p1,p2>` / `--project <id>` — watch all active admin projects, a comma-separated list, or a single project
 - `--concurrency <N>` — cap parallel project turns (auto-sized from `1–8` based on host RAM and CPUs; human wakes jump ahead of background schedules/webhooks)
+- `--max-turn-ram <size|0>` — per-turn cgroup RAM cap on Linux via `systemd-run --user --scope` (auto-sized to ~25% of host RAM, `MemorySwapMax=0`, pass `0` or `off` to disable) so one runaway subprocess can never OOM-freeze the host
 - `--stall-timeout <min>` / `--turn-timeout <min>` — auto-kill and requeue wedged streaming turns after silent minutes (default `15`, `0` to disable) or cap total turn runtime
 - `--no-status` — disable the pinned interactive TTY status footer (non-TTY runs emit 30s status heartbeats automatically)
 - `--takeover` — transfer the active watcher lease from another machine

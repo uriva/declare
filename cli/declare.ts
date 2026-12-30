@@ -2732,12 +2732,20 @@ export const runHarnessProcess = async (opts: {
   interruptGraceMs?: number;
   stallTimeoutMs?: number;
   turnTimeoutMs?: number;
+  maxTurnRamBytes?: number;
 }): Promise<HarnessProcessResult> => {
   const resolvedBin = findExecutable(opts.bin) ?? opts.bin;
   const isWinCmd =
     process.platform === "win32" && /\.(cmd|bat)$/i.test(resolvedBin);
-  const spawnBin = isWinCmd ? "cmd.exe" : resolvedBin;
-  const spawnArgs = isWinCmd ? ["/c", resolvedBin, ...opts.args] : opts.args;
+  const rawSpawnBin = isWinCmd ? "cmd.exe" : resolvedBin;
+  const rawSpawnArgs = isWinCmd ? ["/c", resolvedBin, ...opts.args] : opts.args;
+  const wrapped = wrapSpawnWithMemoryLimit({
+    bin: rawSpawnBin,
+    args: rawSpawnArgs,
+    maxTurnRamBytes: opts.maxTurnRamBytes,
+  });
+  const spawnBin = wrapped.bin;
+  const spawnArgs = wrapped.args;
   const useProcessGroup = process.platform !== "win32";
 
   return await new Promise((resolvePromise, rejectPromise) => {
@@ -3916,6 +3924,187 @@ export const resolveWatchConcurrency = (opts: {
   };
 };
 
+const MIN_MAX_TURN_RAM_BYTES = 256 * 1024 ** 2;
+const DEFAULT_HIGH_MEMORY_PERCENT = 85;
+
+export const computeDefaultMaxTurnRamBytes = (
+  totalMemBytes = totalmem(),
+): number => {
+  const GiB = 1024 ** 3;
+  const step = 256 * 1024 ** 2;
+  if (!Number.isFinite(totalMemBytes) || totalMemBytes <= 0) {
+    return 4 * GiB;
+  }
+  const raw = totalMemBytes * 0.25;
+  const maxCap = Math.min(12 * GiB, Math.floor(totalMemBytes * 0.6));
+  const minCap = Math.min(1.5 * GiB, maxCap);
+  const clamped = Math.max(minCap, Math.min(maxCap, raw));
+  return Math.max(MIN_MAX_TURN_RAM_BYTES, Math.round(clamped / step) * step);
+};
+
+export const parseByteSizeFlag = (raw: string): number => {
+  const trimmed = raw.trim().toLowerCase();
+  if (
+    trimmed === "0" ||
+    trimmed === "off" ||
+    trimmed === "none" ||
+    trimmed === "unlimited"
+  ) {
+    return 0;
+  }
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(k|kb|kib|m|mb|mib|g|gb|gib)$/);
+  if (!match) {
+    throw new Error(
+      `Invalid --max-turn-ram "${raw}". Expected a size like 4G, 5.5G, 4096M, or 0/off.`,
+    );
+  }
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const mult = unit.startsWith("g")
+    ? 1024 ** 3
+    : unit.startsWith("m")
+      ? 1024 ** 2
+      : 1024;
+  const bytes = Math.round(amount * mult);
+  if (!Number.isFinite(bytes) || bytes < MIN_MAX_TURN_RAM_BYTES) {
+    throw new Error(
+      `Invalid --max-turn-ram "${raw}". Minimum cap is 256M (or pass 0/off to disable).`,
+    );
+  }
+  return bytes;
+};
+
+export const resolveMaxTurnRamBytes = (opts: {
+  flagValue?: string;
+  envValue?: string;
+  totalMemBytes?: number;
+}): { bytes: number; source: "explicit" | "auto" | "disabled" } => {
+  const raw = (opts.flagValue ?? opts.envValue ?? "").trim();
+  if (raw) {
+    const bytes = parseByteSizeFlag(raw);
+    return { bytes, source: bytes === 0 ? "disabled" : "explicit" };
+  }
+  return {
+    bytes: computeDefaultMaxTurnRamBytes(opts.totalMemBytes),
+    source: "auto",
+  };
+};
+
+export const formatByteSize = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const GiB = 1024 ** 3;
+  const MiB = 1024 ** 2;
+  if (bytes >= GiB) {
+    const g = bytes / GiB;
+    return `${Number.isInteger(g) ? g : Number(g.toFixed(1))} GiB`;
+  }
+  return `${Math.round(bytes / MiB)} MiB`;
+};
+
+export interface SystemdMemoryLimitSupport {
+  bin: string;
+  swapMax: boolean;
+  oomContinue: boolean;
+}
+
+let cachedSystemdMemoryLimitSupport: SystemdMemoryLimitSupport | null | undefined;
+
+export const probeSystemdMemoryLimitSupport = (): SystemdMemoryLimitSupport | null => {
+  if (cachedSystemdMemoryLimitSupport !== undefined) {
+    return cachedSystemdMemoryLimitSupport;
+  }
+  if (process.platform !== "linux") {
+    cachedSystemdMemoryLimitSupport = null;
+    return null;
+  }
+  const bin = findExecutable("systemd-run");
+  if (!bin) {
+    cachedSystemdMemoryLimitSupport = null;
+    return null;
+  }
+  const probe = (props: string[]): boolean => {
+    const res = spawnSync(
+      bin,
+      [
+        "--user",
+        "--scope",
+        "--quiet",
+        ...props.flatMap((p) => ["-p", p]),
+        "--",
+        "/bin/true",
+      ],
+      { stdio: "ignore", timeout: 2_500 },
+    );
+    return res.status === 0 && !res.error;
+  };
+  const candidates: Array<{ swapMax: boolean; oomContinue: boolean; props: string[] }> = [
+    {
+      swapMax: true,
+      oomContinue: true,
+      props: ["MemoryMax=512M", "MemorySwapMax=0", "OOMPolicy=continue"],
+    },
+    {
+      swapMax: false,
+      oomContinue: true,
+      props: ["MemoryMax=512M", "OOMPolicy=continue"],
+    },
+    {
+      swapMax: true,
+      oomContinue: false,
+      props: ["MemoryMax=512M", "MemorySwapMax=0"],
+    },
+    {
+      swapMax: false,
+      oomContinue: false,
+      props: ["MemoryMax=512M"],
+    },
+  ];
+  for (const c of candidates) {
+    if (probe(c.props)) {
+      cachedSystemdMemoryLimitSupport = {
+        bin,
+        swapMax: c.swapMax,
+        oomContinue: c.oomContinue,
+      };
+      return cachedSystemdMemoryLimitSupport;
+    }
+  }
+  cachedSystemdMemoryLimitSupport = null;
+  return null;
+};
+
+export const wrapSpawnWithMemoryLimit = (opts: {
+  bin: string;
+  args: string[];
+  maxTurnRamBytes?: number;
+  systemdSupport?: SystemdMemoryLimitSupport | null;
+}): { bin: string; args: string[]; cgroupLimited: boolean } => {
+  const limit = opts.maxTurnRamBytes ?? 0;
+  if (!Number.isFinite(limit) || limit <= 0) {
+    return { bin: opts.bin, args: opts.args, cgroupLimited: false };
+  }
+  const support =
+    opts.systemdSupport !== undefined
+      ? opts.systemdSupport
+      : probeSystemdMemoryLimitSupport();
+  if (!support) {
+    return { bin: opts.bin, args: opts.args, cgroupLimited: false };
+  }
+  const args = [
+    "--user",
+    "--scope",
+    "--quiet",
+    "-p",
+    `MemoryMax=${Math.round(limit)}`,
+    ...(support.swapMax ? ["-p", "MemorySwapMax=0"] : []),
+    ...(support.oomContinue ? ["-p", "OOMPolicy=continue"] : []),
+    "--",
+    opts.bin,
+    ...opts.args,
+  ];
+  return { bin: support.bin, args, cgroupLimited: true };
+};
+
 export type WatchTurnPriority = "high" | "normal";
 export type WatchCancelMode = "park" | "retry";
 
@@ -3985,13 +4174,22 @@ export class WatchTurnScheduler {
   private running = new Map<string, InternalRunningTurn>();
   private queued: InternalQueuedTurn[] = [];
   private onChange?: (snapshot: WatchSchedulerSnapshot) => void;
+  private getMemoryPercent?: () => number | null;
+  private highMemoryPercent: number;
 
   constructor(opts: {
     maxConcurrent: number;
     onChange?: (snapshot: WatchSchedulerSnapshot) => void;
+    getMemoryPercent?: () => number | null;
+    highMemoryPercent?: number;
   }) {
     this.maxConcurrent = Math.max(1, Math.floor(opts.maxConcurrent || 1));
     this.onChange = opts.onChange;
+    this.getMemoryPercent = opts.getMemoryPercent;
+    this.highMemoryPercent =
+      opts.highMemoryPercent !== undefined
+        ? opts.highMemoryPercent
+        : DEFAULT_HIGH_MEMORY_PERCENT;
   }
 
   getMaxConcurrent(): number {
@@ -4108,9 +4306,28 @@ export class WatchTurnScheduler {
     entry.resolve(slot);
   }
 
+  private isMemoryPressured(): boolean {
+    if (!this.getMemoryPercent || this.highMemoryPercent <= 0) return false;
+    const mem = this.getMemoryPercent();
+    return typeof mem === "number" && Number.isFinite(mem) && mem >= this.highMemoryPercent;
+  }
+
+  pumpIfReady(): void {
+    if (this.paused || this.queued.length === 0) return;
+    const prevRunning = this.running.size;
+    this.pump();
+    if (this.running.size !== prevRunning) {
+      this.emitChange();
+    }
+  }
+
   private pump(): void {
     if (this.paused) return;
     while (this.running.size < this.maxConcurrent && this.queued.length > 0) {
+      // Never pile extra concurrent turns onto an already-pressured host; still allow 1 turn when idle.
+      if (this.running.size >= 1 && this.isMemoryPressured()) {
+        break;
+      }
       this.sortQueued();
       const next = this.queued.shift()!;
       this.grant(next);
@@ -4423,8 +4640,24 @@ export const formatWatchHeartbeatLine = (opts: {
   return `[dcl watch] status: ${parts.join(" | ")}`;
 };
 
+export const parseLinuxMeminfoPercent = (raw: string): number | null => {
+  const totalMatch = raw.match(/^MemTotal:\s+(\d+)\s+kB$/m);
+  const availMatch = raw.match(/^MemAvailable:\s+(\d+)\s+kB$/m);
+  if (!totalMatch || !availMatch) return null;
+  const totalKb = Number(totalMatch[1]);
+  const availKb = Number(availMatch[1]);
+  if (!Number.isFinite(totalKb) || totalKb <= 0 || !Number.isFinite(availKb)) {
+    return null;
+  }
+  return Math.min(100, Math.max(0, Math.round(((totalKb - availKb) / totalKb) * 100)));
+};
+
 const sampleMemoryPercent = (): number | null => {
   try {
+    if (process.platform === "linux") {
+      const parsed = parseLinuxMeminfoPercent(readFileSync("/proc/meminfo", "utf8"));
+      if (parsed !== null) return parsed;
+    }
     const total = totalmem();
     const free = freemem();
     if (!Number.isFinite(total) || total <= 0) return null;
@@ -4639,6 +4872,7 @@ class WatchStatusDisplay {
   private onTick(): void {
     if (this.stopped) return;
     const now = Date.now();
+    this.scheduler.pumpIfReady();
     const snap = this.scheduler.snapshot();
 
     if (this.stallWarnMs > 0) {
@@ -4739,6 +4973,7 @@ const dispatchToHarness = async (opts: {
   extraEnv?: Record<string, string | undefined>;
   stallTimeoutMs?: number;
   turnTimeoutMs?: number;
+  maxTurnRamBytes?: number;
   onThreadId?: (id: string) => void;
   onActivityLabel?: (label: string) => void;
   onIssueNumber?: (issueNumber: number) => void;
@@ -4762,6 +4997,7 @@ const dispatchToHarness = async (opts: {
     extraEnv: opts.extraEnv,
     stallTimeoutMs: opts.stallTimeoutMs,
     turnTimeoutMs: opts.turnTimeoutMs,
+    maxTurnRamBytes: opts.maxTurnRamBytes,
     onSpawn: opts.onSpawn,
     onActivity: () => {
       opts.onOutput?.();
@@ -4837,6 +5073,7 @@ const dispatchToCustomCmd = async (opts: {
   agentRole?: string;
   workspacePath?: string;
   turnTimeoutMs?: number;
+  maxTurnRamBytes?: number;
   onSpawn?: (controller: HarnessProcessController) => void;
   onOutput?: () => void;
   onLog?: (line: string) => void;
@@ -4849,8 +5086,13 @@ const dispatchToCustomCmd = async (opts: {
     agentRole: opts.agentRole,
     workspacePath: opts.workspacePath,
   });
+  const wrapped = wrapSpawnWithMemoryLimit({
+    bin: "sh",
+    args: ["-lc", opts.cmd],
+    maxTurnRamBytes: opts.maxTurnRamBytes,
+  });
   return await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn("sh", ["-lc", opts.cmd], {
+    const child = spawn(wrapped.bin, wrapped.args, {
       cwd: opts.cwd,
       stdio: opts.onLog ? ["ignore", "pipe", "pipe"] : "inherit",
       detached: useProcessGroup,
@@ -5171,6 +5413,7 @@ interface WatchSingleProjectOpts {
   debounceMs: number;
   stallTimeoutMs: number;
   turnTimeoutMs: number;
+  maxTurnRamBytes: number;
   interruptEnabled: boolean;
   explicitThreadId?: string;
   resetThread: boolean;
@@ -5294,6 +5537,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     debounceMs,
     stallTimeoutMs,
     turnTimeoutMs,
+    maxTurnRamBytes,
     interruptEnabled,
     explicitThreadId,
     resetThread,
@@ -6029,6 +6273,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           agentRole: rt.role,
           workspacePath: rt.state.workspacePath,
           turnTimeoutMs,
+          maxTurnRamBytes,
           onOutput: () => slot.markOutput(),
           onLog: (line) => log(`${agentPrefix(rt)} ${line}`),
           onSpawn: (controller) => {
@@ -6068,6 +6313,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           }),
           stallTimeoutMs: isStreamingHarness ? stallTimeoutMs : 0,
           turnTimeoutMs,
+          maxTurnRamBytes,
           onOutput: () => slot.markOutput(),
           onActivityLabel: (label) => {
             slot.updateActivity(label);
@@ -7584,6 +7830,13 @@ const runWatchLoop = async (
       flagValue: strFlag(flags, "concurrency", "max-parallel"),
       envValue: process.env.DECLARE_CONCURRENCY,
     });
+  const { bytes: maxTurnRamBytes, source: maxTurnRamSource } =
+    resolveMaxTurnRamBytes({
+      flagValue: strFlag(flags, "max-turn-ram"),
+      envValue: process.env.DECLARE_MAX_TURN_RAM,
+    });
+  const systemdMemorySupport =
+    maxTurnRamBytes > 0 ? probeSystemdMemoryLimitSupport() : null;
   const rawStallTimeout =
     strFlag(flags, "stall-timeout") ?? process.env.DECLARE_STALL_TIMEOUT;
   const parsedStallTimeout =
@@ -7644,6 +7897,7 @@ const runWatchLoop = async (
     "max-turns",
     "concurrency",
     "max-parallel",
+    "max-turn-ram",
     "stall-timeout",
     "turn-timeout",
     "no-status",
@@ -7768,7 +8022,14 @@ const runWatchLoop = async (
   const scheduler = new WatchTurnScheduler({
     maxConcurrent,
     onChange: () => displayRef?.onSchedulerChange(),
+    getMemoryPercent: sampleMemoryPercent,
   });
+  const ramCapSuffix =
+    maxTurnRamBytes > 0 && systemdMemorySupport
+      ? `, turn RAM cap: ${formatByteSize(maxTurnRamBytes)} (cgroup)`
+      : maxTurnRamSource === "disabled"
+        ? ", turn RAM cap: off"
+        : "";
   const display = new WatchStatusDisplay({
     scheduler,
     harnessLabel: shortHarnessLabel,
@@ -7788,7 +8049,7 @@ const runWatchLoop = async (
     display.start();
     try {
       log(
-        `[dcl watch] connecting to ${conn.url} (harness: ${harnessDisplay})`,
+        `[dcl watch] connecting to ${conn.url} (harness: ${harnessDisplay}${ramCapSuffix})`,
       );
       await watchSingleProject({
         conn,
@@ -7807,6 +8068,7 @@ const runWatchLoop = async (
         debounceMs,
         stallTimeoutMs,
         turnTimeoutMs,
+        maxTurnRamBytes,
         interruptEnabled,
         explicitThreadId,
         resetThread,
@@ -7836,7 +8098,7 @@ const runWatchLoop = async (
       : String(maxConcurrent);
   display.start();
   log(
-    `[dcl watch] watching ${scopeLabel} at ${conn.url} (harness: ${harnessDisplay}, concurrency: ${concurrencyNote})`,
+    `[dcl watch] watching ${scopeLabel} at ${conn.url} (harness: ${harnessDisplay}, concurrency: ${concurrencyNote}${ramCapSuffix})`,
   );
 
   let warnedEmpty = false;
@@ -7895,6 +8157,7 @@ const runWatchLoop = async (
           debounceMs,
           stallTimeoutMs,
           turnTimeoutMs,
+          maxTurnRamBytes,
           interruptEnabled,
           explicitThreadId: undefined,
           resetThread,
@@ -8054,7 +8317,7 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
-  dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--fallback-models <m1,m2>] [--effort <level>] [--concurrency <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id> | --projects <p1,p2> | --all] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--fallback-models <m1,m2>] [--effort <level>] [--concurrency <N>] [--max-turn-ram <size|0>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--debounce 5] [--no-interrupt] [--worktree <branch>] [--thread <id>] [--new-thread] [--takeover] [--inline-skill] [--cmd "<cmd>"]
   dcl export [--out <file.json>]
   dcl skill install [--dir <path>]
   dcl --version

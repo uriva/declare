@@ -1,16 +1,23 @@
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import {
+  computeDefaultMaxTurnRamBytes,
   computeDefaultWatchConcurrency,
   describeWakeReason,
   extractHarnessActivityFromLine,
+  formatByteSize,
   formatWatchDuration,
   formatWatchHeartbeatLine,
   formatWatchStatusLines,
+  parseByteSizeFlag,
+  parseLinuxMeminfoPercent,
+  probeSystemdMemoryLimitSupport,
+  resolveMaxTurnRamBytes,
   resolveWatchConcurrency,
   runHarnessProcess,
   truncateAnsiVisible,
   WatchTurnScheduler,
+  wrapSpawnWithMemoryLimit,
   type HarnessProcessController,
   type WakeEventMsg,
 } from "../cli/declare";
@@ -518,6 +525,186 @@ describe("runHarnessProcess stall timeout, turn timeout, and process-group clean
         }
       }
       expect(alive).toBe(false);
+    },
+  );
+});
+
+describe("per-turn RAM cap and host memory protection", () => {
+  const GiB = 1024 ** 3;
+  const MiB = 1024 ** 2;
+
+  it("auto-sizes default per-turn RAM cap from host RAM (rounded to 256 MiB)", () => {
+    expect(computeDefaultMaxTurnRamBytes(0)).toBe(4 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(Number.NaN)).toBe(4 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(2 * GiB)).toBe(1.25 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(4 * GiB)).toBe(1.5 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(8 * GiB)).toBe(2 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(16 * GiB)).toBe(4 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(22 * GiB)).toBe(5.5 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(32 * GiB)).toBe(8 * GiB);
+    expect(computeDefaultMaxTurnRamBytes(64 * GiB)).toBe(12 * GiB);
+  });
+
+  it("parses and formats --max-turn-ram sizes and rejects invalid inputs", () => {
+    expect(parseByteSizeFlag("0")).toBe(0);
+    expect(parseByteSizeFlag("off")).toBe(0);
+    expect(parseByteSizeFlag("none")).toBe(0);
+    expect(parseByteSizeFlag("unlimited")).toBe(0);
+    expect(parseByteSizeFlag("4G")).toBe(4 * GiB);
+    expect(parseByteSizeFlag("5.5GiB")).toBe(5.5 * GiB);
+    expect(parseByteSizeFlag("4096M")).toBe(4096 * MiB);
+    expect(formatByteSize(5.5 * GiB)).toBe("5.5 GiB");
+    expect(formatByteSize(4 * GiB)).toBe("4 GiB");
+    expect(formatByteSize(512 * MiB)).toBe("512 MiB");
+
+    expect(resolveMaxTurnRamBytes({ totalMemBytes: 22 * GiB })).toEqual({
+      bytes: 5.5 * GiB,
+      source: "auto",
+    });
+    expect(resolveMaxTurnRamBytes({ flagValue: "6G", envValue: "4G" })).toEqual({
+      bytes: 6 * GiB,
+      source: "explicit",
+    });
+    expect(resolveMaxTurnRamBytes({ envValue: "off" })).toEqual({
+      bytes: 0,
+      source: "disabled",
+    });
+    expect(() => parseByteSizeFlag("4")).toThrow(/Invalid --max-turn-ram/);
+    expect(() => parseByteSizeFlag("128M")).toThrow(/Minimum cap is 256M/);
+    expect(() => parseByteSizeFlag("lots")).toThrow(/Invalid --max-turn-ram/);
+  });
+
+  it("wraps spawned commands with systemd-run MemoryMax, MemorySwapMax=0, and OOMPolicy=continue when available", () => {
+    const wrapped = wrapSpawnWithMemoryLimit({
+      bin: "/usr/local/bin/agy",
+      args: ["--prompt", "hi"],
+      maxTurnRamBytes: 4 * GiB,
+      systemdSupport: { bin: "/usr/bin/systemd-run", swapMax: true, oomContinue: true },
+    });
+    expect(wrapped).toEqual({
+      bin: "/usr/bin/systemd-run",
+      args: [
+        "--user",
+        "--scope",
+        "--quiet",
+        "-p",
+        `MemoryMax=${4 * GiB}`,
+        "-p",
+        "MemorySwapMax=0",
+        "-p",
+        "OOMPolicy=continue",
+        "--",
+        "/usr/local/bin/agy",
+        "--prompt",
+        "hi",
+      ],
+      cgroupLimited: true,
+    });
+
+    const noSwap = wrapSpawnWithMemoryLimit({
+      bin: "/usr/local/bin/agy",
+      args: [],
+      maxTurnRamBytes: 2 * GiB,
+      systemdSupport: { bin: "/usr/bin/systemd-run", swapMax: false, oomContinue: false },
+    });
+    expect(noSwap.args).not.toContain("MemorySwapMax=0");
+    expect(noSwap.args).not.toContain("OOMPolicy=continue");
+    expect(noSwap.cgroupLimited).toBe(true);
+
+    const disabled = wrapSpawnWithMemoryLimit({
+      bin: "/usr/local/bin/agy",
+      args: ["--x"],
+      maxTurnRamBytes: 0,
+      systemdSupport: { bin: "/usr/bin/systemd-run", swapMax: true, oomContinue: true },
+    });
+    expect(disabled).toEqual({
+      bin: "/usr/local/bin/agy",
+      args: ["--x"],
+      cgroupLimited: false,
+    });
+
+    const unsupported = wrapSpawnWithMemoryLimit({
+      bin: "/usr/local/bin/agy",
+      args: ["--x"],
+      maxTurnRamBytes: 4 * GiB,
+      systemdSupport: null,
+    });
+    expect(unsupported.cgroupLimited).toBe(false);
+    expect(unsupported.bin).toBe("/usr/local/bin/agy");
+  });
+
+  it("parses Linux /proc/meminfo using MemAvailable instead of MemFree", () => {
+    const sample = [
+      "MemTotal:       23068672 kB",
+      "MemFree:          500000 kB",
+      "MemAvailable:   14680064 kB",
+      "Buffers:          100000 kB",
+    ].join("\n");
+    expect(parseLinuxMeminfoPercent(sample)).toBe(36);
+    expect(parseLinuxMeminfoPercent("invalid")).toBeNull();
+  });
+
+  it("holds extra concurrent turns under high host RAM pressure until memory drops", async () => {
+    let memPercent = 90;
+    const scheduler = new WatchTurnScheduler({
+      maxConcurrent: 3,
+      getMemoryPercent: () => memPercent,
+      highMemoryPercent: 85,
+    });
+
+    // First turn always starts even when host RAM is high so the watcher never deadlocks
+    const slot1 = await scheduler.acquire({
+      projectId: "prj_1",
+      projectLabel: "p1",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+    expect(slot1).not.toBeNull();
+    expect(scheduler.snapshot().running).toHaveLength(1);
+
+    // Second turn stays queued while RAM >= 85%
+    let slot2Resolved = false;
+    const p2 = scheduler
+      .acquire({
+        projectId: "prj_2",
+        projectLabel: "p2",
+        priority: "high",
+        reason: "human reply",
+        streaming: true,
+      })
+      .then((s) => {
+        slot2Resolved = true;
+        return s;
+      });
+    await Promise.resolve();
+    expect(slot2Resolved).toBe(false);
+    expect(scheduler.snapshot().queued).toHaveLength(1);
+
+    // Once host RAM drops below threshold, pumpIfReady dispatches the queued turn
+    memPercent = 70;
+    scheduler.pumpIfReady();
+    const slot2 = await p2;
+    expect(slot2).not.toBeNull();
+    expect(scheduler.snapshot().running).toHaveLength(2);
+    slot1!.release();
+    slot2!.release();
+  });
+
+  it.skipIf(!probeSystemdMemoryLimitSupport())(
+    "enforces per-turn cgroup RAM limit via runHarnessProcess without killing parent",
+    async () => {
+      const res = await runHarnessProcess({
+        bin: "/bin/sh",
+        args: [
+          "-c",
+          `${JSON.stringify(process.execPath)} -e "const a = Buffer.alloc(400 * 1024 * 1024, 1); console.log(a.length);" ; echo CHILD_RC=$?`,
+        ],
+        cwd: tmpdir(),
+        maxTurnRamBytes: 256 * MiB,
+      });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toContain("CHILD_RC=137");
     },
   );
 });
