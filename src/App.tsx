@@ -1966,6 +1966,23 @@ export const App = () => {
     [detail?.project?.id, flash],
   );
 
+  const handleMarkChatRead = useCallback(() => {
+    const current = detailRef.current;
+    if (!current || (current.chatUnreadCount ?? 0) <= 0) return;
+    const projectId = current.project.id;
+    const now = Date.now();
+    const clearUnread = (prev: ProjectDetail): ProjectDetail => ({
+      ...prev,
+      chatUnreadCount: 0,
+      chatLastReadAt: Math.max(prev.chatLastReadAt ?? 0, now),
+    });
+    setDetail((prev) =>
+      prev && prev.project.id === projectId ? clearUnread(prev) : prev,
+    );
+    updateCachedProjectDetail(detailCacheRef.current, projectId, clearUnread);
+    void api.markChatRead(projectId).catch(() => {});
+  }, []);
+
   const handleMarkAllAssignedIssuesRead = useCallback(
     (issuesToMark: AssignedIssueSummary[]) => {
       const byProject = groupUnreadIdsByProject(issuesToMark);
@@ -2497,23 +2514,6 @@ export const App = () => {
       throw err;
     }
   };
-
-  const handleMarkChatRead = useCallback(() => {
-    const current = detailRef.current;
-    if (!current || (current.chatUnreadCount ?? 0) <= 0) return;
-    const projectId = current.project.id;
-    const now = Date.now();
-    const clearUnread = (prev: ProjectDetail): ProjectDetail => ({
-      ...prev,
-      chatUnreadCount: 0,
-      chatLastReadAt: Math.max(prev.chatLastReadAt ?? 0, now),
-    });
-    setDetail((prev) =>
-      prev && prev.project.id === projectId ? clearUnread(prev) : prev,
-    );
-    updateCachedProjectDetail(detailCacheRef.current, projectId, clearUnread);
-    void api.markChatRead(projectId).catch(() => {});
-  }, []);
 
   const handleToggleProjectStatus = async (
     targetProjectId: string,

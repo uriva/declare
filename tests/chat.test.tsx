@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatTab } from "../src/components/ChatTab";
@@ -452,5 +454,16 @@ describe("per-user private project chat", () => {
     const barsHtml = renderToStaticMarkup(<MetricWidget rawCode={rankedBarsJson} />);
     expect(barsHtml).toContain("Terminal X");
     expect(barsHtml).toContain('aria-label="Breakdown"');
+  });
+
+  it("keeps all React hooks in App.tsx strictly above early returns (no React #310)", () => {
+    const appSource = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+    const appBodyStart = appSource.indexOf("export const App = () => {");
+    expect(appBodyStart).toBeGreaterThan(-1);
+    const appBody = appSource.slice(appBodyStart);
+    const firstEarlyReturn = appBody.search(/\n  if \([^)]*\) \{\n    return \(/);
+    expect(firstEarlyReturn).toBeGreaterThan(-1);
+    const afterEarlyReturn = appBody.slice(firstEarlyReturn);
+    expect(afterEarlyReturn).not.toMatch(/\buse(State|Effect|Memo|Callback|Ref)\s*\(/);
   });
 });
