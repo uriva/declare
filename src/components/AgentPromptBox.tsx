@@ -14,7 +14,6 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
   const [copied, setCopied] = useState(false);
   const origin = getOrigin();
   const skillUrl = `${origin}/cli/SKILL.md`;
-  const llmsUrl = `${origin}/llms.txt`;
   const prompt = `Read ${skillUrl} and manage this project declaratively using a living project wiki (Goals, Constraints, Strategy) and issues.`;
 
   const handleCopy = async () => {
@@ -91,7 +90,7 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
           <ArrowUpRight className="w-3 h-3" />
         </a>
         <span className="text-neutral-400 dark:text-neutral-500">
-          No account needed to read the skill or self-host
+          Paste into your coding agent after creating a project, or self-host under MIT.
         </span>
       </div>
     </div>

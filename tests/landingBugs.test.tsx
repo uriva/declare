@@ -278,4 +278,38 @@ describe("LoginView landing page bug fixes", () => {
     expect(src).toContain('document.getElementById("sign-in")');
     expect(src).toMatch(/setEmail\(e\.target\.value\);\s*if \(error\) setError\(null\);/);
   });
+
+  it("places the #sign-in email card directly before the Tell your agent prompt box with clear non-dismissive copy", () => {
+    const html = renderLanding();
+
+    const signInCardIdx = html.indexOf('id="sign-in"');
+    const headingIdx = html.indexOf("Start your free workspace");
+    const emailInputIdx = html.indexOf('placeholder="you@domain.com"');
+    const agentPromptIdx = html.indexOf("Tell your agent");
+
+    expect(signInCardIdx).toBeGreaterThan(-1);
+    expect(headingIdx).toBeGreaterThan(signInCardIdx);
+    expect(emailInputIdx).toBeGreaterThan(headingIdx);
+    expect(agentPromptIdx).toBeGreaterThan(emailInputIdx);
+
+    // Removes self-sabotaging copy while keeping clear free + self-host framing
+    expect(html).not.toContain("Use the free hosted workspace");
+    expect(html).not.toContain("Optional ·");
+    expect(html).not.toContain("No account needed to read the skill or self-host");
+    expect(html).toContain(
+      "$0 for 1 project, no card required. Magic-link sign-in — or self-host free under MIT.",
+    );
+    expect(html).toContain(
+      "Paste into your coding agent after creating a project, or self-host under MIT.",
+    );
+
+    // Preserves Pro sign-in note inside #sign-in
+    const proHtml = renderLanding({ initialPlanIntent: "pro" });
+    const proCardIdx = proHtml.indexOf('id="sign-in"');
+    const proNoteIdx = proHtml.indexOf('data-signin-plan-note="pro"');
+    const proAgentIdx = proHtml.indexOf("Tell your agent");
+    expect(proCardIdx).toBeGreaterThan(-1);
+    expect(proNoteIdx).toBeGreaterThan(proCardIdx);
+    expect(proAgentIdx).toBeGreaterThan(proNoteIdx);
+  });
 });
