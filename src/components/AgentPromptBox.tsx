@@ -14,7 +14,6 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
   const [copied, setCopied] = useState(false);
   const origin = getOrigin();
   const skillUrl = `${origin}/cli/SKILL.md`;
-  const llmsUrl = `${origin}/llms.txt`;
   const prompt = `Read ${skillUrl} and manage this project declaratively using a living project wiki (Goals, Constraints, Strategy) and issues.`;
 
   const handleCopy = async () => {
@@ -39,18 +38,18 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
 
   return (
     <div
-      className={`rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/60 dark:bg-[#0e0e0e] ${
-        compact ? "p-3.5 space-y-2.5" : "p-4 space-y-3"
+      className={`rounded-xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-[#131316] ${
+        compact ? "p-3.5 space-y-2.5" : "p-4 sm:p-5 space-y-3"
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-          Tell your agent
+        <span className="text-[11px] font-mono uppercase tracking-[0.12em] text-neutral-500 dark:text-neutral-400">
+          Agent quickstart prompt
         </span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#141414] text-neutral-700 dark:text-neutral-200 hover:border-neutral-400 dark:hover:border-neutral-500 transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#1b1b20] text-neutral-800 dark:text-neutral-200 hover:border-neutral-400 dark:hover:border-neutral-500 transition-colors cursor-pointer"
           aria-label="Copy prompt for your agent"
         >
           {copied ? (
@@ -67,7 +66,7 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
         </button>
       </div>
 
-      <p className="font-mono text-xs leading-relaxed text-neutral-800 dark:text-neutral-200 break-words">
+      <p className="font-mono text-xs leading-relaxed text-neutral-800 dark:text-neutral-200 break-words bg-neutral-50 dark:bg-[#0d0d10] border border-neutral-200/70 dark:border-neutral-800/80 rounded-lg px-3 py-2.5">
         {prompt}
       </p>
 
@@ -76,7 +75,7 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
           href="/cli/SKILL.md"
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-0.5 hover:text-black dark:hover:text-white transition-colors"
+          className="inline-flex items-center gap-0.5 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white transition-colors"
         >
           SKILL.md
           <ArrowUpRight className="w-3 h-3" />
@@ -85,13 +84,13 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
           href="/llms.txt"
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-0.5 hover:text-black dark:hover:text-white transition-colors"
+          className="inline-flex items-center gap-0.5 text-neutral-700 dark:text-neutral-300 hover:text-black dark:hover:text-white transition-colors"
         >
           llms.txt
           <ArrowUpRight className="w-3 h-3" />
         </a>
-        <span className="text-neutral-400 dark:text-neutral-500">
-          No account needed to read the skill or self-host
+        <span className="text-neutral-500 dark:text-neutral-400">
+          Claude Code · Codex · Gemini · OpenCode · Antigravity
         </span>
       </div>
     </div>

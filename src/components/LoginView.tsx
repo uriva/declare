@@ -1,16 +1,14 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   ArrowUpRight,
   Check,
-  Cpu,
-  FileText,
-  GitPullRequest,
   Mail,
   Maximize2,
   Moon,
   Play,
-  ShieldCheck,
   Sun,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { trackEvent } from "../lib/analytics";
@@ -22,6 +20,7 @@ import {
   isBlogPath,
   LANDING_PAGE_PATH,
 } from "../lib/urls";
+import { requestVideoFullscreen } from "../lib/videoFullscreen";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { LandingHeroCanvas, type HeroScene } from "./LandingHeroCanvas";
 
@@ -36,35 +35,26 @@ interface LoginViewProps {
   onAuthenticated: (email: string) => void;
 }
 
-interface HeroSceneCopy {
-  id: HeroScene;
-  label: string;
-  headlineTop: string;
-  headlineBottom: string;
-  lead: string;
-}
-
-const HERO_SCENES: readonly HeroSceneCopy[] = [
+const CAPABILITIES = [
   {
-    id: "wiki",
-    label: "Desired State",
-    headlineTop: "STOP MANAGING",
-    headlineBottom: "CHAT THREADS",
-    lead: "Declare rules, goals, and constraints in a living project wiki. Your agent wakes on events, reconciles reality, and manages its own thread lifecycles across projects.",
+    num: "01",
+    title: "Living Markdown state",
+    body: "Keep Goals, Constraints, Strategy, and live Safescript metric widgets in one version-controlled doc. 3-way line merge keeps human and agent edits conflict-free.",
   },
   {
-    id: "issues",
-    label: "One-Message Issues",
-    headlineTop: "ONE MESSAGE,",
-    headlineBottom: "ZERO SCROLLING",
-    lead: "Chat threads assume you hold 12 hours of context in your head. Issues condense everything into one self-contained update, so you come back only to decisions and acknowledgments.",
+    num: "02",
+    title: "One-message issues",
+    body: "Chat sidebars assume you remember 12 hours of scroll. Declare condenses every update into one self-contained issue with 1-click replies so context switching takes seconds.",
   },
   {
-    id: "watch",
-    label: "Proactive Agent",
-    headlineTop: "THE HUMAN IS",
-    headlineBottom: "THE RESOURCE",
-    lead: "Throw in new ideas as plain text to update the wiki and open work. Bring Claude Code, Codex, Gemini, OpenCode, or Antigravity on your own subscription while maintenance stays handled.",
+    num: "03",
+    title: "Autonomous thread lifecycles",
+    body: "Your agent wakes on webhooks, schedules, and replies via SSE, coordinates parallel workers with TTL locks, and manages its own sessions across projects.",
+  },
+  {
+    num: "04",
+    title: "Your agent, encrypted Vault",
+    body: "Bring Claude Code, Codex, Gemini, OpenCode, or Antigravity on your existing subscription. Credentials stay AES-256-GCM encrypted and strictly host-scoped.",
   },
 ] as const;
 
@@ -122,301 +112,6 @@ const DeclareMark = ({
   </svg>
 );
 
-const PillarDiagramWiki = () => (
-  <svg
-    viewBox="0 0 260 156"
-    fill="none"
-    aria-hidden="true"
-    className="w-full h-[144px] sm:h-[160px]"
-  >
-    <rect
-      x="18"
-      y="14"
-      width="162"
-      height="128"
-      rx="12"
-      stroke="currentColor"
-      strokeOpacity="0.28"
-      strokeWidth="1.5"
-    />
-    <rect
-      x="34"
-      y="32"
-      width="74"
-      height="7"
-      rx="3.5"
-      fill="currentColor"
-      fillOpacity="0.72"
-    />
-    <rect
-      x="34"
-      y="49"
-      width="126"
-      height="5"
-      rx="2.5"
-      fill="currentColor"
-      fillOpacity="0.28"
-    />
-    <rect
-      x="34"
-      y="62"
-      width="104"
-      height="5"
-      rx="2.5"
-      fill="currentColor"
-      fillOpacity="0.28"
-    />
-    <rect
-      x="34"
-      y="82"
-      width="130"
-      height="42"
-      rx="8"
-      stroke="currentColor"
-      strokeOpacity="0.22"
-      strokeWidth="1.2"
-    />
-    <path
-      d="M46 112 L68 102 L90 107 L114 92 L138 97 L154 88"
-      stroke="#e09153"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <circle cx="154" cy="88" r="3.5" fill="#e09153" />
-    <rect
-      x="194"
-      y="34"
-      width="48"
-      height="24"
-      rx="12"
-      stroke="currentColor"
-      strokeOpacity="0.35"
-      strokeWidth="1.4"
-    />
-    <text
-      x="218"
-      y="50"
-      textAnchor="middle"
-      fill="currentColor"
-      fillOpacity="0.75"
-      fontSize="10"
-      fontFamily="JetBrains Mono, monospace"
-    >
-      v14
-    </text>
-    <path
-      d="M180 46 H194"
-      stroke="currentColor"
-      strokeOpacity="0.3"
-      strokeDasharray="3 3"
-    />
-  </svg>
-);
-
-const PillarDiagramIssues = () => (
-  <svg
-    viewBox="0 0 260 156"
-    fill="none"
-    aria-hidden="true"
-    className="w-full h-[144px] sm:h-[160px]"
-  >
-    <path
-      d="M74 40 H112 C126 40 126 78 140 78 H156"
-      stroke="currentColor"
-      strokeOpacity="0.32"
-      strokeWidth="1.6"
-    />
-    <path
-      d="M74 116 H112 C126 116 126 78 140 78"
-      stroke="#e09153"
-      strokeOpacity="0.85"
-      strokeWidth="1.8"
-    />
-    <rect
-      x="14"
-      y="24"
-      width="60"
-      height="32"
-      rx="16"
-      stroke="currentColor"
-      strokeOpacity="0.36"
-      strokeWidth="1.4"
-    />
-    <text
-      x="44"
-      y="44"
-      textAnchor="middle"
-      fill="currentColor"
-      fillOpacity="0.85"
-      fontSize="11"
-      fontFamily="JetBrains Mono, monospace"
-    >
-      #4
-    </text>
-    <rect
-      x="14"
-      y="100"
-      width="60"
-      height="32"
-      rx="16"
-      stroke="#e09153"
-      strokeWidth="1.6"
-    />
-    <text
-      x="44"
-      y="120"
-      textAnchor="middle"
-      fill="#e09153"
-      fontSize="11"
-      fontFamily="JetBrains Mono, monospace"
-    >
-      #7
-    </text>
-    <rect
-      x="156"
-      y="46"
-      width="88"
-      height="64"
-      rx="10"
-      stroke="currentColor"
-      strokeOpacity="0.32"
-      strokeWidth="1.5"
-    />
-    <rect
-      x="170"
-      y="62"
-      width="56"
-      height="5"
-      rx="2.5"
-      fill="#e09153"
-      fillOpacity="0.85"
-    />
-    <rect
-      x="170"
-      y="76"
-      width="44"
-      height="5"
-      rx="2.5"
-      fill="currentColor"
-      fillOpacity="0.35"
-    />
-    <rect
-      x="170"
-      y="90"
-      width="60"
-      height="5"
-      rx="2.5"
-      fill="currentColor"
-      fillOpacity="0.55"
-    />
-  </svg>
-);
-
-const PillarDiagramParallel = () => (
-  <svg
-    viewBox="0 0 260 156"
-    fill="none"
-    aria-hidden="true"
-    className="w-full h-[144px] sm:h-[160px]"
-  >
-    {[34, 78, 122].map((y, idx) => (
-      <g key={y}>
-        <line
-          x1="28"
-          y1={y}
-          x2="176"
-          y2={y}
-          stroke="currentColor"
-          strokeOpacity={idx === 1 ? "0.55" : "0.26"}
-          strokeWidth="1.6"
-          strokeDasharray={idx === 1 ? undefined : "4 4"}
-        />
-        <circle
-          cx="28"
-          cy={y}
-          r="9"
-          stroke={idx === 1 ? "#76c2f5" : "currentColor"}
-          strokeOpacity={idx === 1 ? "0.95" : "0.4"}
-          strokeWidth="1.8"
-        />
-        <circle
-          cx={idx === 0 ? 112 : idx === 1 ? 136 : 92}
-          cy={y}
-          r="4.5"
-          fill={idx === 1 ? "#76c2f5" : "currentColor"}
-          fillOpacity={idx === 1 ? "0.95" : "0.55"}
-        />
-      </g>
-    ))}
-    <rect
-      x="182"
-      y="42"
-      width="58"
-      height="72"
-      rx="12"
-      stroke="currentColor"
-      strokeOpacity="0.38"
-      strokeWidth="1.6"
-    />
-    <circle cx="211" cy="74" r="10" stroke="#76c2f5" strokeWidth="1.8" />
-    <line
-      x1="211"
-      y1="84"
-      x2="211"
-      y2="98"
-      stroke="#76c2f5"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-    />
-  </svg>
-);
-
-const PillarDiagramVault = () => (
-  <svg
-    viewBox="0 0 260 156"
-    fill="none"
-    aria-hidden="true"
-    className="w-full h-[144px] sm:h-[160px]"
-  >
-    <path
-      d="M66 32 L106 46 V80 C106 106 89 122 66 130 C43 122 26 106 26 80 V46 L66 32 Z"
-      stroke="currentColor"
-      strokeOpacity="0.4"
-      strokeWidth="1.6"
-    />
-    <circle cx="66" cy="76" r="10" stroke="#e09153" strokeWidth="1.8" />
-    <line
-      x1="66"
-      y1="86"
-      x2="66"
-      y2="100"
-      stroke="#e09153"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-    />
-    <path
-      d="M122 78 H144 L156 54 L172 104 L188 64 L200 78 H238"
-      stroke="#76c2f5"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <circle cx="238" cy="78" r="4" fill="#76c2f5" />
-    <text
-      x="178"
-      y="124"
-      textAnchor="middle"
-      fill="currentColor"
-      fillOpacity="0.55"
-      fontSize="10"
-      fontFamily="JetBrains Mono, monospace"
-    >
-      AES-256-GCM · SSE
-    </text>
-  </svg>
-);
-
 let explainerVideoPlayTracked = false;
 
 export const LoginView = ({
@@ -444,8 +139,11 @@ export const LoginView = ({
   });
   const [loading, setLoading] = useState(false);
   const [videoStarted, setVideoStarted] = useState(false);
+  const [fullscreenModalOpen, setFullscreenModalOpen] = useState(false);
+  const [modalInitialTime, setModalInitialTime] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const modalVideoRef = useRef<HTMLVideoElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
 
   const explainerVideoSrc =
@@ -457,18 +155,21 @@ export const LoginView = ({
       ? "/declare-26-chats-explainer-poster.jpg?v=3"
       : "/declare-26-chats-explainer-light-poster.jpg?v=3";
 
-  const activeScene =
-    HERO_SCENES.find((item) => item.id === scene) ?? HERO_SCENES[0];
-
-  const handlePrimaryAction = () => {
-    if (isAuthed && onOpenWorkspace) {
-      onOpenWorkspace();
-      return;
-    }
-    scrollToSignIn();
-  };
-
-  const primaryCtaLabel = isAuthed ? "Open workspace" : "Start free with email";
+  useEffect(() => {
+    if (!fullscreenModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeFullscreenModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [fullscreenModalOpen]);
 
   const scrollToSignIn = () => {
     const target = document.getElementById("sign-in");
@@ -477,7 +178,15 @@ export const LoginView = ({
     }
     window.setTimeout(() => {
       emailInputRef.current?.focus({ preventScroll: true });
-    }, 350);
+    }, 300);
+  };
+
+  const handlePrimaryAction = () => {
+    if (isAuthed && onOpenWorkspace) {
+      onOpenWorkspace();
+      return;
+    }
+    scrollToSignIn();
   };
 
   const handleExplainerPlay = () => {
@@ -496,23 +205,35 @@ export const LoginView = ({
     }
   };
 
-  const openExplainerFullscreen = () => {
-    const el = videoRef.current as
-      | (HTMLVideoElement & {
-          webkitEnterFullscreen?: () => void;
-          webkitRequestFullscreen?: () => void;
-        })
-      | null;
-    if (!el) return;
-    setVideoStarted(true);
-    el.play().catch(() => {});
-    if (typeof el.requestFullscreen === "function") {
-      el.requestFullscreen().catch(() => {});
-    } else if (typeof el.webkitEnterFullscreen === "function") {
-      el.webkitEnterFullscreen();
-    } else if (typeof el.webkitRequestFullscreen === "function") {
-      el.webkitRequestFullscreen();
+  const closeFullscreenModal = () => {
+    const modalEl = modalVideoRef.current;
+    const inlineEl = videoRef.current;
+    if (modalEl && inlineEl && Number.isFinite(modalEl.currentTime)) {
+      try {
+        inlineEl.currentTime = modalEl.currentTime;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
     }
+    modalEl?.pause();
+    setFullscreenModalOpen(false);
+  };
+
+  const openExplainerFullscreen = () => {
+    const el = videoRef.current;
+    setVideoStarted(true);
+    if (el && Number.isFinite(el.currentTime)) {
+      setModalInitialTime(el.currentTime);
+    }
+    void requestVideoFullscreen(el, {
+      onFallbackModal: () => {
+        setFullscreenModalOpen(true);
+      },
+    }).then((outcome) => {
+      if (outcome !== "fallback-modal") {
+        el?.play().catch(() => {});
+      }
+    });
   };
 
   const scrollToDemoAndPlay = () => {
@@ -539,7 +260,10 @@ export const LoginView = ({
 
   const sendLink = async (targetEmail: string, isResend = false) => {
     const clean = targetEmail.trim();
-    if (!clean) return;
+    if (!clean) {
+      emailInputRef.current?.focus();
+      return;
+    }
     setLoading(true);
     setError(null);
     setResent(false);
@@ -597,28 +321,26 @@ export const LoginView = ({
     }
   };
 
-  return (
-    <div className="lp-root min-h-screen">
-      {/* ── 1. Full-Bleed Color-Field Hero (100svh) ── */}
-      <header className="lp-hero" data-scene={scene}>
-        <LandingHeroCanvas scene={scene} />
-        <div className="lp-grain" aria-hidden="true" />
+  const markFg = "var(--lp-surface)";
 
-        {/* Minimalist transparent top nav bar */}
-        <nav
-          aria-label="Primary"
-          className="relative z-10 w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pt-5 sm:pt-7 flex items-center justify-between gap-4"
-        >
+  return (
+    <div className="lp-root min-h-screen flex flex-col">
+      {/* ── Top Navigation ── */}
+      <nav
+        aria-label="Primary"
+        className="sticky top-0 z-30 border-b border-[var(--lp-hairline)] bg-[var(--lp-paper)]/90 backdrop-blur-md"
+      >
+        <div className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <a
               href="/"
-              className="inline-flex items-center gap-2.5 text-white hover:opacity-90 transition-opacity"
+              className="inline-flex items-center gap-2 text-[var(--lp-ink)] hover:opacity-80 transition-opacity"
             >
               <DeclareMark
-                className="w-7 h-7 text-white shrink-0"
-                {...{ style: { "--mark-fg": "#0b1929" } as React.CSSProperties }}
+                className="w-6 h-6 sm:w-7 sm:h-7 text-[var(--lp-ink)] shrink-0"
+                style={{ "--mark-fg": markFg } as React.CSSProperties}
               />
-              <span className="text-[1.0625rem] font-semibold tracking-tight">
+              <span className="text-base sm:text-[1.0625rem] font-semibold tracking-tight">
                 declare
               </span>
             </a>
@@ -626,31 +348,31 @@ export const LoginView = ({
               href="https://github.com/uriva/declare"
               target="_blank"
               rel="noreferrer"
-              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono border border-white/25 bg-black/20 text-white/90 hover:bg-black/35 hover:border-white/45 transition-colors whitespace-nowrap"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] border border-[var(--lp-hairline)] bg-[var(--lp-surface)] text-[var(--lp-ink-muted)] hover:text-[var(--lp-ink)] hover:border-[var(--lp-hairline-strong)] transition-colors whitespace-nowrap"
             >
-              Open source · MIT
-              <ArrowUpRight className="w-3 h-3" />
+              MIT
+              <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
             </a>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-6 text-sm text-white/85">
-            <a
-              href={BLOG_PATH}
-              onClick={handleBlogClick}
-              className="hidden sm:inline-block hover:text-white transition-colors whitespace-nowrap"
-            >
-              Blog
-            </a>
+          <div className="flex items-center gap-2 sm:gap-5 text-sm text-[var(--lp-ink-muted)]">
             <a
               href={HOW_IT_WORKS_PATH}
               onClick={handleHowItWorksClick}
-              className="hidden md:inline-block hover:text-white transition-colors whitespace-nowrap"
+              className="hidden sm:inline-block hover:text-[var(--lp-ink)] transition-colors whitespace-nowrap"
             >
               How it works
             </a>
             <a
+              href={BLOG_PATH}
+              onClick={handleBlogClick}
+              className="hidden sm:inline-block hover:text-[var(--lp-ink)] transition-colors whitespace-nowrap"
+            >
+              Blog
+            </a>
+            <a
               href="#pricing"
-              className="hidden sm:inline-block hover:text-white transition-colors whitespace-nowrap"
+              className="hidden md:inline-block hover:text-[var(--lp-ink)] transition-colors whitespace-nowrap"
             >
               Pricing
             </a>
@@ -664,7 +386,7 @@ export const LoginView = ({
                     : "Switch to dark mode"
                 }
                 title={theme === "dark" ? "Light mode" : "Dark mode"}
-                className="w-9 h-9 rounded-full inline-flex items-center justify-center border border-white/25 bg-black/20 text-white/90 hover:bg-black/35 hover:border-white/45 transition-colors cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-lg inline-flex items-center justify-center border border-[var(--lp-hairline)] bg-[var(--lp-surface)] text-[var(--lp-ink-muted)] hover:text-[var(--lp-ink)] hover:border-[var(--lp-hairline-strong)] transition-colors cursor-pointer shrink-0"
               >
                 {theme === "dark" ? (
                   <Sun className="w-4 h-4" />
@@ -676,114 +398,280 @@ export const LoginView = ({
             <button
               type="button"
               onClick={handlePrimaryAction}
-              className="px-4 h-9 rounded-full text-xs sm:text-sm font-medium border border-white/30 bg-black/25 text-white hover:bg-black/45 hover:border-white/55 transition-colors whitespace-nowrap cursor-pointer"
+              className="h-9 px-3.5 rounded-lg text-xs sm:text-sm font-medium bg-[var(--lp-ink)] text-[var(--lp-surface)] hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer"
             >
-              {isAuthed ? "Open workspace" : "Sign in"}
+              {isAuthed ? "Open workspace" : "Start free"}
             </button>
           </div>
-        </nav>
-
-        {/* Hero core copy & CTAs */}
-        <div className="relative z-10 w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 py-12 sm:py-16 my-auto">
-          <div className="max-w-[560px] space-y-6 sm:space-y-7">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-white/20 bg-black/20 text-[11px] font-mono uppercase tracking-[0.14em] text-white/85">
-              <span
-                className="w-1.5 h-1.5 rounded-full"
-                style={{ backgroundColor: "var(--lp-accent)" }}
-              />
-              Declarative project control plane
-            </div>
-
-            <h1 className="lp-display uppercase font-black text-white text-[clamp(2.75rem,5.4vw,4.85rem)]">
-              <span className="block">{activeScene.headlineTop}</span>
-              <span className="block">{activeScene.headlineBottom}</span>
-            </h1>
-
-            <p className="lp-editorial text-[1.0625rem] sm:text-[1.15rem] leading-[1.55] text-white/88 max-w-[46ch]">
-              {activeScene.lead}
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={handlePrimaryAction}
-                className="lp-primary-pill"
-              >
-                {primaryCtaLabel}
-              </button>
-              <button
-                type="button"
-                onClick={scrollToDemoAndPlay}
-                className="lp-secondary-pill"
-              >
-                Watch 1:42 walkthrough
-              </button>
-            </div>
-          </div>
         </div>
+      </nav>
 
-        {/* Hero bottom rail: compatible agents + click-only mode switcher */}
-        <div className="relative z-10 w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-6 sm:pb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <p className="text-xs font-mono text-white/85">
-            Works with Claude Code · Codex · Gemini · OpenCode · Antigravity · T3
-          </p>
+      {/* ── 1. Above-the-Fold Hero: Value Prop + Direct Sign-In + Interactive Workspace Preview ── */}
+      <header className="relative overflow-hidden border-b border-[var(--lp-hairline)]">
+        <div
+          className="lp-hero-grid absolute inset-0 pointer-events-none"
+          aria-hidden="true"
+        />
 
-          <div
-            role="tablist"
-            aria-label="Hero product focus"
-            className="inline-flex items-center gap-0.5 sm:gap-1 p-1 rounded-full border border-white/20 bg-black/25 backdrop-blur-xs self-start sm:self-auto max-w-full overflow-x-auto no-scrollbar"
-          >
-            {HERO_SCENES.map((item) => {
-              const active = item.id === scene;
-              return (
+        <div className="relative z-10 w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-12 sm:pt-14 sm:pb-18 lg:pt-16 lg:pb-20">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-9 lg:gap-10 items-center">
+            {/* Left column: Clear value proposition + immediate sign-in */}
+            <div className="lg:col-span-5 space-y-5 sm:space-y-6 lp-rise">
+              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full border border-[var(--lp-hairline-strong)] bg-[var(--lp-surface)] text-[11px] font-mono text-[var(--lp-ink-muted)]">
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: "var(--lp-accent)" }}
+                  aria-hidden="true"
+                />
+                Open-source control plane for coding agents
+              </div>
+
+              <div className="space-y-3">
+                <h1 className="lp-heading text-[2.15rem] sm:text-[2.85rem] lg:text-[3.1rem] font-bold leading-[1.04] text-[var(--lp-ink)]">
+                  Stop babysitting agent chat threads.
+                </h1>
+                <p className="text-[0.975rem] sm:text-[1.0625rem] leading-[1.55] text-[var(--lp-ink-muted)] max-w-[44ch]">
+                  Write goals, rules, and constraints in one living Markdown
+                  doc. Your local AI agent wakes on events, manages its own
+                  threads, and sends you 1-click issues only when a real
+                  decision needs you.
+                </p>
+              </div>
+
+              {/* Direct Sign-In Box — visible above the fold on desktop & mobile */}
+              <div
+                id="sign-in"
+                className="lp-card rounded-2xl p-4 sm:p-5 space-y-3.5"
+              >
+                {isAuthed && onOpenWorkspace ? (
+                  <div className="space-y-3">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-semibold text-[var(--lp-ink)]">
+                        {userEmail
+                          ? `Signed in as ${formatUserHandle(userEmail)}`
+                          : "You're signed in"}
+                      </p>
+                      <p className="text-xs text-[var(--lp-ink-muted)]">
+                        Return to your active projects, living docs, and issue
+                        queue.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onOpenWorkspace}
+                      className="lp-btn-primary w-full"
+                    >
+                      Open workspace
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : sentTo ? (
+                  <div className="space-y-3.5">
+                    <div className="flex items-start gap-2.5">
+                      <div className="mt-0.5 p-2 rounded-lg bg-[var(--lp-surface-muted)] text-[var(--lp-ink)] shrink-0">
+                        <Mail className="w-4 h-4" aria-hidden="true" />
+                      </div>
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="text-sm font-semibold text-[var(--lp-ink)]">
+                          Check your inbox
+                        </p>
+                        <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
+                          We sent a sign-in link and 6-digit code to{" "}
+                          <span className="text-[var(--lp-ink)] font-medium break-all">
+                            {sentTo}
+                          </span>
+                          . Both expire in 30 minutes.
+                        </p>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleVerifyCode} className="space-y-2.5">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        autoFocus
+                        value={code}
+                        onChange={(e) => {
+                          setCode(
+                            e.target.value.replace(/\D/g, "").slice(0, 6),
+                          );
+                          if (error) setError(null);
+                        }}
+                        placeholder="Enter 6-digit code"
+                        aria-label="6-digit sign-in code"
+                        className={`lp-input ${
+                          code ? "font-mono tracking-[0.25em] text-center" : ""
+                        }`}
+                      />
+
+                      {error && (
+                        <p className="text-xs text-red-600 dark:text-red-400">
+                          {error}
+                        </p>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={verifying || code.length !== 6}
+                        className="lp-btn-primary w-full"
+                      >
+                        {verifying ? "Signing in..." : "Sign in"}
+                      </button>
+                    </form>
+
+                    <div className="flex items-center gap-4 text-xs text-[var(--lp-ink-muted)]">
+                      <button
+                        type="button"
+                        disabled={loading || verifying}
+                        onClick={() => void sendLink(sentTo, true)}
+                        className="hover:text-[var(--lp-ink)] underline underline-offset-2 disabled:opacity-40 cursor-pointer"
+                      >
+                        {loading
+                          ? "Sending..."
+                          : resent
+                            ? "Sent again"
+                            : "Resend email"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={verifying}
+                        onClick={() => {
+                          setSentTo(null);
+                          setCode("");
+                          setError(null);
+                          setResent(false);
+                        }}
+                        className="hover:text-[var(--lp-ink)] underline underline-offset-2 disabled:opacity-40 cursor-pointer"
+                      >
+                        Use a different email
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSubmit} className="space-y-2.5">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        ref={emailInputRef}
+                        type="email"
+                        value={email}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (error) setError(null);
+                        }}
+                        placeholder="you@domain.com"
+                        aria-label="Work or personal email"
+                        autoComplete="email"
+                        required
+                        className="lp-input flex-1 min-w-0"
+                      />
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="lp-btn-primary shrink-0"
+                      >
+                        {loading ? "Sending..." : "Start free"}
+                        {!loading && (
+                          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+
+                    {error && (
+                      <p className="text-xs text-red-600 dark:text-red-400">
+                        {error}
+                      </p>
+                    )}
+
+                    <p className="text-xs text-[var(--lp-ink-faint)] leading-relaxed">
+                      Free for 1 project · No credit card. Sign up now and
+                      connect your local agent whenever you&apos;re at your
+                      laptop.
+                    </p>
+                  </form>
+                )}
+              </div>
+
+              {/* Secondary actions & compatibility strip */}
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
                 <button
-                  key={item.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setScene(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-mono transition-colors whitespace-nowrap cursor-pointer ${
-                    active
-                      ? "bg-white text-[#0a0a0c] font-medium"
-                      : "text-white/80 hover:text-white"
-                  }`}
+                  onClick={scrollToDemoAndPlay}
+                  className="inline-flex items-center gap-2 font-medium text-[var(--lp-ink)] hover:opacity-75 transition-opacity cursor-pointer"
                 >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      active ? "bg-[#0a0a0c]" : "bg-white/40"
-                    }`}
-                  />
-                  {item.label}
+                  <span className="w-6 h-6 rounded-full border border-[var(--lp-hairline-strong)] bg-[var(--lp-surface)] inline-flex items-center justify-center">
+                    <Play
+                      className="w-3 h-3 ml-0.5 fill-current"
+                      aria-hidden="true"
+                    />
+                  </span>
+                  Watch 1:42 walkthrough
                 </button>
-              );
-            })}
+                <a
+                  href={HOW_IT_WORKS_PATH}
+                  onClick={handleHowItWorksClick}
+                  className="inline-flex items-center gap-1 text-[var(--lp-ink-muted)] hover:text-[var(--lp-ink)] transition-colors"
+                >
+                  How it works
+                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+              </div>
+
+              <p className="font-mono text-[11px] text-[var(--lp-ink-faint)] leading-relaxed">
+                Bring your own agent: Claude Code · Codex · Gemini · OpenCode ·
+                Antigravity · T3
+              </p>
+            </div>
+
+            {/* Right column: Interactive declare workspace preview */}
+            <div className="lg:col-span-7 lp-rise lp-rise-delay-1">
+              <LandingHeroCanvas scene={scene} onSelectScene={setScene} />
+            </div>
           </div>
         </div>
       </header>
 
-      {/* ── 2. Straight Into Real Product Proof: Walkthrough + Instant Start ── */}
+      {/* ── 2. Product Walkthrough Video ── */}
       <section
-        aria-label="Product walkthrough and workspace sign-in"
-        className="w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 py-16 sm:py-24"
+        id="demo"
+        aria-label="Product walkthrough video"
+        className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 border-b border-[var(--lp-hairline)]"
       >
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-          {/* Explainer Video Proof */}
-          <div id="demo" className="lg:col-span-7 space-y-4">
-            <div className="flex items-baseline justify-between gap-4">
-              <div>
-                <p className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
-                  Product walkthrough
-                </p>
-                <h2 className="lp-editorial text-2xl sm:text-3xl font-semibold tracking-tight mt-1">
-                  See how initiative flips from you to the agent.
-                </h2>
-              </div>
-              <span className="hidden sm:inline text-xs font-mono tabular-nums text-[var(--lp-ink-faint)] shrink-0">
-                1:42
-              </span>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+          <div className="lg:col-span-4 space-y-4">
+            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
+              Walkthrough · 1:42
+            </p>
+            <h2 className="lp-heading text-2xl sm:text-3xl font-bold tracking-tight text-[var(--lp-ink)] leading-[1.12]">
+              From 26 noisy chat tabs to one calm control plane.
+            </h2>
+            <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--lp-ink-muted)]">
+              Across multiple projects, flat chat lists collapse under context
+              switching. Watch how initiative flips onto your agent while you
+              only come back for real decisions.
+            </p>
+            <div className="flex flex-wrap items-center gap-4 pt-1 text-sm">
+              <a
+                href={BLOG_PATH}
+                onClick={handleBlogClick}
+                className="inline-flex items-center gap-1 font-medium text-[var(--lp-ink)] hover:opacity-75 transition-opacity"
+              >
+                Read the blog post
+                <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+              </a>
+              <a
+                href={HOW_IT_WORKS_PATH}
+                onClick={handleHowItWorksClick}
+                className="inline-flex items-center gap-1 text-[var(--lp-ink-muted)] hover:text-[var(--lp-ink)] transition-colors"
+              >
+                Architecture &amp; CLI
+                <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+              </a>
             </div>
+          </div>
 
-            <div className="relative -mx-5 sm:mx-0 aspect-video rounded-none sm:rounded-2xl overflow-hidden border-y sm:border border-[var(--lp-hairline)] bg-[#f6f5f1] dark:bg-[#0a0a0c] shadow-sm">
+          <div className="lg:col-span-8 space-y-2.5">
+            <div className="relative aspect-video rounded-xl sm:rounded-2xl overflow-hidden border border-[var(--lp-hairline-strong)] bg-[var(--lp-surface)] shadow-sm">
               <video
                 key={theme}
                 ref={videoRef}
@@ -800,390 +688,132 @@ export const LoginView = ({
                   type="button"
                   onClick={startExplainerVideo}
                   aria-label="Play declare explainer video"
-                  className="group absolute inset-0 flex items-center justify-center bg-black/15 dark:bg-black/25 hover:bg-black/25 dark:hover:bg-black/35 transition-colors cursor-pointer"
+                  className="group absolute inset-0 flex items-center justify-center bg-black/10 dark:bg-black/25 hover:bg-black/20 dark:hover:bg-black/35 transition-colors cursor-pointer"
                 >
-                  <span className="w-16 h-16 rounded-full bg-white/95 text-[#0a0a0c] shadow-lg flex items-center justify-center group-hover:scale-105 transition-transform">
+                  <span className="w-15 h-15 sm:w-16 sm:h-16 rounded-full bg-[#111113] text-white dark:bg-[#f4f3ef] dark:text-[#111113] shadow-lg flex items-center justify-center group-hover:scale-105 transition-transform">
                     <Play className="w-6 h-6 ml-0.5 fill-current" />
                   </span>
                 </button>
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-3 sm:hidden">
-              <span className="text-xs font-mono tabular-nums text-[var(--lp-ink-faint)]">
-                1:42
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-mono text-xs text-[var(--lp-ink-faint)] tabular-nums">
+                1:42 · narrated walkthrough
               </span>
               <button
                 type="button"
                 onClick={openExplainerFullscreen}
                 aria-label="Watch explainer video fullscreen"
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] text-xs font-mono text-[var(--lp-ink)] hover:border-[var(--lp-ink-faint)] transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--lp-hairline-strong)] bg-[var(--lp-surface)] text-xs font-mono text-[var(--lp-ink)] hover:bg-[var(--lp-surface-hover)] transition-colors cursor-pointer shrink-0"
               >
-                <Maximize2 className="w-3.5 h-3.5" />
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
                 Fullscreen
               </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <p className="text-sm text-[var(--lp-ink-muted)] max-w-[54ch]">
-                Across 12 projects, a flat list of agent chat threads becomes
-                unreadable. Declare moves durable state into a living wiki and
-                condenses every update into one issue, so thread lifecycles are
-                no longer your job.
-              </p>
-              <div className="flex flex-wrap items-center gap-4">
-                <a
-                  href={BLOG_PATH}
-                  onClick={handleBlogClick}
-                  className="inline-flex items-center gap-1 text-sm font-medium text-[var(--lp-ink)] hover:opacity-70 transition-opacity whitespace-nowrap"
-                >
-                  Read the blog post
-                  <ArrowUpRight className="w-4 h-4" />
-                </a>
-                <a
-                  href={HOW_IT_WORKS_PATH}
-                  onClick={handleHowItWorksClick}
-                  className="inline-flex items-center gap-1 text-sm text-[var(--lp-ink-muted)] hover:text-[var(--lp-ink)] transition-colors whitespace-nowrap"
-                >
-                  How it works
-                  <ArrowUpRight className="w-4 h-4" />
-                </a>
-              </div>
-            </div>
-          </div>
-
-          {/* Instant Start: Agent Prompt + Hosted Workspace Sign-in */}
-          <div id="sign-in" className="lg:col-span-5 space-y-5">
-            <AgentPromptBox compact />
-
-            <div className="rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] p-5 sm:p-6 space-y-4">
-              {isAuthed && onOpenWorkspace ? (
-                <div className="space-y-4">
-                  <div className="space-y-1">
-                    <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
-                      {userEmail
-                        ? `Signed in as ${formatUserHandle(userEmail)}`
-                        : "You're signed in"}
-                    </h3>
-                    <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
-                      Jump back into your active projects, living wiki, and
-                      assigned issues.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenWorkspace}
-                    className="lp-surface-pill w-full"
-                  >
-                    Open workspace
-                  </button>
-                </div>
-              ) : (
-                <>
-              {!sentTo && (
-                <div className="space-y-1">
-                  <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
-                    Use the free hosted workspace
-                  </h3>
-                  <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
-                    Optional · $0 for 1 project, no card, magic-link sign-in ·
-                    or self-host free under MIT.
-                  </p>
-                </div>
-              )}
-
-              {sentTo ? (
-                <div className="space-y-4">
-                  <div className="flex items-start gap-3">
-                    <div className="mt-0.5 p-2 rounded-full bg-neutral-100 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 shrink-0">
-                      <Mail className="w-4 h-4" />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-[var(--lp-ink)]">
-                        Check your inbox
-                      </p>
-                      <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                        We sent a sign-in link and 6-digit code to{" "}
-                        <span className="text-[var(--lp-ink)] font-medium">
-                          {sentTo}
-                        </span>
-                        . Both expire in 30 minutes.
-                      </p>
-                    </div>
-                  </div>
-
-                  <form onSubmit={handleVerifyCode} className="space-y-3">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      autoFocus
-                      value={code}
-                      onChange={(e) => {
-                        setCode(e.target.value.replace(/\D/g, "").slice(0, 6));
-                        if (error) setError(null);
-                      }}
-                      placeholder="Enter 6-digit code"
-                      aria-label="6-digit sign-in code"
-                      className={`w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#141418] border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white transition-colors ${
-                        code ? "font-mono tracking-[0.25em] text-center" : ""
-                      }`}
-                    />
-
-                    {error && (
-                      <p className="text-xs text-red-600 dark:text-red-400">
-                        {error}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={verifying || code.length !== 6}
-                      className="lp-surface-pill w-full"
-                    >
-                      {verifying ? "Signing in..." : "Sign in"}
-                    </button>
-                  </form>
-
-                  <div className="flex items-center gap-4 text-xs text-[var(--lp-ink-muted)] pt-1">
-                    <button
-                      type="button"
-                      disabled={loading || verifying}
-                      onClick={() => void sendLink(sentTo, true)}
-                      className="hover:text-[var(--lp-ink)] underline underline-offset-2 disabled:opacity-40 cursor-pointer"
-                    >
-                      {loading
-                        ? "Sending..."
-                        : resent
-                          ? "Sent again"
-                          : "Resend email"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={verifying}
-                      onClick={() => {
-                        setSentTo(null);
-                        setCode("");
-                        setError(null);
-                        setResent(false);
-                      }}
-                      className="hover:text-[var(--lp-ink)] underline underline-offset-2 disabled:opacity-40 cursor-pointer"
-                    >
-                      Use a different email
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <form onSubmit={handleSubmit} className="space-y-3">
-                  <input
-                    ref={emailInputRef}
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@domain.com"
-                    autoComplete="email"
-                    required
-                    className="w-full h-11 px-3.5 text-sm bg-white dark:bg-[#141418] border border-neutral-200 dark:border-neutral-800 rounded-xl focus:outline-none focus:border-black dark:focus:border-white transition-colors"
-                  />
-
-                  {error && (
-                    <p className="text-xs text-red-600 dark:text-red-400">
-                      {error}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={loading || !email.trim()}
-                    className="lp-surface-pill w-full"
-                  >
-                    {loading ? "Sending..." : "Continue free with email"}
-                  </button>
-                </form>
-              )}
-                </>
-              )}
             </div>
           </div>
         </div>
       </section>
 
-      {/* ── 3. Full-Bleed Expanding Vertical Pillar Columns ── */}
-      <section aria-label="Core capabilities" className="w-full pt-4 pb-16 sm:pb-24">
-        <div className="w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-8 sm:pb-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-          <div>
-            <p className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)] mb-3">
-              From chat sidebars to desired state
+      {/* ── 3. Four Architectural Pillars ── */}
+      <section
+        aria-label="Core capabilities"
+        className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 border-b border-[var(--lp-hairline)]"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 sm:pb-10">
+          <div className="space-y-2 max-w-[540px]">
+            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
+              Built for multi-project builders
             </p>
-            <h2 className="lp-editorial text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.04]">
-              <span className="block">Stop managing threads.</span>
-              <span className="block text-[var(--lp-ink-muted)]">
-                Come back to decisions.
-              </span>
+            <h2 className="lp-heading text-2xl sm:text-4xl font-bold tracking-tight text-[var(--lp-ink)] leading-[1.08]">
+              Desired state replaces endless prompt threads.
             </h2>
           </div>
 
           <a
             href={BLOG_PATH}
             onClick={handleBlogClick}
-            className="group max-w-md rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] px-5 py-4 flex items-start justify-between gap-4 hover:border-[var(--lp-ink-faint)] transition-colors"
+            className="group max-w-md rounded-xl border border-[var(--lp-hairline)] bg-[var(--lp-surface)] px-4 py-3.5 flex items-start justify-between gap-3 hover:border-[var(--lp-hairline-strong)] transition-colors"
           >
             <div className="space-y-1">
-              <p className="text-[11px] font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
-                Main blog post · 3 min read
+              <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--lp-ink-faint)]">
+                Backstory · 3 min read
               </p>
               <p className="text-sm font-semibold tracking-tight text-[var(--lp-ink)]">
                 Why I stopped managing agent chat threads
               </p>
               <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
-                From manual fixes and 12-hour automation threads across 12
-                projects to flipping initiative onto the agent.
+                How running 12 projects led to flipping initiative from human to
+                agent.
               </p>
             </div>
-            <ArrowUpRight className="w-4 h-4 shrink-0 mt-1 text-[var(--lp-ink-muted)] group-hover:text-[var(--lp-ink)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+            <ArrowUpRight
+              className="w-4 h-4 shrink-0 mt-1 text-[var(--lp-ink-faint)] group-hover:text-[var(--lp-ink)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              aria-hidden="true"
+            />
           </a>
         </div>
 
-        <div className="lp-pillar-row">
-          <article className="lp-pillar-col" data-tone="0">
-            <div className="lp-halftone" aria-hidden="true" />
-            <div className="lp-grain" aria-hidden="true" />
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <span className="lp-display text-3xl sm:text-4xl font-extrabold opacity-45">
-                01
-              </span>
-              <span className="w-9 h-9 rounded-full border border-[var(--lp-hairline)] flex items-center justify-center opacity-80">
-                <FileText className="w-4 h-4" />
-              </span>
-            </div>
-
-            <div className="relative z-10 my-5">
-              <PillarDiagramWiki />
-            </div>
-
-            <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  Living project wiki
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {CAPABILITIES.map((item) => (
+            <article
+              key={item.num}
+              className="rounded-xl border border-[var(--lp-hairline)] bg-[var(--lp-surface)] p-5 flex flex-col justify-between gap-4"
+            >
+              <div className="space-y-3">
+                <span className="inline-block font-mono text-xs font-medium text-[var(--lp-ink-faint)]">
+                  {item.num}
+                </span>
+                <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
+                  {item.title}
                 </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
+                <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
+                  {item.body}
+                </p>
               </div>
-              <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Declare rules, goals, constraints, and live Safescript metrics
-                in one versioned wiki. Throw in new ideas as plain text and your
-                agent updates the wiki and opens the work.
-              </p>
-            </div>
-          </article>
-
-          <article className="lp-pillar-col" data-tone="1">
-            <div className="lp-halftone" aria-hidden="true" />
-            <div className="lp-grain" aria-hidden="true" />
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <span className="lp-display text-3xl sm:text-4xl font-extrabold opacity-45">
-                02
-              </span>
-              <span className="w-9 h-9 rounded-full border border-[var(--lp-hairline)] flex items-center justify-center opacity-80">
-                <GitPullRequest className="w-4 h-4" />
-              </span>
-            </div>
-
-            <div className="relative z-10 my-5">
-              <PillarDiagramIssues />
-            </div>
-
-            <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  One-message issues
-                </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
-              </div>
-              <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Chats assume you remember 12 hours of scroll. Issues condense
-                the full context into one message by default, making context
-                switching across projects fast and clear.
-              </p>
-            </div>
-          </article>
-
-          <article className="lp-pillar-col" data-tone="2">
-            <div className="lp-halftone" aria-hidden="true" />
-            <div className="lp-grain" aria-hidden="true" />
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <span className="lp-display text-3xl sm:text-4xl font-extrabold opacity-45">
-                03
-              </span>
-              <span className="w-9 h-9 rounded-full border border-[var(--lp-hairline)] flex items-center justify-center opacity-80">
-                <Cpu className="w-4 h-4" />
-              </span>
-            </div>
-
-            <div className="relative z-10 my-5">
-              <PillarDiagramParallel />
-            </div>
-
-            <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  No thread lifecycle
-                </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
-              </div>
-              <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Your agent wakes on webhooks and schedules, coordinates parallel
-                subagents with TTL locks, and creates, forks, or archives its
-                own threads automatically.
-              </p>
-            </div>
-          </article>
-
-          <article className="lp-pillar-col" data-tone="3">
-            <div className="lp-halftone" aria-hidden="true" />
-            <div className="lp-grain" aria-hidden="true" />
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <span className="lp-display text-3xl sm:text-4xl font-extrabold opacity-45">
-                04
-              </span>
-              <span className="w-9 h-9 rounded-full border border-[var(--lp-hairline)] flex items-center justify-center opacity-80">
-                <ShieldCheck className="w-4 h-4" />
-              </span>
-            </div>
-
-            <div className="relative z-10 my-5">
-              <PillarDiagramVault />
-            </div>
-
-            <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  Human as a resource
-                </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
-              </div>
-              <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                Keep secrets host-scoped in an encrypted Vault. Deep dive or
-                pair program outside whenever you want, while maintenance and
-                rule checks stay handled until a real decision needs you.
-              </p>
-            </div>
-          </article>
+            </article>
+          ))}
         </div>
       </section>
 
-      {/* ── 4. Harmonized Pricing Section ── */}
+      {/* ── 4. Secondary Developer Path: Hand Your Agent the Quickstart ── */}
+      <section
+        aria-label="Agent quickstart"
+        className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 border-b border-[var(--lp-hairline)]"
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-center">
+          <div className="lg:col-span-5 space-y-2">
+            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
+              Connect in 60 seconds
+            </p>
+            <h2 className="lp-heading text-xl sm:text-2xl font-bold tracking-tight text-[var(--lp-ink)]">
+              Or hand your coding agent the quickstart.
+            </h2>
+            <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
+              Once you create your workspace, paste this prompt into Claude
+              Code, Codex, Gemini, OpenCode, or Antigravity to wire up the CLI
+              and live wake stream automatically.
+            </p>
+          </div>
+          <div className="lg:col-span-7">
+            <AgentPromptBox />
+          </div>
+        </div>
+      </section>
+
+      {/* ── 5. Pricing ── */}
       <section
         id="pricing"
         aria-label="Pricing"
-        className="w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-20 sm:pb-28"
+        className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20"
       >
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-8 sm:pb-10">
-          <div>
-            <p className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)] mb-2">
+          <div className="space-y-2">
+            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
               Infra-only pricing
             </p>
-            <h2 className="lp-editorial text-3xl sm:text-4xl font-semibold tracking-tight">
-              Bring your own agent. Pay only for optional hosting.
+            <h2 className="lp-heading text-2xl sm:text-4xl font-bold tracking-tight text-[var(--lp-ink)]">
+              Bring your own agent. Pay only for hosting.
             </h2>
           </div>
           <p className="text-sm text-[var(--lp-ink-muted)]">
@@ -1195,104 +825,105 @@ export const LoginView = ({
             >
               Open source (MIT)
             </a>{" "}
-            and unlimited when self-hosted.
+            — unlimited when self-hosted.
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {DECLARE_PLANS.map((plan) => (
-            <div
-              key={plan.id}
-              className="rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] p-6 sm:p-8 flex flex-col justify-between gap-6"
-            >
-              <div className="space-y-4">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="lp-editorial text-2xl font-semibold tracking-tight">
-                    {plan.name}
-                  </span>
-                  <span className="lp-display text-3xl sm:text-4xl font-extrabold tabular-nums">
-                    ${plan.priceMonthlyUsd}
-                    <span className="text-sm font-normal font-mono text-[var(--lp-ink-faint)] ml-1">
-                      /mo
+          {DECLARE_PLANS.map((plan) => {
+            const isPro = plan.priceMonthlyUsd > 0;
+            return (
+              <div
+                key={plan.id}
+                className={`rounded-2xl bg-[var(--lp-surface)] p-6 sm:p-7 flex flex-col justify-between gap-6 border ${
+                  isPro
+                    ? "border-[var(--lp-ink)] shadow-sm"
+                    : "border-[var(--lp-hairline)]"
+                }`}
+              >
+                <div className="space-y-4">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl font-semibold tracking-tight text-[var(--lp-ink)]">
+                        {plan.name}
+                      </span>
+                      {isPro && (
+                        <span className="px-2 py-0.5 rounded-full font-mono text-[10px] uppercase tracking-wider bg-[var(--lp-surface-muted)] text-[var(--lp-ink-muted)]">
+                          Multi-project
+                        </span>
+                      )}
+                    </div>
+                    <span className="lp-heading text-3xl sm:text-4xl font-bold tabular-nums text-[var(--lp-ink)]">
+                      ${plan.priceMonthlyUsd}
+                      <span className="text-xs font-normal font-mono text-[var(--lp-ink-faint)] ml-1">
+                        /mo
+                      </span>
                     </span>
-                  </span>
+                  </div>
+
+                  <p className="font-mono text-xs text-[var(--lp-ink-faint)] tabular-nums">
+                    {plan.maxActiveProjects === null
+                      ? "Unlimited active projects · collaborators"
+                      : `${plan.maxActiveProjects} active project · BYO agent`}
+                  </p>
+
+                  <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
+                    {plan.tagline}
+                  </p>
+
+                  <ul className="space-y-2 pt-3 border-t border-[var(--lp-hairline)]">
+                    {plan.highlights.map((item) => (
+                      <li
+                        key={item}
+                        className="flex items-start gap-2.5 text-sm text-[var(--lp-ink-muted)]"
+                      >
+                        <Check
+                          className="w-4 h-4 text-[var(--lp-ink)] shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
 
-                <p className="text-xs font-mono text-[var(--lp-ink-faint)] tabular-nums">
-                  {plan.maxActiveProjects === null
-                    ? "Unlimited active projects · collaborators"
-                    : `${plan.maxActiveProjects} active project · BYO agent`}
-                </p>
-
-                <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
-                  {plan.tagline}
-                </p>
-
-                <ul className="space-y-2 pt-2 border-t border-[var(--lp-hairline)]">
-                  {plan.highlights.map((item) => (
-                    <li
-                      key={item}
-                      className="flex items-start gap-2.5 text-sm text-[var(--lp-ink-muted)]"
-                    >
-                      <Check className="w-4 h-4 text-[var(--lp-ink)] shrink-0 mt-0.5" />
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
+                <div>
+                  <button
+                    type="button"
+                    onClick={handlePrimaryAction}
+                    className={
+                      isPro ? "lp-btn-primary w-full sm:w-auto" : "lp-btn-secondary w-full sm:w-auto"
+                    }
+                  >
+                    {isAuthed
+                      ? "Open workspace"
+                      : isPro
+                        ? "Get started with Pro"
+                        : "Start free"}
+                  </button>
+                </div>
               </div>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={handlePrimaryAction}
-                  className="lp-surface-pill"
-                >
-                  {isAuthed
-                    ? "Open workspace"
-                    : plan.priceMonthlyUsd === 0
-                      ? "Start free with email"
-                      : "Get started with Pro"}
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
-      {/* ── 5. Monumental Torn-Edge Editorial Footer ── */}
-      <footer className="lp-footer">
-        {/* Jagged / torn-edge SVG ridge matching the section background above */}
-        <svg
-          viewBox="0 0 1440 36"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-          className="block w-full h-6 sm:h-9"
-        >
-          <path
-            d="M0,0 L1440,0 L1440,14 L1392,26 L1340,12 L1278,30 L1214,16 L1156,28 L1088,10 L1022,27 L954,15 L888,31 L820,13 L752,29 L684,14 L616,28 L548,11 L482,30 L414,15 L346,27 L278,12 L212,29 L144,14 L72,27 L0,14 Z"
-            fill="var(--lp-paper)"
-          />
-        </svg>
-
-        <div className="w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pt-12 sm:pt-16 pb-8">
+      {/* ── 6. Quiet Architectural Footer ── */}
+      <footer className="mt-auto border-t border-[var(--lp-hairline)] bg-[var(--lp-surface)]/55">
+        <div className="w-full max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-14">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-8">
-            {/* Left tagline + CTA */}
-            <div className="lg:col-span-5 space-y-5">
-              <div className="inline-flex items-center gap-2.5">
+            <div className="lg:col-span-5 space-y-4">
+              <div className="inline-flex items-center gap-2">
                 <DeclareMark
-                  className="w-7 h-7 text-[var(--lp-ink)]"
-                  {...{
-                    style: {
-                      "--mark-fg": theme === "dark" ? "#06070a" : "#ffffff",
-                    } as React.CSSProperties,
-                  }}
+                  className="w-6 h-6 text-[var(--lp-ink)]"
+                  style={{ "--mark-fg": markFg } as React.CSSProperties}
                 />
-                <span className="text-lg font-semibold tracking-tight">
+                <span className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
                   declare
                 </span>
               </div>
 
-              <p className="lp-editorial text-2xl sm:text-3xl font-semibold tracking-tight leading-[1.15] max-w-[22ch]">
+              <p className="lp-heading text-xl sm:text-2xl font-semibold tracking-tight leading-[1.2] text-[var(--lp-ink)] max-w-[26ch]">
                 Initiative flips to the agent. You come back to decisions.
               </p>
 
@@ -1300,29 +931,19 @@ export const LoginView = ({
                 <button
                   type="button"
                   onClick={handlePrimaryAction}
-                  className="lp-surface-pill"
+                  className="lp-btn-primary"
                 >
-                  {primaryCtaLabel}
+                  {isAuthed ? "Open workspace" : "Start free"}
                 </button>
               </div>
             </div>
 
-            {/* Right 3-column structured navigation */}
             <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-8 text-sm">
               <div className="space-y-3">
-                <h3 className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
+                <h3 className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
                   Product
                 </h3>
-                <ul className="space-y-2.5 text-[var(--lp-ink-muted)]">
-                  <li>
-                    <a
-                      href={BLOG_PATH}
-                      onClick={handleBlogClick}
-                      className="hover:text-[var(--lp-ink)] transition-colors"
-                    >
-                      Blog
-                    </a>
-                  </li>
+                <ul className="space-y-2 text-[var(--lp-ink-muted)]">
                   <li>
                     <a
                       href={HOW_IT_WORKS_PATH}
@@ -1330,6 +951,15 @@ export const LoginView = ({
                       className="hover:text-[var(--lp-ink)] transition-colors"
                     >
                       How it works
+                    </a>
+                  </li>
+                  <li>
+                    <a
+                      href={BLOG_PATH}
+                      onClick={handleBlogClick}
+                      className="hover:text-[var(--lp-ink)] transition-colors"
+                    >
+                      Blog
                     </a>
                   </li>
                   <li>
@@ -1360,10 +990,10 @@ export const LoginView = ({
               </div>
 
               <div className="space-y-3">
-                <h3 className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
+                <h3 className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
                   For Agents
                 </h3>
-                <ul className="space-y-2.5 text-[var(--lp-ink-muted)]">
+                <ul className="space-y-2 text-[var(--lp-ink-muted)]">
                   <li>
                     <a
                       href="/cli/SKILL.md"
@@ -1398,10 +1028,10 @@ export const LoginView = ({
               </div>
 
               <div className="space-y-3">
-                <h3 className="text-xs font-mono uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
+                <h3 className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--lp-ink-faint)]">
                   Open Source
                 </h3>
-                <ul className="space-y-2.5 text-[var(--lp-ink-muted)]">
+                <ul className="space-y-2 text-[var(--lp-ink-muted)]">
                   <li>
                     <a
                       href="https://github.com/uriva/declare"
@@ -1437,19 +1067,66 @@ export const LoginView = ({
             </div>
           </div>
 
-          <div className="mt-12 pt-6 border-t border-[var(--lp-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#5c5852] dark:text-neutral-400">
+          <div className="mt-10 pt-6 border-t border-[var(--lp-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[var(--lp-ink-faint)]">
             <p>© 2026 declare · Open source under MIT</p>
-            <p className="font-mono">
-              Goals · Constraints · Strategy · Issues
-            </p>
+            <p className="font-mono">Goals · Constraints · Strategy · Issues</p>
           </div>
         </div>
-
-        {/* Halftone-dot horizon + giant condensed watermark */}
-        <div className="lp-footer-halftone" aria-hidden="true">
-          <div className="lp-footer-watermark">DECLARE</div>
-        </div>
       </footer>
+
+      {/* ── In-Page Fullscreen Lightbox Fallback (Mobile WebViews / Restricted Browsers) ── */}
+      {fullscreenModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Explainer video fullscreen player"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              closeFullscreenModal();
+            }
+          }}
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-xs flex flex-col items-center justify-center p-3 sm:p-6"
+        >
+          <div className="w-full max-w-5xl flex items-center justify-between gap-4 pb-3 text-white">
+            <span className="font-mono text-xs text-white/75">
+              declare · 1:42 walkthrough
+            </span>
+            <button
+              type="button"
+              onClick={closeFullscreenModal}
+              aria-label="Close fullscreen video"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-white/12 hover:bg-white/20 text-white text-sm font-medium border border-white/20 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+              Close
+            </button>
+          </div>
+
+          <div className="w-full max-w-5xl aspect-video rounded-xl overflow-hidden bg-black border border-white/15">
+            <video
+              key={`modal-${theme}`}
+              ref={modalVideoRef}
+              src={explainerVideoSrc}
+              poster={explainerPosterSrc}
+              controls
+              playsInline
+              autoPlay
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                if (modalInitialTime > 0) {
+                  try {
+                    e.currentTarget.currentTime = modalInitialTime;
+                  } catch {
+                    // Ignore seek errors
+                  }
+                }
+              }}
+              onPlay={handleExplainerPlay}
+              className="w-full h-full object-contain block"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
