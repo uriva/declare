@@ -3,8 +3,10 @@ import worker from "../worker/index";
 import type { Env } from "../worker/types";
 import {
   claimProjectWatcher,
+  listConnectedAgentWatchers,
   releaseProjectWatcher,
   WATCHER_ONLINE_TTL_MS,
+  WATCHER_RECONNECT_COOLDOWN_MS,
 } from "../worker/lib/controlPlane";
 import { sha256Hex } from "../worker/lib/crypto";
 import { trackEvent } from "../src/lib/analytics";
@@ -258,7 +260,7 @@ describe("agent_connected deduplication & funnel analytics", () => {
     vi.restoreAllMocks();
   });
 
-  it("claimProjectWatcher sets isNewConnection only on initial connect, takeover, expiry, or post-release reconnect", async () => {
+  it("claimProjectWatcher distinguishes transient reconnects from new watcher sessions", async () => {
     const { db } = await createFunnelMockD1();
     const t0 = 1_700_000_000_000;
 
@@ -283,7 +285,7 @@ describe("agent_connected deduplication & funnel analytics", () => {
     expect(renew.isNewConnection).toBe(false);
     expect(renew.state.connectedAt).toBe(t0);
 
-    // 3. Another watcher rejected without takeover -> claimed false, isNewConnection false
+    // 3. Another watcher rejected without takeover while lease is active
     const blocked = await claimProjectWatcher(db, {
       projectId: "prj_1",
       watcherId: "host-b-prj_1",
@@ -294,39 +296,68 @@ describe("agent_connected deduplication & funnel analytics", () => {
     expect(blocked.isNewConnection).toBe(false);
 
     // 4. Another watcher taking over -> new connection
+    const tTakeover = t0 + 15_000;
     const takeover = await claimProjectWatcher(db, {
       projectId: "prj_1",
       watcherId: "host-b-prj_1",
       label: "desktop",
       takeover: true,
-      now: t0 + 15_000,
+      now: tTakeover,
     });
     expect(takeover.claimed).toBe(true);
     expect(takeover.isNewConnection).toBe(true);
+    expect(takeover.state.connectedAt).toBe(tTakeover);
 
-    // 5. Same watcher reconnecting after lease expired -> new connection
-    const afterExpiry = await claimProjectWatcher(db, {
+    // 5. Same watcher reconnecting after brief drop/backoff past WATCHER_ONLINE_TTL_MS
+    //    but within WATCHER_RECONNECT_COOLDOWN_MS -> NOT a new connection
+    const tShortDrop = tTakeover + WATCHER_ONLINE_TTL_MS + 1_000;
+    expect(await listConnectedAgentWatchers(db, "prj_1", tShortDrop)).toHaveLength(0);
+    const afterShortDrop = await claimProjectWatcher(db, {
       projectId: "prj_1",
       watcherId: "host-b-prj_1",
       label: "desktop",
-      now: t0 + 15_000 + WATCHER_ONLINE_TTL_MS + 1_000,
+      now: tShortDrop,
     });
-    expect(afterExpiry.claimed).toBe(true);
-    expect(afterExpiry.isNewConnection).toBe(true);
+    expect(afterShortDrop.claimed).toBe(true);
+    expect(afterShortDrop.isNewConnection).toBe(false);
+    expect(afterShortDrop.state.connectedAt).toBe(tTakeover);
 
-    // 6. Explicit release followed by reconnect -> new connection
-    expect(await releaseProjectWatcher(db, "prj_1", "host-b-prj_1")).toBe(true);
+    // 6. Same watcher reconnecting after full reconnect cooldown elapsed -> new connection
+    const tAfterCooldown = tShortDrop + WATCHER_RECONNECT_COOLDOWN_MS + 1_000;
+    const afterCooldown = await claimProjectWatcher(db, {
+      projectId: "prj_1",
+      watcherId: "host-b-prj_1",
+      label: "desktop",
+      now: tAfterCooldown,
+    });
+    expect(afterCooldown.claimed).toBe(true);
+    expect(afterCooldown.isNewConnection).toBe(true);
+    expect(afterCooldown.state.connectedAt).toBe(tAfterCooldown);
+
+    // 7. A different watcher claiming after WATCHER_ONLINE_TTL_MS without --takeover -> new connection
+    const tOtherClaim = tAfterCooldown + WATCHER_ONLINE_TTL_MS + 1_000;
+    const otherAfterOnlineTtl = await claimProjectWatcher(db, {
+      projectId: "prj_1",
+      watcherId: "host-c-prj_1",
+      label: "workstation",
+      now: tOtherClaim,
+    });
+    expect(otherAfterOnlineTtl.claimed).toBe(true);
+    expect(otherAfterOnlineTtl.isNewConnection).toBe(true);
+
+    // 8. Explicit release followed immediately by reconnect -> new connection
+    expect(await releaseProjectWatcher(db, "prj_1", "host-c-prj_1")).toBe(true);
     const afterRelease = await claimProjectWatcher(db, {
       projectId: "prj_1",
-      watcherId: "host-b-prj_1",
-      label: "desktop",
-      now: t0 + 15_000 + WATCHER_ONLINE_TTL_MS + 2_000,
+      watcherId: "host-c-prj_1",
+      label: "workstation",
+      now: tOtherClaim + 1_000,
     });
     expect(afterRelease.claimed).toBe(true);
     expect(afterRelease.isNewConnection).toBe(true);
   });
 
-  it("SSE /events/stream emits agent_connected once per watcher session, not on reconnects", async () => {
+  it("SSE /events/stream ignores transient stream closes/aborts and only re-emits agent_connected after explicit disconnect or takeover", async () => {
     const captured: CapturedEvent[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -338,7 +369,7 @@ describe("agent_connected deduplication & funnel analytics", () => {
     });
 
     const now = Date.now();
-    const { db, sessionCookie } = await createFunnelMockD1({
+    const { db, sessionCookie, watcherStates } = await createFunnelMockD1({
       projects: [
         {
           id: "prj_1",
@@ -358,7 +389,7 @@ describe("agent_connected deduplication & funnel analytics", () => {
     const env = makeEnv(db);
     const { ctx, flush } = createExecutionCtx();
 
-    // First SSE connection by watcher-a
+    // 1. First SSE connection by watcher-a -> emits agent_connected (#1)
     const res1 = await worker.fetch(
       new Request(
         "https://declare.example.com/api/projects/prj_1/events/stream?watcherId=watcher-a&watcherLabel=laptop",
@@ -371,11 +402,17 @@ describe("agent_connected deduplication & funnel analytics", () => {
     const reader1 = res1.body!.getReader();
     await reader1.read(); // read initial `event: connected`
 
-    // Simulated 25s SSE reconnect by the SAME watcher while lease is active
+    // 2. Transient SSE stream cancel (e.g. edge reset / NAT drop before 25s window)
+    //    must NOT wipe active_watcher_id
+    await reader1.cancel();
+    expect(watcherStates.get("prj_1")?.active_watcher_id).toBe("watcher-a");
+
+    // 3. Immediate reconnect by watcher-a after transient drop -> NO duplicate agent_connected
+    const abortCtrl = new AbortController();
     const res2 = await worker.fetch(
       new Request(
         "https://declare.example.com/api/projects/prj_1/events/stream?watcherId=watcher-a&watcherLabel=laptop",
-        { headers: { Cookie: sessionCookie } },
+        { headers: { Cookie: sessionCookie }, signal: abortCtrl.signal },
       ),
       env,
       ctx,
@@ -384,10 +421,14 @@ describe("agent_connected deduplication & funnel analytics", () => {
     const reader2 = res2.body!.getReader();
     await reader2.read();
 
-    // Takeover by a different watcher DOES emit agent_connected again
+    // 4. Aborted client request must also NOT release the watcher lease
+    abortCtrl.abort();
+    await reader2.cancel();
+    expect(watcherStates.get("prj_1")?.active_watcher_id).toBe("watcher-a");
+
     const res3 = await worker.fetch(
       new Request(
-        "https://declare.example.com/api/projects/prj_1/events/stream?watcherId=watcher-b&watcherLabel=desktop&takeover=true",
+        "https://declare.example.com/api/projects/prj_1/events/stream?watcherId=watcher-a&watcherLabel=laptop",
         { headers: { Cookie: sessionCookie } },
       ),
       env,
@@ -396,13 +437,58 @@ describe("agent_connected deduplication & funnel analytics", () => {
     expect(res3.status).toBe(200);
     const reader3 = res3.body!.getReader();
     await reader3.read();
+    await reader3.cancel();
 
-    // Clean up open SSE readers
-    await Promise.all([reader1.cancel(), reader2.cancel(), reader3.cancel()]);
+    // 5. Explicit POST /events/disconnect DOES release active_watcher_id
+    const disconnectRes = await worker.fetch(
+      new Request(
+        "https://declare.example.com/api/projects/prj_1/events/disconnect",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: sessionCookie,
+          },
+          body: JSON.stringify({ watcherId: "watcher-a" }),
+        },
+      ),
+      env,
+      ctx,
+    );
+    expect(disconnectRes.status).toBe(200);
+    expect(watcherStates.get("prj_1")?.active_watcher_id).toBeNull();
+
+    // 6. Reconnect after explicit disconnect DOES emit agent_connected (#2)
+    const res4 = await worker.fetch(
+      new Request(
+        "https://declare.example.com/api/projects/prj_1/events/stream?watcherId=watcher-a&watcherLabel=laptop",
+        { headers: { Cookie: sessionCookie } },
+      ),
+      env,
+      ctx,
+    );
+    expect(res4.status).toBe(200);
+    const reader4 = res4.body!.getReader();
+    await reader4.read();
+
+    // 7. Takeover by a different watcher DOES emit agent_connected (#3)
+    const res5 = await worker.fetch(
+      new Request(
+        "https://declare.example.com/api/projects/prj_1/events/stream?watcherId=watcher-b&watcherLabel=desktop&takeover=true",
+        { headers: { Cookie: sessionCookie } },
+      ),
+      env,
+      ctx,
+    );
+    expect(res5.status).toBe(200);
+    const reader5 = res5.body!.getReader();
+    await reader5.read();
+
+    await Promise.all([reader4.cancel(), reader5.cancel()]);
     await flush();
 
     const connectedEvents = captured.filter((e) => e.event === "agent_connected");
-    expect(connectedEvents).toHaveLength(2);
+    expect(connectedEvents).toHaveLength(3);
     expect(connectedEvents[0]).toMatchObject({
       distinct_id: "alice@example.com",
       event: "agent_connected",

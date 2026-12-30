@@ -5,8 +5,17 @@ export interface AnalyticsConfig {
   posthogHost: string;
 }
 
+interface QueuedAnalyticsEvent {
+  event: string;
+  properties?: Record<string, unknown>;
+}
+
+export const MAX_PENDING_ANALYTICS_EVENTS = 50;
+
 let initialized = false;
 let lastTrackedPath: string | null = null;
+let pendingEvents: QueuedAnalyticsEvent[] = [];
+let pendingIdentity: string | null = null;
 
 const isLocalhost = (): boolean => {
   if (typeof window === "undefined") return true;
@@ -26,7 +35,16 @@ export const trackEvent = (
   event: string,
   properties?: Record<string, unknown>,
 ): void => {
-  if (!initialized || !event) return;
+  if (!event) return;
+  if (!initialized) {
+    if (pendingEvents.length < MAX_PENDING_ANALYTICS_EVENTS) {
+      pendingEvents.push({
+        event,
+        properties: properties ? { ...properties } : undefined,
+      });
+    }
+    return;
+  }
   posthog.capture(event, properties);
 };
 
@@ -41,18 +59,43 @@ export const initAnalytics = (
     capture_pageleave: true,
   });
   initialized = true;
+  if (pendingIdentity) {
+    const email = pendingIdentity;
+    pendingIdentity = null;
+    posthog.identify(email);
+  }
   trackPageview();
+  if (pendingEvents.length > 0) {
+    const queued = pendingEvents;
+    pendingEvents = [];
+    for (const item of queued) {
+      posthog.capture(item.event, item.properties);
+    }
+  }
 };
 
 export const identifyAnalyticsUser = (email: string | null | undefined): void => {
-  if (!initialized || !email) return;
+  if (!email) return;
   const normalized = email.trim().toLowerCase();
   if (!normalized) return;
+  if (!initialized) {
+    pendingIdentity = normalized;
+    return;
+  }
   posthog.identify(normalized);
 };
 
 export const resetAnalyticsUser = (): void => {
+  pendingEvents = [];
+  pendingIdentity = null;
   if (!initialized) return;
   posthog.reset();
   lastTrackedPath = null;
+};
+
+export const resetAnalyticsStateForTests = (): void => {
+  initialized = false;
+  lastTrackedPath = null;
+  pendingEvents = [];
+  pendingIdentity = null;
 };

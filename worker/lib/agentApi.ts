@@ -2421,9 +2421,12 @@ export const registerControlPlaneRoutes = (
           // Stream closed by client or runtime
           streamCancelled = true;
         } finally {
-          if (c.req.raw.signal.aborted || streamCancelled) {
-            await releaseProjectWatcher(db, projectId, watcherId).catch(() => {});
-          }
+          // Do not release the watcher lease or clear live runs/working agents
+          // on transient SSE stream close/abort: edge resets, NAT drops, and
+          // normal 25s reconnect cycles must keep active_watcher_id and live
+          // activity intact. Explicit shutdowns release and clean up live
+          // runs/agents via POST /api/projects/:id/events/disconnect;
+          // ungraceful crashes expire naturally after WATCHER_ONLINE_TTL_MS.
           try {
             controller.close();
           } catch {
@@ -2431,19 +2434,8 @@ export const registerControlPlaneRoutes = (
           }
         }
       },
-      async cancel() {
+      cancel() {
         streamCancelled = true;
-        const released = await releaseProjectWatcher(db, projectId, watcherId).catch(
-          () => false,
-        );
-        if (released) {
-          await Promise.all([
-            finishAllRunningAgentRuns(db, projectId, "Agent disconnected").catch(
-              () => {},
-            ),
-            clearWorkingAgentsOnDisconnect(db, projectId).catch(() => {}),
-          ]);
-        }
       },
     });
 

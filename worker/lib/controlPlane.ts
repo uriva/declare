@@ -1381,7 +1381,8 @@ export const advanceProjectSchedule = async (
 
 // --- Single Active Agent Watcher & Server-Side Event Cursor ---
 
-export const WATCHER_ONLINE_TTL_MS = 20_000;
+export const WATCHER_ONLINE_TTL_MS = 60_000;
+export const WATCHER_RECONNECT_COOLDOWN_MS = 30 * 60_000;
 
 export interface ProjectAgentState {
   projectId: string;
@@ -1431,6 +1432,7 @@ export const claimProjectWatcher = async (
     takeover?: boolean;
     now?: number;
     ttlMs?: number;
+    reconnectCooldownMs?: number;
   },
 ): Promise<{
   claimed: boolean;
@@ -1443,15 +1445,20 @@ export const claimProjectWatcher = async (
   const label = sanitizeAgentName(input.label, "claire");
   const now = input.now ?? Date.now();
   const ttlMs = input.ttlMs ?? WATCHER_ONLINE_TTL_MS;
+  const reconnectCooldownMs = Math.max(
+    ttlMs,
+    input.reconnectCooldownMs ?? WATCHER_RECONNECT_COOLDOWN_MS,
+  );
   const staleCutoff = now - ttlMs;
+  const sameWatcherCutoff = now - reconnectCooldownMs;
   const takeoverFlag = input.takeover ? 1 : 0;
 
   const prev = await getProjectAgentState(db, input.projectId);
-  const wasActiveSameWatcher =
+  const isSameWatcherWithinCooldown =
     prev.activeWatcherId === watcherId &&
     prev.connectedAt != null &&
     prev.lastSeenAt != null &&
-    prev.lastSeenAt >= staleCutoff;
+    prev.lastSeenAt >= sameWatcherCutoff;
 
   // Atomic SQLite CAS upsert: claims iff no active watcher, same watcher,
   // previous watcher expired (last_seen_at < staleCutoff), or takeover=true.
@@ -1485,7 +1492,7 @@ export const claimProjectWatcher = async (
       label,
       now,
       now,
-      staleCutoff,
+      sameWatcherCutoff,
       staleCutoff,
       takeoverFlag,
     )
@@ -1510,7 +1517,8 @@ export const claimProjectWatcher = async (
   const nextState = mapAgentState(casRow);
   return {
     claimed: true,
-    isNewConnection: !wasActiveSameWatcher,
+    isNewConnection:
+      !isSameWatcherWithinCooldown && nextState.connectedAt === now,
     state: nextState,
   };
 };
