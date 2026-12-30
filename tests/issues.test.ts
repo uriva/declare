@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 import type { Issue } from "../src/types";
 import {
   buildIssueTree,
+  createInitialIssueFilterState,
   DEFAULT_ISSUE_FILTER,
   deriveStarterChatTitle,
   filterAndSortIssues,
   isAssignedToOwner,
   isInUserQueue,
   isNotifiedToViewer,
+  reconcileIssueFilterState,
+  resolveDefaultIssueFilter,
+  selectIssueFilter,
   sortSubIssues,
 } from "../src/lib/issues";
 
@@ -243,5 +247,57 @@ describe("issues filtering and sorting", () => {
     const derived = deriveStarterChatTitle(longLine);
     expect(derived.length).toBeLessThanOrEqual(80);
     expect(derived.endsWith("…")).toBe(true);
+  });
+
+  it("auto-selects 'open' when mineCount === 0 and open issues exist, while preserving explicit user selection", () => {
+    expect(resolveDefaultIssueFilter({ mineCount: 0, openCount: 2 })).toBe("open");
+    expect(resolveDefaultIssueFilter({ mineCount: 1, openCount: 3 })).toBe("mine");
+    expect(resolveDefaultIssueFilter({ mineCount: 0, openCount: 0 })).toBe("mine");
+
+    // Initial state when agent has open issues and user has none
+    const agentOnlyInitial = createInitialIssueFilterState({
+      mineCount: 0,
+      openCount: 2,
+    });
+    expect(agentOnlyInitial).toEqual({
+      filter: "open",
+      isUserSelected: false,
+    });
+
+    // Hydrating from empty issues -> agent open issues auto-switches to 'open'
+    const emptyInitial = createInitialIssueFilterState({
+      mineCount: 0,
+      openCount: 0,
+    });
+    expect(emptyInitial).toEqual({ filter: "mine", isUserSelected: false });
+    const afterHydrate = reconcileIssueFilterState(emptyInitial, {
+      mineCount: 0,
+      openCount: 2,
+    });
+    expect(afterHydrate).toEqual({ filter: "open", isUserSelected: false });
+
+    // Background update adding a user issue does not yank away from auto-selected 'open'
+    expect(
+      reconcileIssueFilterState(afterHydrate, { mineCount: 1, openCount: 3 }),
+    ).toEqual({ filter: "open", isUserSelected: false });
+
+    // Explicit user click on 'Assigned to you' is never overridden even when mineCount === 0
+    const explicitMine = selectIssueFilter("mine");
+    expect(
+      reconcileIssueFilterState(explicitMine, { mineCount: 0, openCount: 2 }),
+    ).toEqual({ filter: "mine", isUserSelected: true });
+
+    // Explicit user click on 'closed' or 'experiments' is preserved
+    const explicitClosed = selectIssueFilter("closed");
+    expect(
+      reconcileIssueFilterState(explicitClosed, { mineCount: 0, openCount: 2 }),
+    ).toEqual({ filter: "closed", isUserSelected: true });
+    const explicitExperiments = selectIssueFilter("experiments");
+    expect(
+      reconcileIssueFilterState(explicitExperiments, {
+        mineCount: 0,
+        openCount: 2,
+      }),
+    ).toEqual({ filter: "experiments", isUserSelected: true });
   });
 });
