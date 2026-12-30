@@ -966,11 +966,12 @@ export const LoginView = ({
             </div>
           </div>
 
-          {/* Instant Start: Agent Prompt + Hosted Workspace Sign-in */}
-          <div id="sign-in" className="lg:col-span-5 space-y-5">
-            <AgentPromptBox compact />
-
-            <div className="rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] p-5 sm:p-6 space-y-4">
+          {/* Instant Start: Hosted Workspace Sign-in + Agent Prompt */}
+          <div className="lg:col-span-5 space-y-5">
+            <div
+              id="sign-in"
+              className="rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] p-5 sm:p-6 space-y-4"
+            >
               {isAuthed && onOpenWorkspace ? (
                 <div className="space-y-4">
                   <div className="space-y-1">
@@ -998,10 +999,10 @@ export const LoginView = ({
                 <div className="space-y-2.5">
                   <div className="space-y-1">
                     <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
-                      Use the free hosted workspace
+                      Start your free workspace
                     </h3>
                     <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
-                      Optional · $0 for 1 project, no card, magic-link sign-in ·
+                      $0 for 1 project, no card required. Magic-link sign-in —
                       or self-host free under MIT.
                     </p>
                   </div>
@@ -1144,6 +1145,8 @@ export const LoginView = ({
                 </>
               )}
             </div>
+
+            <AgentPromptBox compact />
           </div>
         </div>
       </section>
