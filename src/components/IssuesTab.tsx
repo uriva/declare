@@ -91,6 +91,7 @@ import { SnoozeIssueModal } from "./SnoozeIssueModal";
 interface IssuesTabProps {
   projectId: string;
   projectSlug: string;
+  projectName: string;
   latestDoc: string;
   versions?: DocVersion[];
   issues: Issue[];
@@ -105,6 +106,7 @@ interface IssuesTabProps {
   mobileChromeHidden?: boolean;
   onMobileChromeHiddenChange?: (hidden: boolean) => void;
   onSelectIssueNumber: (issueNumber: number | null) => void;
+  onOpenProject?: () => void;
   onCopyLink: (issueNumber: number) => void;
   onCopyCommentLink?: (issueNumber: number) => void;
   onReply: (
@@ -558,9 +560,67 @@ const IssueLiveDoingLine = ({
   );
 };
 
+const ProjectNamePill = ({
+  projectName,
+  onOpenProject,
+  mobileTouchTarget = false,
+}: {
+  projectName: string;
+  onOpenProject?: () => void;
+  mobileTouchTarget?: boolean;
+}) => {
+  if (!projectName) return null;
+  const dir = detectTextDirection(projectName) ?? "auto";
+  const pillClass =
+    "px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 font-sans text-xs font-medium truncate min-w-0";
+
+  if (!onOpenProject) {
+    return (
+      <span
+        dir={dir}
+        title={projectName}
+        className={`${pillClass} ${mobileTouchTarget ? "max-w-full" : "max-w-[220px]"}`}
+      >
+        {projectName}
+      </span>
+    );
+  }
+
+  if (mobileTouchTarget) {
+    return (
+      <button
+        type="button"
+        onClick={onOpenProject}
+        title={`Open ${projectName}`}
+        className="inline-flex items-center min-h-[44px] min-w-0 max-w-full cursor-pointer group"
+      >
+        <span
+          dir={dir}
+          className={`${pillClass} group-hover:bg-neutral-200 dark:group-hover:bg-neutral-700 group-active:opacity-70 transition-colors`}
+        >
+          {projectName}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onOpenProject}
+      title={`Open ${projectName}`}
+      dir={dir}
+      className={`${pillClass} hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer max-w-[220px]`}
+    >
+      {projectName}
+    </button>
+  );
+};
+
 export const IssuesTab = ({
   projectId,
   projectSlug,
+  projectName,
   latestDoc,
   versions,
   issues,
@@ -575,6 +635,7 @@ export const IssuesTab = ({
   mobileChromeHidden = false,
   onMobileChromeHiddenChange,
   onSelectIssueNumber,
+  onOpenProject,
   onCopyLink,
   onCopyCommentLink,
   onReply,
@@ -1489,7 +1550,7 @@ export const IssuesTab = ({
         <div className="shrink-0 border-b border-neutral-100 dark:border-neutral-800/80 select-none">
           {/* Mobile: single minimal 48px bar */}
           <div className="sm:hidden h-12 px-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1 min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => onSelectIssueNumber(null)}
@@ -1499,7 +1560,7 @@ export const IssuesTab = ({
                 <ArrowLeft className="w-[18px] h-[18px]" />
                 {!isTitleSticky && <span className="font-medium">Issues</span>}
               </button>
-              {isTitleSticky && (
+              {isTitleSticky ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1508,19 +1569,44 @@ export const IssuesTab = ({
                       behavior: "smooth",
                     });
                   }}
-                  title={selectedIssue.title}
-                  className="flex-1 text-left flex items-center gap-1.5 min-w-0 min-h-[44px] cursor-pointer"
+                  title={
+                    projectName
+                      ? `${projectName} · #${selectedIssue.number} ${selectedIssue.title}`
+                      : `#${selectedIssue.number} ${selectedIssue.title}`
+                  }
+                  className="flex-1 text-left flex flex-col justify-center min-w-0 min-h-[44px] cursor-pointer"
                 >
-                  <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400 shrink-0">
-                    #{selectedIssue.number}
-                  </span>
                   <span
                     dir={detectTextDirection(selectedIssue.title) ?? "auto"}
-                    className="text-sm font-medium text-neutral-950 dark:text-white truncate min-w-0"
+                    className="max-w-full text-[13px] font-medium text-neutral-950 dark:text-white truncate leading-tight"
                   >
                     {selectedIssue.title}
                   </span>
+                  <span className="max-w-full flex items-center gap-1 min-w-0 text-[11px] text-neutral-500 dark:text-neutral-400 leading-tight">
+                    {projectName && (
+                      <>
+                        <span
+                          dir={detectTextDirection(projectName) ?? "auto"}
+                          className="truncate"
+                        >
+                          {projectName}
+                        </span>
+                        <span aria-hidden="true" className="shrink-0">
+                          ·
+                        </span>
+                      </>
+                    )}
+                    <span className="font-mono shrink-0">
+                      #{selectedIssue.number}
+                    </span>
+                  </span>
                 </button>
+              ) : (
+                <ProjectNamePill
+                  projectName={projectName}
+                  onOpenProject={onOpenProject}
+                  mobileTouchTarget
+                />
               )}
             </div>
 
@@ -1660,14 +1746,20 @@ export const IssuesTab = ({
 
           {/* Desktop: full action bar */}
           <div className="hidden sm:flex max-w-3xl mx-auto px-6 py-3 items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={() => onSelectIssueNumber(null)}
-              className="inline-flex items-center gap-1.5 text-sm text-neutral-500 hover:text-black dark:text-neutral-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Issues
-            </button>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => onSelectIssueNumber(null)}
+                className="inline-flex items-center gap-1.5 text-sm text-neutral-500 hover:text-black dark:text-neutral-300 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Issues
+              </button>
+              <ProjectNamePill
+                projectName={projectName}
+                onOpenProject={onOpenProject}
+              />
+            </div>
 
             <div className="flex items-center gap-2 shrink-0">
               {canAcknowledge && onAcknowledge && (

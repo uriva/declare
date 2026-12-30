@@ -72,6 +72,7 @@ const renderIssues = (
     <IssuesTab
       projectId="prj_1"
       projectSlug="acme"
+      projectName="Acme App"
       latestDoc="# Status"
       issues={[]}
       viewerEmail="owner@example.com"
@@ -189,5 +190,59 @@ describe("IssuesTab live per-issue doing line", () => {
     expect(detailHtml).toContain('data-live-activity="issue"');
     expect(detailHtml).toContain("Running vitest");
     expect(detailHtml).toContain("explore-1");
+  });
+});
+
+describe("IssuesTab issue view project name", () => {
+  it("displays the project name in the single-issue view header for both mobile and desktop", () => {
+    const issue = makeIssue({
+      number: 7,
+      title: "Tighten onboarding copy",
+    });
+
+    const html = renderIssues({
+      projectName: "Find Scene",
+      issues: [issue],
+      selectedIssueNumber: 7,
+      onOpenProject: () => {},
+    });
+
+    // Rendered in both mobile (sm:hidden) and desktop (hidden sm:flex) top bars
+    const matches = html.match(/Find Scene/g) ?? [];
+    expect(matches.length).toBeGreaterThanOrEqual(2);
+    expect(html).toContain('title="Open Find Scene"');
+  });
+
+  it("renders a non-interactive project name pill when onOpenProject is omitted and sets RTL dir for Hebrew names", () => {
+    const issue = makeIssue({
+      number: 9,
+      title: "Fix Hebrew layout",
+    });
+
+    const html = renderIssues({
+      projectName: "פרויקט בדיקה",
+      issues: [issue],
+      selectedIssueNumber: 9,
+    });
+
+    expect(html).toContain("פרויקט בדיקה");
+    expect(html).toContain('dir="rtl"');
+    expect(html).not.toContain('title="Open פרויקט בדיקה"');
+  });
+
+  it("does not clutter the issues list view with redundant project name pills", () => {
+    const issue = makeIssue({
+      number: 3,
+      title: "Investigate churn",
+    });
+
+    const listHtml = renderIssues({
+      projectName: "Find Scene",
+      issues: [issue],
+      selectedIssueNumber: null,
+      onOpenProject: () => {},
+    });
+
+    expect(listHtml).not.toContain("Find Scene");
   });
 });

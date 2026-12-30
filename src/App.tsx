@@ -4502,6 +4502,7 @@ export const App = () => {
               <IssuesTab
                 projectId={project.id}
                 projectSlug={project.slug}
+                projectName={project.name}
                 latestDoc={latestDoc}
                 versions={activeDetail.versions}
                 issues={activeDetail.issues}
@@ -4520,6 +4521,10 @@ export const App = () => {
                   setSelectedIssueNumber(num);
                   syncUrl(project.slug, "issues", num, "push");
                   refreshActiveProject(project.id);
+                }}
+                onOpenProject={() => {
+                  setScrollIssueToBottomTarget(null);
+                  navigateTab("doc");
                 }}
                 onCopyLink={(num) => flash(`Copied link to #${num}`)}
                 onCopyCommentLink={(num) =>

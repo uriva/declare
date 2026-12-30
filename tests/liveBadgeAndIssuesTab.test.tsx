@@ -35,6 +35,7 @@ const renderIssuesTab = (issues: Issue[], viewerEmail = "owner@example.com") =>
     <IssuesTab
       projectId="prj_demo"
       projectSlug="demo-project"
+      projectName="Demo Project"
       latestDoc="# Demo Status"
       versions={[]}
       issues={issues}
