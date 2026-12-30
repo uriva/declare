@@ -173,14 +173,16 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).toContain("ask before doing X");
     expect(prompt).not.toContain("Autonomous Experiment Guardrails");
 
-    expect(prompt).toContain("Status Page");
-    expect(prompt).toContain("write and organize it however best communicates what matters right now");
+    expect(prompt).toContain("Dashboard");
+    expect(prompt).toContain("short, easy to glance");
     expect(prompt).toContain("zero wiki links");
     expect(prompt).toContain("Remove any leftover `[[Page Name]]` wiki links");
     expect(prompt).toContain("internal Knowledge Base");
     expect(prompt).toContain("NEVER ask the owner to approve knowledge-base diffs");
     expect(prompt).toContain("dcl doc update --base-version <N>");
     expect(prompt).toContain("Use your own judgment on what to surface");
+    expect(prompt).toContain('chart: "table"');
+    expect(prompt).toContain("instrument it in the product first");
     expect(prompt).not.toContain("## Important to Know");
 
     const skillMd = readFileSync(resolve(process.cwd(), "skills/declare/SKILL.md"), "utf8");
@@ -191,15 +193,15 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(skillMd).toContain("Approve & run");
     expect(skillMd).toContain("Run similar tests on your own");
     expect(skillMd).toContain("Slow down / do less");
-    expect(skillMd).toContain("Status Page");
-    expect(skillMd).toContain("Organize Page 1 however best communicates what matters right now");
+    expect(skillMd).toContain("Dashboard (Page 1)");
+    expect(skillMd).toContain("glance at it in 10 seconds");
     expect(skillMd).toContain("Zero wiki links");
     expect(skillMd).toContain("internal Knowledge Base");
+    expect(skillMd).toContain('chart: "table"');
+    expect(skillMd).toContain("Instrument missing product metrics yourself");
+    expect(skillMd).toContain("dcl chat reply --user <email>");
     expect(skillMd).toContain("dcl worker add explore --n 2");
     expect(skillMd).toContain("There is no fixed org chart");
-    expect(skillMd).toContain(
-      "Autonomous Status Page & Knowledge Base — Never Ask for Diff Approvals",
-    );
     expect(skillMd).toContain("Never open diff-approval issues (`--proposed-doc-edit`)");
     expect(skillMd).toContain("Use your own judgment on what to surface");
     expect(skillMd).toContain("NEVER attach a markdown diff");

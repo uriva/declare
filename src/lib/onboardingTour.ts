@@ -25,9 +25,9 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
   {
     id: "document",
     targets: ["doc-canvas", "tab-doc"],
-    title: "Your living document",
+    title: "Your Dashboard",
     description:
-      "Start here in the middle. Chat with your agent about what you're building, your Goals, and your Constraints — your connected agent drafts this document and keeps it updated as it learns.",
+      "Glanceable project status, live metrics, and breakdowns at a glance — your connected agent keeps it updated as it learns.",
     preferredPlacement: "top",
   },
   {
@@ -35,23 +35,25 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
     targets: ["side-highlights"],
     title: "Highlights feed",
     description:
-      "Track state document edits, wins, lowlights, notable fixes, campaigns, and theses in one reverse-chronological project feed.",
+      "Track dashboard edits, wins, lowlights, notable fixes, campaigns, and theses in one reverse-chronological project feed.",
     preferredPlacement: "left",
+  },
+  {
+    id: "chat",
+    targets: ["tab-chat"],
+    title: "Private Chat",
+    description:
+      "Talk directly with Claire in a private per-user thread — ask questions, explore data, or brainstorm without cluttering shared Issues.",
+    preferredPlacement: "bottom",
   },
   {
     id: "issues",
     targets: ["tab-issues"],
     title: "Issues",
     description:
-      "Your agent opens issues here when it needs a decision, approval on direction changes, or hits a blocker. Everything else it handles on its own.",
-    preferredPlacement: "bottom",
-  },
-  {
-    id: "vault",
-    targets: ["tab-vault"],
-    title: "Vault",
-    description:
-      "Store project-scoped read-only API keys (like PostHog, Stripe, or GitHub) with host allowlists to power live Safescript metric graphs and hosted webhooks.",
+      "Shared trackable work — Claire opens issues when she needs a decision or hits a blocker, and you can press " +
+      shortcutLabel +
+      " anytime to open one.",
     preferredPlacement: "bottom",
   },
   {
@@ -66,7 +68,7 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
     id: "ask-claire",
     targets: ["ask-claire"],
     title: "Ask your agent anytime",
-    description: `Message your connected agent directly, jump to your next issue, or switch projects anytime — or press ${shortcutLabel}.`,
+    description: `Open an issue for Claire, send a private chat message, jump to your next issue, or switch projects anytime — or press ${shortcutLabel}.`,
     preferredPlacement: "bottom",
   },
 ];

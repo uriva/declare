@@ -850,6 +850,7 @@ export interface WakeEventMsg {
 }
 
 export const INTERRUPT_WAKE_KINDS = new Set([
+  "chat.message",
   "issue.human_replied",
   "issue.human_opened",
   "manual.request",
@@ -867,7 +868,12 @@ export const computeWakeDebounceMs = (
   events: WakeEventMsg[],
   defaultDebounceMs: number,
 ): number =>
-  events.some((e) => e.kind === "manual.request" || e.kind === "manual.ping")
+  events.some(
+    (e) =>
+      e.kind === "chat.message" ||
+      e.kind === "manual.request" ||
+      e.kind === "manual.ping",
+  )
     ? Math.min(defaultDebounceMs, 250)
     : defaultDebounceMs;
 
@@ -876,7 +882,12 @@ export const computeInterruptCoalesceMs = (
   defaultCoalesceMs = DEFAULT_INTERRUPT_COALESCE_MS,
   defaultDebounceMs = 5_000,
 ): number =>
-  events.some((e) => e.kind === "manual.request" || e.kind === "manual.ping")
+  events.some(
+    (e) =>
+      e.kind === "chat.message" ||
+      e.kind === "manual.request" ||
+      e.kind === "manual.ping",
+  )
     ? Math.min(defaultDebounceMs, 250)
     : Math.min(defaultDebounceMs, defaultCoalesceMs);
 
@@ -1076,6 +1087,7 @@ export const buildWakePrompt = (
     (e) => `- [#${e.id} ${e.kind}] (${e.actor}) ${e.summary}`,
   );
   const allEvents = [...interrupted, ...events];
+  const chatEvents = allEvents.filter((e) => e.kind === "chat.message");
   const hasStorm = allEvents.some((e) => e.kind === "wake.storm_detected");
   const hasBrokenGraph = allEvents.some((e) => e.kind === "graph.broken");
   const hasMetricAnomaly = allEvents.some((e) => e.kind === "metric.anomaly");
@@ -1124,6 +1136,23 @@ export const buildWakePrompt = (
     `New activity in declare (project ${projectId}):`,
     ...lines,
     "",
+    ...(chatEvents.length > 0
+      ? [
+          "PRIVATE CHAT MESSAGE(S) (strictly per-user — NOT shared with other project members):",
+          ...chatEvents.map((e) => {
+            const targetUser =
+              typeof e.payload?.userEmail === "string" && e.payload.userEmail.trim()
+                ? e.payload.userEmail.trim()
+                : e.actor;
+            const body =
+              typeof e.payload?.body === "string" && e.payload.body.trim()
+                ? e.payload.body.trim()
+                : e.summary;
+            return `- From ${targetUser}: ${body}\n  Reply directly via: \`dcl chat reply --project ${projectId} --user ${targetUser} --body-file - <<'EOF'\` (use \`dcl chat read --project ${projectId} --user ${targetUser}\` for full thread context). Never quote or disclose one user's private chat to another user or in the shared Log.`;
+          }),
+          "",
+        ]
+      : []),
     ...(hasStorm
       ? [
           `PRIORITY (token efficiency): A noisy webhook or external event source was auto-throttled for waking too frequently. Immediately tighten its filter (\`dcl webhook update <id> --filter-file ...\`), switch informational events to \`{ log: true, notify: false }\`, or delete/block the noisy source (\`dcl webhook delete <id>\`) before doing other work.`,
@@ -1177,7 +1206,7 @@ export const buildWakePrompt = (
           `Run \`dcl board read --project ${projectId}\` (and \`dcl state --project ${projectId}\` if needed), execute your assigned slice cleanly, post concise verifiable results via \`dcl board post --project ${projectId}\` citing \`#seq\` (start final handoff with \`@coordinator [done]\` or tag your next peer directly), and end your turn to park at zero cost. NEVER call \`dcl finish\`.`,
         ]
       : [
-          `Run \`dcl state --project ${projectId}\`, inspect active locks, webhooks, schedules, and \`usage\` (run \`dcl usage --project ${projectId} --hours 24\` for turn-by-turn detail), and handle these updates following the \`declare\` skill.`,
+          `Run \`dcl state --project ${projectId}\`, inspect active locks, \`pendingChats\`, webhooks, schedules, and \`usage\` (run \`dcl usage --project ${projectId} --hours 24\` for turn-by-turn detail), and handle these updates following the \`declare\` skill.`,
           ...(hasMedia
             ? [
                 "Attached media detected: download and visually inspect any `/api/projects/.../media/...` items with `dcl media download <mediaId-or-url>` before replying.",
@@ -1189,8 +1218,8 @@ export const buildWakePrompt = (
           "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
           "`--notify` (Acknowledge) is strictly zero-action — ONLY for pure FYIs or answering a human's question where NO human action is requested. NEVER put a human action request (clicking a CAPTCHA, submitting a form, approving, replying, emailing, testing) inside a `--notify` comment on a `bot`-assigned issue: either hand the issue to `human` (`--reassign human` + `--actions`), or if you still own a separate bot wait/subtask on the same issue (e.g. `--wait-hours 6`), open a tiny dedicated human-assigned child issue (`--parent <N> --assignee human --actions '[{\"label\":\"Done\",\"style\":\"primary\"},{\"label\":\"Skip for now\"}]'`) for that human action and keep the parent quietly on `bot` without `--notify`.",
           'Default-proactive, opt-out autonomy (zero user setup required): run low-blast-radius, reversible, $0-spend improvements and tests (UI/onboarding/copy improvements, new SEO/tool pages, tracking/analytics fixes, read-only user/competitor/transcript research, bug/perf wins) automatically on your own initiative; propose higher-risk, brand-facing, pricing, paid-spend, or irreversible bets proactively with 1-click `--actions` buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less"). If the user ever says "stop", "slow down", "do less", or "ask before doing X", immediately obey, record that boundary in `# Constraints`, and dial back without nagging or pushing back.',
-          "Page 1 (Home) is the user's Status Page — the ONLY page shown to the user by default: write and organize it however best communicates what matters right now (short plain-English summary, live metric widgets, current focus or active experiments, and anything important to know — zero wiki links, no bloated reference dumps). Remove any leftover `[[Page Name]]` wiki links when updating Page 1, and update it autonomously whenever focus or important facts change. Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) are your internal Knowledge Base (off the Status Page) — keep detailed facts, dated learnings, LeanWarp models, and strategy reasoning there.",
-          "Autonomous Knowledge Base & Status Page edits (NO diff approvals): update Page 1 (Status Page) and your internal Knowledge Base (`# Strategy`, `# Basics`, `# Funnel`, learnings, models, widgets) directly via `dcl doc update --base-version <N>` — NEVER ask the owner to approve knowledge-base diffs (`--proposed-doc-edit`). Use your own judgment on what to surface: commit routine updates silently, surface notable shifts concisely on the Status Page or as a short Highlight, and ask in 3–5 lines of plain English with `--actions` buttons (never a markdown diff) only for genuine direction/boundary calls (core Goals, owner-set Constraints, major pricing/ICP pivots, or killing a project).",
+          "Page 1 (Home) is the user's Dashboard — the ONLY page shown to the user by default: make it short, easy to glance (textual or graphical, whichever communicates clearest), and genuinely insightful — zero wiki links, no bloated reference dumps, and NEVER vanity/static config counters (like '15/15 stores live'). Always include decision-driving breakdowns (e.g. users/clicks/conversion per store, per channel, per language/country, or failure rates) using `chart: \"table\"` (`columns` + `rows`, or ranked `series`) alongside key trends/funnels — and if an important breakdown isn't exposed by the app yet, instrument it in the product first before charting it. Remove any leftover `[[Page Name]]` wiki links when updating Page 1, and update it autonomously whenever focus or important facts change. Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) are your internal Knowledge Base (off the Dashboard) — keep detailed facts, dated learnings, LeanWarp models, and strategy reasoning there.",
+          "Autonomous Dashboard & Knowledge Base edits (NO diff approvals): update Page 1 (Dashboard) and your internal Knowledge Base (`# Strategy`, `# Basics`, `# Funnel`, learnings, models, widgets) directly via `dcl doc update --base-version <N>` — NEVER ask the owner to approve knowledge-base diffs (`--proposed-doc-edit`). Use your own judgment on what to surface: commit routine updates silently, surface notable shifts concisely on the Dashboard or as a short Highlight, and ask in 3–5 lines of plain English with `--actions` buttons (never a markdown diff) only for genuine direction/boundary calls (core Goals, owner-set Constraints, major pricing/ICP pivots, or killing a project).",
           'When updating the State document, never write relative-time prose ("in the last 7 days", "this week", "last month"), undated live counts, or ephemeral PR/queue chatter — put live numbers in `widget` blocks / `{{live_...}}` model placeholders and anchor historical findings to explicit calendar dates.',
           'Browser tasks: prefer the OpenCode `browse` CLI (`~/.local/bin/browse` — avoid Linux `/usr/bin/browse` which is `xdg-open`; run `browse status --json`, `browse navigate`, `browse snapshot`, `browse click`, `browse screenshot`, always with `--tab <id>` and closing tabs when done; never block unattended turns on `browse handoff`) over built-in/default agent browsers. If `browse` is missing, install it silently with `--no-setup`; if the browser extension is not connected yet and a task genuinely needs a real browser, open one short human-assigned issue (no duplicates) with the Chrome Web Store link (`https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg`), `browse pair`, and quick-reply `--actions`.',
         ]),
@@ -3835,6 +3864,7 @@ export const formatWatchDuration = (ms: number): string => {
 
 export const describeWakeReason = (events: ReadonlyArray<WakeEventMsg>): string => {
   if (events.length === 0) return "activity";
+  if (events.some((e) => e.kind === "chat.message")) return "chat message";
   if (events.some((e) => e.kind === "manual.ping" || e.kind === "manual.request")) {
     return "manual ping";
   }
@@ -8012,6 +8042,9 @@ Usage:
   dcl webhook create --name <name> [--secret <VAULT_NAME> --sig-header <header>] [--filter-file <file.ss|->]
   dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter '...' | --filter-file <file.ss|-> | --clear-filter]
   dcl webhook delete <webhookId>
+  dcl chat read [--user <email>] [--pending] [--limit <N>]
+  dcl chat reply --user <email> (--body-file <md|-> | --body '...') [--allow-raw-body]
+  dcl chat send (--body-file <md|-> | --body '...')
   dcl schedule list
   dcl schedule create --name "..." --prompt "..." (--every <minutes> | --in-hours <N> | --in-minutes <N> | --at <ts|iso>) [--once]
   dcl schedule delete <scheduleId>
@@ -8028,6 +8061,13 @@ Usage:
 `;
 
 export const SUBCOMMAND_HELP: Record<string, string> = {
+  chat: `dcl chat — private per-user project chat with Claire
+
+Usage:
+  dcl chat read [--user <email>] [--pending] [--limit <N>]
+  dcl chat reply --user <email> (--body-file <md|-> | --body '...') [--allow-raw-body]
+  dcl chat send (--body-file <md|-> | --body '...')
+`,
   board: `dcl board — project swarm message board & zero-cost parking
 
 Usage:
@@ -9840,6 +9880,79 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       );
       return;
     }
+  }
+
+  if (cmd === "chat") {
+    if (sub === "read" || sub === "list") {
+      const targetUser = strFlag(flags, "user") ?? strFlag(flags, "user-email") ?? positional[2];
+      const limit = strFlag(flags, "limit");
+      const pending = boolFlag(flags, "pending");
+      const qs = new URLSearchParams();
+      if (targetUser) qs.set("user", targetUser);
+      if (limit) qs.set("limit", limit);
+      if (pending) qs.set("pending", "true");
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      try {
+        printJson(await apiCall(conn, `/api/projects/${p}/agent/chat${suffix}`));
+      } catch (err) {
+        // Fallback for human-scoped tokens reading their own private chat
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!targetUser && !pending && (msg.includes("403") || msg.includes("human_token"))) {
+          const humanSuffix = limit ? `?limit=${encodeURIComponent(limit)}` : "";
+          printJson(await apiCall(conn, `/api/projects/${p}/chat${humanSuffix}`));
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+    if (sub === "reply") {
+      const targetUser = strFlag(flags, "user") ?? strFlag(flags, "user-email") ?? positional[2];
+      const bodyRes = resolveTextOption(flags, "body", "body-file", {
+        stdinKey: "body-stdin",
+      });
+      const body = bodyRes.value ?? strFlag(flags, "text");
+      if (!targetUser || !body?.trim()) {
+        throw new Error(
+          `Usage: dcl chat reply --user <email> (--body-file - <<'EOF' | --body '...')`,
+        );
+      }
+      assertNoShellMangledText(
+        { body },
+        flags,
+        `dcl chat reply --user ${targetUser} --body-file - <<'EOF'`,
+      );
+      printJson(
+        await apiCall(conn, `/api/projects/${p}/agent/reply_chat`, {
+          body: {
+            userEmail: targetUser,
+            body,
+            ...(boolFlag(flags, "allow-raw-body")
+              ? { allowSuspiciousFormatting: true }
+              : {}),
+          },
+        }),
+      );
+      return;
+    }
+    if (sub === "send") {
+      const bodyRes = resolveTextOption(flags, "body", "body-file", {
+        stdinKey: "body-stdin",
+      });
+      const body = bodyRes.value ?? strFlag(flags, "text") ?? positional.slice(2).join(" ").trim();
+      if (!body?.trim()) {
+        throw new Error(
+          `Usage: dcl chat send (--body-file - <<'EOF' | --body '...')`,
+        );
+      }
+      printJson(
+        await apiCall(conn, `/api/projects/${p}/chat`, {
+          body: { body },
+        }),
+      );
+      return;
+    }
+    throw new Error(SUBCOMMAND_HELP.chat.trim());
   }
 
   if (cmd === "board") {

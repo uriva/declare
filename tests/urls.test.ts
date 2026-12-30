@@ -119,6 +119,25 @@ describe("project, tab, and issue deep-link URLs", () => {
       eventId: null,
     });
 
+    expect(parseRoute("/projects/acme-app/dashboard")).toEqual({
+      projectRef: "acme-app",
+      tab: "doc",
+      issueNumber: null,
+      docPage: null,
+      docVersion: null,
+      eventId: null,
+    });
+
+    expect(buildProjectPath("acme-app", "chat")).toBe("/projects/acme-app/chat");
+    expect(parseRoute("/projects/acme-app/chat")).toEqual({
+      projectRef: "acme-app",
+      tab: "chat",
+      issueNumber: null,
+      docPage: null,
+      docVersion: null,
+      eventId: null,
+    });
+
     expect(buildProjectPath("acme-app", "issues")).toBe(
       "/projects/acme-app/issues",
     );

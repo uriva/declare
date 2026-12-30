@@ -12,7 +12,8 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
 1. **Single active agent (`claire`) + server-owned subscriptions:**
    - Each project has **at most one active watcher** at a time (use `dcl watch --project <id> --takeover` to hand off to a new machine).
    - The project agent's canonical identity in `declare` is always `claire`. The server stores the event cursor, hosted webhooks, and recurring schedules so switching machines picks up right where you left off.
-2. **Always start every wake-up with `dcl state --project <id>` and inspect `activeLocks`, `webhooks`, `schedules`, `metrics`, `metricAnomalies`, and `usage`:**
+2. **Always start every wake-up with `dcl state --project <id>` and inspect `activeLocks`, `pendingChats`, `webhooks`, `schedules`, `metrics`, `metricAnomalies`, and `usage`:**
+   - Check `pendingChats` on every wake-up (and handle any `chat.message` wake immediately) — reply directly to that specific user via `dcl chat reply --user <email> --body-file - <<'EOF'`. Private chats are strictly per-user (never shared across collaborators in the same project): **never** quote, reference, or leak User A's private chat into User B's chat, shared Issues, or the Event Log. Keep Chat strictly human-initiated — proactive blockers, approvals, and Vault requests still belong in shared **Issues**.
    - Check `activeLocks` before touching any issue, branch, or external resource so you never collide with a subagent or active work.
    - Check `metrics` and `metricAnomalies` on every wake-up so you catch sudden spikes, drops, or suspicious segments (e.g. `"Other"` or non-target geographies jumping) before a human has to point them out.
    - Check `usage` (`last1h`, `last24h`, `last7d`, `allTime` **uncached** burn rate) on every wake-up, and run `dcl usage --project <id> [--hours N] [--days N] [--turns N] [--model ...]` whenever you need turn-by-turn uncached token burn, subagent counts, or hourly burn rate.
@@ -49,13 +50,13 @@ description: Operate declarative projects via the `dcl` CLI — read and update 
 
 ## 2. Operating Philosophy (STRICT)
 
-### 1. Status Page (Page 1) vs. Internal Knowledge Base (Sub-Pages)
-A project's single Markdown document is composed of pages separated by `---` on its own line, where each page's first `# Heading` is its page name. **Page 1 (Home) is the user's Status Page — the ONLY page shown to the user by default — while sub-pages are Claire's internal Knowledge Base (off the Status Page, never linked from Status):**
-- **Page 1 (Home) — the user's Status Page (write it freely, keep it sharp and scannable):**
-  - Organize Page 1 however best communicates what matters right now — short plain-English summary, live metric widgets, current focus or active experiments, and anything important the user should know.
-  - **Zero wiki links and no bloated reference dumps on Status:** Never clutter Page 1 with `[[Page Name]]` wiki links, bottom navigation rows, or `## Pages` / `## More` link sections — whenever you update Page 1, remove any leftover wiki links and move detailed reference walls into Knowledge Base sub-pages. Update Page 1 autonomously via `dcl doc update` whenever focus, active tests, or important facts change.
-- **Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) — Claire's internal Knowledge Base:** Kept off the default Status Page (searchable via Status search when needed). Keep detailed reference facts, repos/URLs, dated learnings, Mermaid diagrams, quantitative LeanWarp models, secondary diagnostic widgets, and strategy reasoning in these sub-pages without cluttering the user's Status Page.
-- **Keep the Status Page lean (check `latestDocument.pages`):** `dcl state` reports `isHome` and `widgetCount` on each page in `latestDocument.pages`. Whenever Page 1 (Home / Status Page) has `widgetCount: 0`, has leftover `[[Page Name]]` wiki links or navigation lists, or bloats into a wall of reference details, tidy it back into a crisp, high-signal Status Page with zero wiki links and live metrics, moving detailed prose into Knowledge Base sub-pages.
+### 1. Dashboard (Page 1) vs. Internal Knowledge Base (Sub-Pages)
+A project's single Markdown document is composed of pages separated by `---` on its own line, where each page's first `# Heading` is its page name. **Page 1 (Home) is the user's Dashboard — the ONLY page shown to the user by default — while sub-pages are Claire's internal Knowledge Base (off the Dashboard, never linked from Dashboard):**
+- **Page 1 (Home) — the user's Dashboard (short, easy to glance, textual or graphical):**
+  - Design Page 1 so a founder can glance at it in 10 seconds and actually understand what is happening — whether via sharp text, live metric charts, ranked breakdown tables, or a clean mix of both.
+  - **Zero wiki links and no bloated reference dumps on Dashboard:** Never clutter Page 1 with `[[Page Name]]` wiki links, bottom navigation rows, or `## Pages` / `## More` link sections — whenever you update Page 1, remove any leftover wiki links and move detailed reference walls into Knowledge Base sub-pages. Update Page 1 autonomously via `dcl doc update` whenever focus, active tests, or important facts change.
+- **Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) — Claire's internal Knowledge Base:** Kept off the default Dashboard (searchable via Dashboard search when needed). Keep detailed reference facts, repos/URLs, dated learnings, Mermaid diagrams, quantitative LeanWarp models, secondary diagnostic widgets, and strategy reasoning in these sub-pages without cluttering the user's Dashboard.
+- **Keep the Dashboard sharp and insightful (check `latestDocument.pages`):** `dcl state` reports `isHome` and `widgetCount` on each page in `latestDocument.pages`. Whenever Page 1 has leftover `[[Page Name]]` wiki links, bloats into a reference wall, or shows only shallow/static counters, tighten it back into a crisp, high-signal, glanceable Dashboard.
 - **Layman-friendly sub-page titles (1–3 everyday words):** e.g. `# Basics`, `# Goals`, `# Constraints`, `# Strategy`, `# Pricing`. Never use stiff corporate titles or a catch-all `# Metrics` page. You may cross-link between internal Knowledge Base sub-pages with `[[Page Name]]` if helpful, but keep Page 1 (the Status Page) free of wiki links.
 - **`# Goals` & Goal-Driven Metric Trees:** Never leave unmet Goals idle while only chasing isolated constraint violations. For EVERY declared Goal, open a top-level Goal issue and decompose it into parallel sub-issues (`--parent`) representing subordinate metrics and causal levers that will genuinely cause the parent Goal to resolve.
 - **`# Constraints`:** Invariants that must always hold — enforce them continuously with hosted webhooks (`dcl webhook create`) and recurring schedules (`dcl schedule create`). Use `--kind rule_violation` when an explicit constraint is broken.
@@ -69,13 +70,17 @@ A project's single Markdown document is composed of pages separated by `---` on 
   - Timeless metric definitions and rules (`"500+ visitors per 30 days"`, `"7-day rolling active users"`, `"within 90 days"`) are fine; observed counts tied to relative windows are not.
 - **Clean prose only:** Any wording you propose or commit must be ready-to-save, opinionated prose in the document's natural voice — **never** checklists, task lists, step-by-step procedures, evaluation rubrics, or `<fill-in-the-blank>` placeholders.
 
-### 2. Contextual Monochrome Metric Widgets (`widget`) & Diagrams (`mermaid`)
-- Put the **2–4 north-star widgets** right on **Page 1 (the Status Page)**, and embed supporting/diagnostic ```` ```widget ```` blocks directly beneath the specific Knowledge Base section (`# Goals`, `# Strategy`, or `# Constraints`) they measure (never on a standalone `# Metrics` page or duplicated identically across multiple pages).
-- Pick the right `chart` motif (never use a generic 2-bar chart for a funnel or goal progress bar):
+### 2. Insightful Dashboards, Metric Breakdowns (`widget`) & Diagrams (`mermaid`)
+- **Build decision-driving dashboards — NEVER shallow vanity counters (CRITICAL):**
+  - **Never waste a Dashboard card on static config constants** (e.g. "15/15 stores configured") or flat totals that don't tell the founder *why* something is working or broken.
+  - **Always include real segment breakdowns that reveal insights:** ask *"what breakdown would change what we build or market tomorrow?"* — for example, **users, previews, and clicks per store**, conversion by traffic source/channel, usage by country/language, retention by cohort, or top failure/drop-off points. Put the best **2–5 high-signal widgets** right on **Page 1 (Dashboard)** (north-star trend/funnel + real breakdown table(s)), and keep deeper diagnostics in Knowledge Base sub-pages.
+  - **Instrument missing product metrics yourself before charting:** never passively settle for whatever flat counters an existing `/api/metrics` endpoint or analytics query happens to expose. If an obvious product breakdown (like users per store, clicks per store, or onboarding step drop-off) is not yet tracked or returned, **add the tracking/aggregation to the app first**, deploy/verify it, and then build the live Dashboard widget on top of it.
+- Pick the right `chart` motif (never use a generic 2-bar chart for a funnel or goal progress bar, and never cram 10+ categories into vertical bars):
+  - `chart: "table"` — **ranked breakdown & multi-column comparison tables** (ideal for per-store performance, per-channel funnels, per-page or per-country metrics, top errors). Supports multi-column sortable tables (`columns: [{ key, label, align?, unit?, bar? }]`, `rows: [{ store: "Zara", users: 42, clicks: 19, ctr: "45%" }, ...]`, up to 40 rows, auto-collapses cleanly past 10 rows with subtle proportional bars) OR 2-column ranked horizontal bar-tables (`series: [{ label, value, previousValue?, delta? }]`).
   - `chart: "funnel"` — conversion funnels (`series: [{ label, value, previousValue }]`)
   - `chart: "progress"` — current vs. target (`{ value, current, target, targetLabel, unit, chart: "progress" }`)
   - `chart: "line"` — time-series trends over days (Y-axis starts at 0). Supports both single-line (`series: [...]`) and **multi-line** (`lines: [{ label, color?, dashed?, series: [...] }]`, up to 8 series with interactive legend, toggleable visibility, and unified day hover tooltip; optional `color`: `"neutral" | "blue" | "emerald" | "amber" | "violet" | "rose" | "cyan" | "orange"` or `#hex`, auto-assigned if omitted).
-  - `chart: "bar"` — categorical comparisons across channels or cohorts (or daily counts)
+  - `chart: "bar"` — categorical comparisons (automatically renders crisp horizontal ranked bars with share `%` when >6 non-time categories) or daily counts
   - `chart: "none"` — standalone KPI number when no visual adds clarity
 - **Day-by-day metrics by default (NEVER wait for a weekly cutoff):**
   - Always plot **1 point per calendar day** with canonical ISO dates (`date: "2026-12-17"` or `label: "2026-12-17"` — the UI automatically formats labels cleanly with month names like `"Dec 17"` while preserving ISO dates for interactive zooming!).
@@ -290,6 +295,15 @@ dcl lock renew <scope> [--note "..."] [--ttl 900]
 dcl lock release <scope>
 dcl lock run <scope> [--ttl 900] [--note "..."] -- <cmd...>
 
+# Private per-user chat (strictly isolated per project + user; never quote across users)
+dcl chat read [--user <email>] [--pending] [--limit <N>]
+dcl chat reply --user <email> --body-file - <<'EOF'
+Plain-English reply directly to that user's private chat.
+EOF
+dcl chat send --body-file - <<'EOF'   # human-scoped token: send to your own private chat
+Question for Claire.
+EOF
+
 # Peer swarm & project message board (ending a turn = 0-cost park)
 dcl worker add <name> (--brief '...' | --brief-file <path|->) [--issue N] [--n k | --tasks a,b,c] [--workspace inherit|share] [--repo <path>] [--channel main] [--model <m>] [--fork <parent>]
 dcl worker status
@@ -393,7 +407,7 @@ Authorization: Bearer dcl_...
 ```
 Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` accepts either the project ID (`prj_...`) or project slug.
 
-- **`human`-scoped tokens** let collaborators (or their personal AI assistants) participate strictly under their own email on human endpoints: `GET /api/auth/me`, `GET /api/highlights`, `GET /api/projects`, `GET /api/projects/:id`, `GET /api/projects/:id/state`, `GET|POST /api/projects/:id/doc`, `GET|POST /api/projects/:id/highlights`, `GET|POST /api/projects/:id/media`, `GET|HEAD /api/projects/:id/media/:ref`, `GET /api/projects/:id/issues/:ref`, `POST /api/projects/:id/issues`, `POST /api/projects/:id/issues/:ref/{comments,close,override,read,unread}`, `POST /api/projects/:id/issues/read-all`, `POST /api/projects/:id/wake`, and `POST /api/projects/:id/widgets/run`. Commenting on a human-assigned issue does **not** wake Claire unless you reassign (`reassignTo: "bot"` / `reassignToClaire: true`), mention `@claire`, or pass `wakeClaire: true`. Human tokens reject (`403`) `/agent/*`, `/locks/*`, `/webhooks/*`, `/schedules/*`, `/vault/*`, `/events*`, `/members*`, `/settings`, and token mutation.
+- **`human`-scoped tokens** let collaborators (or their personal AI assistants) participate strictly under their own email on human endpoints: `GET /api/auth/me`, `GET /api/highlights`, `GET /api/projects`, `GET /api/projects/:id`, `GET /api/projects/:id/state`, `GET|POST /api/projects/:id/doc`, `GET|POST /api/projects/:id/chat`, `POST /api/projects/:id/chat/read`, `GET|POST /api/projects/:id/highlights`, `GET|POST /api/projects/:id/media`, `GET|HEAD /api/projects/:id/media/:ref`, `GET /api/projects/:id/issues/:ref`, `POST /api/projects/:id/issues`, `POST /api/projects/:id/issues/:ref/{comments,close,override,read,unread}`, `POST /api/projects/:id/issues/read-all`, `POST /api/projects/:id/wake`, and `POST /api/projects/:id/widgets/run`. Commenting on a human-assigned issue does **not** wake Claire unless you reassign (`reassignTo: "bot"` / `reassignToClaire: true`), mention `@claire`, or pass `wakeClaire: true`. Human tokens reject (`403`) `/agent/*`, `/locks/*`, `/webhooks/*`, `/schedules/*`, `/vault/*`, `/events*`, `/members*`, `/settings`, and token mutation.
 
 | Endpoint | Purpose |
 |---|---|
@@ -417,7 +431,9 @@ Optional header: `X-Declare-Agent: <name>` (agent tokens only). Project `:id` ac
 | `POST /api/projects/:id/issues/:ref/comments` | Reply/reassign as human (`body`, `reassignTo?`, `reassignToClaire?`, `assigneeEmail?`, `wakeClaire?`) |
 | `POST /api/projects/:id/issues/:ref/close` | Close an issue as human (`summary`, `closureReceipt?`) |
 | `POST /api/projects/:id/issues/:ref/override` | Override/dismiss an issue as human (`reason`) |
-| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `read_usage`, `update_document`, `open_issue`, `comment_issue`, `update_issue_activity`, `close_issue`, `experiment_verdict`, `post_highlight`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` *(coordinator only)* |
+| `GET / POST /api/projects/:id/chat` | Read or send messages in your own private per-user project chat with Claire (`POST .../chat/read` marks read) |
+| `GET /api/projects/:id/agent/chat` | Read pending or user-specific private chat threads (`?user=<email>&limit=50`, `?pending=true`) *(agent token only)* |
+| `POST /api/projects/:id/agent/:action` | Agent actions *(agent token only)*: `read_usage`, `update_document`, `open_issue`, `comment_issue`, `update_issue_activity`, `close_issue`, `experiment_verdict`, `post_highlight`, `reply_chat`, `propose_kill_project`, `read_movie_material`, `save_movie_highlights`, `finish_cycle` *(coordinator only)* |
 | `GET /api/projects/:id/live` | Lightweight delta poll (`?sinceEventId=&sinceBoardSeq=`) returning watcher status, active agents, and new board messages |
 | `GET / POST /api/projects/:id/agents` | List project swarm roster or spawn a named worker (`role`, `brief`, `workspaceMode`, `model`, `channels`, `forkFrom`) |
 | `POST /api/projects/:id/agents/:name/{heartbeat,control,park}` | Report live activity/quota/control ack, send remote `cancel|kill|switch_model` control directive, or update `wakeMode`/`lastReadSeq` |

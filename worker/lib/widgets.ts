@@ -118,6 +118,29 @@ const scrubWidgetData = (
         delta: pt.delta ? scrubSecretsFromString(pt.delta, secretValues) : pt.delta,
       })),
     })),
+    ...(data.columns
+      ? {
+          columns: data.columns.map((col) => ({
+            ...col,
+            label: scrubSecretsFromString(col.label, secretValues),
+            unit: col.unit ? scrubSecretsFromString(col.unit, secretValues) : col.unit,
+          })),
+        }
+      : {}),
+    ...(data.rows
+      ? {
+          rows: data.rows.map((row) => {
+            const next: typeof row = {};
+            for (const [k, v] of Object.entries(row)) {
+              next[k] =
+                typeof v === "string"
+                  ? scrubSecretsFromString(v, secretValues)
+                  : v;
+            }
+            return next;
+          }),
+        }
+      : {}),
   };
 };
 

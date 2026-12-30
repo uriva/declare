@@ -7,10 +7,27 @@ import type {
 // Supports both static declarative JSON metric blocks and live Safescript widgets
 // that run on the server with project-isolated Vault secrets.
 
-export type WidgetChartType = "line" | "bar" | "funnel" | "progress" | "none";
+export type WidgetChartType =
+  | "line"
+  | "bar"
+  | "funnel"
+  | "progress"
+  | "table"
+  | "none";
 export type WidgetGoodDirection = "up" | "down";
 export type WidgetRangePreset = "7d" | "14d" | "30d" | "90d" | "1y" | "all";
 export type WidgetAggregation = "last" | "sum" | "avg";
+
+export interface WidgetTableColumn {
+  key: string;
+  label: string;
+  align?: "left" | "right";
+  unit?: string | null;
+  bar?: boolean;
+}
+
+export type WidgetTableCell = string | number | boolean | null;
+export type WidgetTableRow = Record<string, WidgetTableCell>;
 
 export interface WidgetRangeInput {
   preset?: WidgetRangePreset;
@@ -76,6 +93,8 @@ export interface WidgetMetricData {
   chart?: WidgetChartType;
   series?: WidgetSeriesPoint[];
   lines?: WidgetLineSeries[];
+  columns?: WidgetTableColumn[];
+  rows?: WidgetTableRow[];
   current?: number | null;
   target?: number | null;
   targetLabel?: string | null;
@@ -172,6 +191,8 @@ const ISO_MONTH_DAY_RE = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const DAY_MS = 86_400_000;
 const MAX_SERIES_POINTS = 400;
 const MAX_MULTI_LINES = 8;
+const MAX_TABLE_COLUMNS = 8;
+const MAX_TABLE_ROWS = 40;
 const VALID_LINE_COLORS = new Set<string>([
   "neutral",
   "blue",
@@ -420,6 +441,14 @@ export const looksLikeTimeSeries = (
   return timeMatches >= Math.ceil(series.length / 2);
 };
 
+export const shouldUseHorizontalBars = (
+  chart: WidgetChartType,
+  series?: WidgetSeriesPoint[],
+): boolean => {
+  if (chart !== "bar" || !series || series.length <= 6) return false;
+  return !looksLikeTimeSeries(chart, series);
+};
+
 export const parseNumericFromMetricText = (text: string): number | null => {
   const trimmed = text.trim();
   // Avoid matching ratios like "0 / 10" or "5 of 18"
@@ -648,6 +677,146 @@ const parseRawSeriesPoints = (rawSeries: unknown[]): WidgetSeriesPoint[] => {
     }
   }
   return parsedPoints;
+};
+
+const humanizeColumnKey = (key: string): string => {
+  const spaced = key
+    .replace(/[_-]+/g, " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .trim();
+  if (!spaced) return key;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+};
+
+const parseTableData = (
+  rawColumns: unknown,
+  rawRows: unknown,
+): { columns?: WidgetTableColumn[]; rows?: WidgetTableRow[] } => {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) return {};
+
+  const parsedRows: WidgetTableRow[] = [];
+  const discoveredKeys: string[] = [];
+  const discoveredKeySet = new Set<string>();
+
+  for (let i = 0; i < Math.min(rawRows.length, MAX_TABLE_ROWS); i++) {
+    const entry = rawRows[i];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const cleanRow: WidgetTableRow = {};
+    let hasValue = false;
+
+    for (const [rawKey, rawVal] of Object.entries(rec)) {
+      const key = rawKey.trim().slice(0, 40);
+      if (!key) continue;
+      if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+        cleanRow[key] = rawVal;
+        hasValue = true;
+      } else if (typeof rawVal === "string") {
+        cleanRow[key] = rawVal.trim().slice(0, 80);
+        hasValue = true;
+      } else if (typeof rawVal === "boolean") {
+        cleanRow[key] = rawVal;
+        hasValue = true;
+      } else if (rawVal === null) {
+        cleanRow[key] = null;
+      } else {
+        continue;
+      }
+      if (!discoveredKeySet.has(key) && discoveredKeys.length < MAX_TABLE_COLUMNS) {
+        discoveredKeySet.add(key);
+        discoveredKeys.push(key);
+      }
+    }
+
+    if (hasValue) parsedRows.push(cleanRow);
+  }
+
+  if (parsedRows.length === 0) return {};
+
+  const isMostlyNumeric = (key: string): boolean => {
+    let nonNull = 0;
+    let numeric = 0;
+    for (const r of parsedRows) {
+      const v = r[key];
+      if (v === undefined || v === null || v === "") continue;
+      nonNull += 1;
+      if (typeof v === "number") numeric += 1;
+    }
+    return nonNull > 0 && numeric >= Math.ceil(nonNull * 0.6);
+  };
+
+  let columns: WidgetTableColumn[] = [];
+  if (Array.isArray(rawColumns) && rawColumns.length > 0) {
+    const seen = new Set<string>();
+    for (const col of rawColumns) {
+      if (columns.length >= MAX_TABLE_COLUMNS) break;
+      if (typeof col === "string") {
+        const trimmed = col.trim().slice(0, 40);
+        if (!trimmed) continue;
+        const matchedKey =
+          discoveredKeys.find((k) => k === trimmed) ??
+          discoveredKeys.find((k) => k.toLowerCase() === trimmed.toLowerCase()) ??
+          trimmed;
+        if (seen.has(matchedKey)) continue;
+        seen.add(matchedKey);
+        columns.push({
+          key: matchedKey,
+          label: humanizeColumnKey(trimmed),
+          align: isMostlyNumeric(matchedKey) ? "right" : "left",
+        });
+      } else if (col && typeof col === "object" && !Array.isArray(col)) {
+        const rec = col as Record<string, unknown>;
+        const key = String(rec.key ?? rec.field ?? rec.name ?? "")
+          .trim()
+          .slice(0, 40);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const label =
+          typeof rec.label === "string" && rec.label.trim()
+            ? rec.label.trim().slice(0, 40)
+            : humanizeColumnKey(key);
+        const rawAlign =
+          typeof rec.align === "string" ? rec.align.trim().toLowerCase() : "";
+        const align: "left" | "right" =
+          rawAlign === "left" || rawAlign === "right"
+            ? rawAlign
+            : isMostlyNumeric(key)
+              ? "right"
+              : "left";
+        const unit =
+          typeof rec.unit === "string" && rec.unit.trim()
+            ? rec.unit.trim().slice(0, 16)
+            : null;
+        columns.push({
+          key,
+          label,
+          align,
+          ...(unit ? { unit } : {}),
+          ...(rec.bar === true ? { bar: true } : {}),
+        });
+      }
+    }
+  }
+
+  if (columns.length === 0) {
+    columns = discoveredKeys.map((key) => ({
+      key,
+      label: humanizeColumnKey(key),
+      align: isMostlyNumeric(key) ? "right" : "left",
+    }));
+  }
+
+  // If no column explicitly opted into bar visualization, subtly highlight the first numeric column
+  if (!columns.some((c) => c.bar)) {
+    const firstNumericIdx = columns.findIndex(
+      (c, idx) => idx > 0 && isMostlyNumeric(c.key),
+    );
+    if (firstNumericIdx >= 0) {
+      columns[firstNumericIdx] = { ...columns[firstNumericIdx], bar: true };
+    }
+  }
+
+  return { columns, rows: parsedRows };
 };
 
 const fillMissingSeriesDays = (
@@ -985,9 +1154,29 @@ export const normalizeWidgetData = (
     });
   }
 
+  const tableData = parseTableData(
+    obj.columns,
+    Array.isArray(obj.rows)
+      ? obj.rows
+      : Array.isArray(obj.items)
+        ? obj.items
+        : null,
+  );
+  const columns = tableData.columns;
+  const rows = tableData.rows;
+
   const rawChart = typeof obj.chart === "string" ? obj.chart.trim().toLowerCase() : "";
   let chart: WidgetChartType;
-  if (lines && lines.length > 0) {
+  if (
+    rawChart === "table" ||
+    rawChart === "ranking" ||
+    rawChart === "leaderboard" ||
+    rawChart === "breakdown"
+  ) {
+    chart = "table";
+  } else if (rows && rows.length > 0 && rawChart !== "none" && rawChart !== "kpi") {
+    chart = "table";
+  } else if (lines && lines.length > 0) {
     chart = rawChart === "none" || rawChart === "kpi" ? "none" : "line";
   } else if (rawChart === "funnel") {
     chart = "funnel";
@@ -1097,6 +1286,8 @@ export const normalizeWidgetData = (
     chart,
     series,
     ...(lines ? { lines } : {}),
+    ...(columns ? { columns } : {}),
+    ...(rows ? { rows } : {}),
     current,
     target,
     targetLabel,

@@ -678,6 +678,34 @@ export interface SharedFile {
   updatedAt: number;
 }
 
+export type ChatMessageAuthorType = "human" | "agent";
+
+export interface ChatMessage {
+  id: string;
+  projectId: string;
+  userEmail: string;
+  authorType: ChatMessageAuthorType;
+  authorName: string;
+  body: string;
+  model?: string | null;
+  turnId?: string | null;
+  createdAt: number;
+}
+
+export interface ProjectChatState {
+  messages: ChatMessage[];
+  lastReadAt: number | null;
+  unreadCount: number;
+}
+
+export interface PendingProjectChatSummary {
+  userEmail: string;
+  messageCount: number;
+  latestMessageAt: number;
+  awaitingReply: boolean;
+  recentMessages: ChatMessage[];
+}
+
 export interface ProjectDetail {
   project: Project;
   viewerRole: ProjectMemberRole;
@@ -700,6 +728,9 @@ export interface ProjectDetail {
   agents?: ProjectAgent[];
   boardMessages?: BoardMessage[];
   latestBoardSeq?: number;
+  chatMessages?: ChatMessage[];
+  chatUnreadCount?: number;
+  chatLastReadAt?: number | null;
 }
 
 export type AgentRole =
@@ -764,6 +795,8 @@ export interface ProjectLiveDelta {
   latestEventTimestamp: number;
   latestVersion: number;
   latestBoardSeq: number;
+  latestChatAt?: number;
+  unreadChatCount?: number;
   watcherOnline: boolean;
   connectedWatchers: AgentWatcher[];
   runs: AgentRun[];

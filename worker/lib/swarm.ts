@@ -10,6 +10,7 @@ import type {
   ProjectLiveDelta,
   WakeEvent,
 } from "../../src/types";
+import { getUserChatLiveSummary } from "./chat";
 import {
   enqueueWakeEvent,
   listActiveProjectLocks,
@@ -1379,6 +1380,7 @@ export const getProjectLiveDelta = async (
   opts?: {
     sinceEventId?: string | null;
     sinceBoardSeq?: number | null;
+    viewerEmail?: string | null;
     now?: number;
   },
 ): Promise<ProjectLiveDelta> => {
@@ -1391,6 +1393,7 @@ export const getProjectLiveDelta = async (
     locks,
     agents,
     boardResult,
+    chatSummary,
   ] = await Promise.all([
     db
       .prepare(
@@ -1417,6 +1420,9 @@ export const getProjectLiveDelta = async (
           : undefined,
       limit: 50,
     }),
+    opts?.viewerEmail
+      ? getUserChatLiveSummary(db, projectId, opts.viewerEmail)
+      : Promise.resolve({ latestChatAt: 0, unreadChatCount: 0 }),
   ]);
 
   return {
@@ -1424,6 +1430,8 @@ export const getProjectLiveDelta = async (
     latestEventTimestamp: latestEventRow?.timestamp ? Number(latestEventRow.timestamp) : 0,
     latestVersion: Number(latestDocRow?.max_ver ?? 0),
     latestBoardSeq: boardResult.latestSeq,
+    latestChatAt: chatSummary.latestChatAt,
+    unreadChatCount: chatSummary.unreadChatCount,
     watcherOnline: connectedWatchers.length > 0,
     connectedWatchers,
     runs,

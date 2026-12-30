@@ -9,6 +9,7 @@ import type {
   IssueComment,
   LedgerEvent,
   ModelSummary,
+  PendingProjectChatSummary,
   Project,
   ProjectLock,
   ProjectMember,
@@ -334,6 +335,7 @@ export interface BuildProjectStateInput {
   models?: ModelSummary[];
   widgetMetrics?: WidgetMetricSummary[];
   sharedFiles?: SharedFile[];
+  pendingChats?: PendingProjectChatSummary[];
   usage?: ProjectUsageCompact | null;
   options?: ReadProjectStateOptions;
 }
@@ -521,6 +523,22 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
       ...(compactMetrics.length > 0 ? { metrics: compactMetrics } : {}),
       ...(input.models && input.models.length > 0
         ? { models: input.models }
+        : {}),
+      ...(input.pendingChats && input.pendingChats.length > 0
+        ? {
+            pendingChats: input.pendingChats.map((chat) => ({
+              userEmail: chat.userEmail,
+              messageCount: chat.messageCount,
+              latestMessageAt: chat.latestMessageAt,
+              recentMessages: chat.recentMessages.slice(-4).map((m) => ({
+                id: m.id,
+                authorType: m.authorType,
+                authorName: m.authorName,
+                body: truncateText(m.body, 500).text,
+                createdAt: m.createdAt,
+              })),
+            })),
+          }
         : {}),
       ...(input.usage ? { usage: compactUsageForState(input.usage) } : {}),
       openIssueCount: openIssuesRaw.length,

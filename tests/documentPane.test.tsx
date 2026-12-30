@@ -195,7 +195,7 @@ Checkout conversion is up 12%.
       versions: [makeVersion(docWithHomeWikiLinks)],
       activePageId: "goals",
     });
-    expect(subPageHtml).toContain("Back to Status");
+    expect(subPageHtml).toContain("Back to Dashboard");
     expect(subPageHtml).toContain("Go to Strategy");
   });
 
@@ -246,10 +246,10 @@ Checkout conversion is up 12%.
     expect(html).not.toContain("Eval due");
   });
 
-  it("renders a 1-click Back to Status header pill when viewing a knowledge-base sub-page", () => {
+  it("renders a 1-click Back to Dashboard header pill when viewing a knowledge-base sub-page", () => {
     const html = renderPane({ activePageId: "strategy" });
 
-    expect(html).toContain("Back to Status");
+    expect(html).toContain("Back to Dashboard");
     expect(html).toContain("Knowledge base");
     expect(html).toContain("Strategy");
     expect(html).toContain("Focus on organic search and onboarding conversion");

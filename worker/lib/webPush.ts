@@ -456,3 +456,61 @@ export const notifyUserAssignedPush = async (
 
   return { sent, removed: goneEndpoints.length, failed };
 };
+
+export const notifyUserChatReplyPush = async (
+  env: Env,
+  input: {
+    project: Pick<Project, "id" | "slug" | "name">;
+    toEmail: string;
+    body: string;
+  },
+  fetcher: typeof fetch = fetch,
+): Promise<{ sent: number; removed: number; failed: number }> => {
+  const recipient = input.toEmail.trim().toLowerCase();
+  if (!recipient || !recipient.includes("@")) {
+    return { sent: 0, removed: 0, failed: 0 };
+  }
+
+  const subscriptions = await listPushSubscriptionsForUser(env.DB, recipient);
+  if (subscriptions.length === 0) {
+    return { sent: 0, removed: 0, failed: 0 };
+  }
+
+  const vapidKeys = await getOrCreateVapidKeys(env);
+  const payload: WebPushPayload = {
+    title: truncateTitle(`${input.project.name} · Claire`, 110),
+    body: summarizePushBody(input.body),
+    url: `/projects/${encodeURIComponent(input.project.slug)}/chat`,
+    tag: `declare-chat-${input.project.id}`,
+    unreadCount: 1,
+  };
+
+  const results = await Promise.all(
+    subscriptions.map(async (sub) => ({
+      endpoint: sub.endpoint,
+      result: await sendWebPushToSubscription(sub, payload, vapidKeys, fetcher),
+    })),
+  );
+
+  let sent = 0;
+  let failed = 0;
+  const goneEndpoints: string[] = [];
+
+  for (const item of results) {
+    if (item.result.ok) {
+      sent += 1;
+    } else if (item.result.gone) {
+      goneEndpoints.push(item.endpoint);
+    } else {
+      failed += 1;
+    }
+  }
+
+  if (goneEndpoints.length > 0) {
+    await deletePushSubscriptionsByEndpoints(env.DB, goneEndpoints).catch(
+      () => undefined,
+    );
+  }
+
+  return { sent, removed: goneEndpoints.length, failed };
+};

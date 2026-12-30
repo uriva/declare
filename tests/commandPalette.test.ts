@@ -479,7 +479,7 @@ describe("buildPaletteOptions", () => {
       },
     ]);
 
-    // Inside a project, offers single-project send (claire) and never broadcast_all
+    // Inside a project, offers single-project actions (open issue + private chat) and never broadcast_all
     const inProject = buildPaletteOptions({
       projects: mixed,
       currentProjectId: "p-live-1",
@@ -489,6 +489,7 @@ describe("buildPaletteOptions", () => {
     });
     expect(inProject).toEqual([
       { kind: "claire", prompt: "Recreate all webhooks inside declare" },
+      { kind: "claire_chat", prompt: "Recreate all webhooks inside declare" },
     ]);
 
     // When all projects are killed, omits broadcast_all
@@ -527,12 +528,13 @@ describe("buildPaletteOptions", () => {
       nextAssignedIssue: nextIssue,
       rawInput: "field",
     });
-    expect(options).toHaveLength(2);
+    expect(options).toHaveLength(3);
     expect(options[0].kind).toBe("project");
     if (options[0].kind === "project") {
       expect(options[0].project.id).toBe(pFind.id);
     }
     expect(options[1]).toEqual({ kind: "claire", prompt: "field" });
+    expect(options[2]).toEqual({ kind: "claire_chat", prompt: "field" });
   });
 
   it("puts Next issue assigned to me first when query matches it, with Claire below", () => {
@@ -546,6 +548,7 @@ describe("buildPaletteOptions", () => {
     expect(options).toEqual([
       { kind: "next_issue", issue: nextIssue, score: 800, disabled: false },
       { kind: "claire", prompt: "next" },
+      { kind: "claire_chat", prompt: "next" },
     ]);
   });
 
@@ -560,6 +563,7 @@ describe("buildPaletteOptions", () => {
     expect(allQuery).toEqual([
       { kind: "all_assigned_issues", score: 800 },
       { kind: "claire", prompt: "all issues" },
+      { kind: "claire_chat", prompt: "all issues" },
     ]);
 
     const myIssuesQuery = buildPaletteOptions({
@@ -573,6 +577,7 @@ describe("buildPaletteOptions", () => {
       "all_assigned_issues",
       "next_issue",
       "claire",
+      "claire_chat",
     ]);
   });
 
@@ -589,6 +594,7 @@ describe("buildPaletteOptions", () => {
       "project",
       "all_assigned_issues",
       "claire",
+      "claire_chat",
     ]);
   });
 
@@ -603,6 +609,7 @@ describe("buildPaletteOptions", () => {
     expect(options).toEqual([
       { kind: "next_issue", issue: null, score: 800, disabled: true },
       { kind: "claire", prompt: "next" },
+      { kind: "claire_chat", prompt: "next" },
     ]);
     expect(findFirstEnabledOptionIndex(options)).toBe(1);
   });
@@ -654,10 +661,11 @@ describe("buildPaletteOptions", () => {
       "project",
       "next_issue",
       "claire",
+      "claire_chat",
     ]);
   });
 
-  it("shows only Claire when the user types a message that matches no project or command", () => {
+  it("shows Open issue (default) and Send to my chat when the user types a message that matches no project or command", () => {
     const options = buildPaletteOptions({
       projects: all,
       currentProjectId: pDeclare.id,
@@ -667,6 +675,7 @@ describe("buildPaletteOptions", () => {
     });
     expect(options).toEqual([
       { kind: "claire", prompt: "Check why conversions fell yesterday" },
+      { kind: "claire_chat", prompt: "Check why conversions fell yesterday" },
     ]);
   });
 
@@ -684,7 +693,7 @@ describe("buildPaletteOptions", () => {
     expect(options).toHaveLength(5);
   });
 
-  it("treats multi-line input strictly as a message to Claire", () => {
+  it("treats multi-line input strictly as a message to Claire (issue + chat)", () => {
     const options = buildPaletteOptions({
       projects: all,
       currentProjectId: pDeclare.id,
@@ -694,6 +703,7 @@ describe("buildPaletteOptions", () => {
     });
     expect(options).toEqual([
       { kind: "claire", prompt: "nexus\ncheck status" },
+      { kind: "claire_chat", prompt: "nexus\ncheck status" },
     ]);
   });
 });

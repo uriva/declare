@@ -13,6 +13,7 @@ import {
   parseWidgetBlock,
   parseWidgetDirectives,
   resolveWidgetRange,
+  shouldUseHorizontalBars,
   wrapChartLabel,
 } from "../src/lib/widgetSpec";
 import {
@@ -1205,5 +1206,86 @@ main = (a: string, b: string) => {
     expect(seen.get("us.posthog.com")?.url).toBe(
       `https://us.posthog.com/api/stats?api_key=${encodeURIComponent(secretB)}`,
     );
+  });
+
+  it("normalizes multi-column table widgets, auto-infers columns + primary bar, and detects horizontal breakdowns", () => {
+    const tableWidget = normalizeWidgetData({
+      title: "Store performance",
+      value: "15 active stores",
+      subtitle: "Users, previews, and store clicks by store",
+      chart: "table",
+      rows: [
+        { store: "Zara", users: 42, clicks: 19, ctr: "45%" },
+        { store: "Terminal X", users: 31, clicks: 14, ctr: "45%" },
+        { store: "H&M", users: 18, clicks: 4, ctr: "22%" },
+      ],
+    });
+    expect(tableWidget.chart).toBe("table");
+    expect(tableWidget.rows).toHaveLength(3);
+    expect(tableWidget.columns).toEqual([
+      { key: "store", label: "Store", align: "left" },
+      { key: "users", label: "Users", align: "right", bar: true },
+      { key: "clicks", label: "Clicks", align: "right" },
+      { key: "ctr", label: "Ctr", align: "left" },
+    ]);
+
+    // Auto-selects table motif when rows are supplied without explicit chart field
+    const inferred = normalizeWidgetData({
+      title: "Users per store",
+      rows: [{ store: "Fox", users: 12 }],
+    });
+    expect(inferred.chart).toBe("table");
+    expect(inferred.rows).toEqual([{ store: "Fox", users: 12 }]);
+
+    // Categorical bars with >6 labels auto-switch to horizontal ranked breakdown, while time-series bars stay vertical
+    const storeBars = Array.from({ length: 10 }, (_, idx) => ({
+      label: `Store ${idx + 1}`,
+      value: 100 - idx * 8,
+    }));
+    expect(shouldUseHorizontalBars("bar", storeBars)).toBe(true);
+    expect(shouldUseHorizontalBars("bar", storeBars.slice(0, 5))).toBe(false);
+
+    const dailyBars = Array.from({ length: 10 }, (_, idx) => ({
+      label: `Dec ${idx + 1}`,
+      value: idx + 1,
+    }));
+    expect(shouldUseHorizontalBars("bar", dailyBars)).toBe(false);
+  });
+
+  it("scrubs Vault secrets from table widget cells returned by Safescript", async () => {
+    const secretVal = "phx_secret_table_leak_999";
+    const res = await executeSafescriptWidget({
+      code: `
+// title: Store metrics
+// secrets: api=POSTHOG_KEY
+main = (api: string) => {
+  r = httpRequest({
+    url: "https://us.posthog.com/api/stores",
+    method: "GET",
+    headers: { Authorization: "Bearer " + api }
+  });
+  data = jsonParse(r.body);
+  return {
+    value: "2 stores",
+    chart: "table",
+    rows: data.rows
+  };
+}
+`,
+      vaultSecrets: [
+        { name: "POSTHOG_KEY", value: secretVal, hosts: ["us.posthog.com"] },
+      ],
+      baseFetch: async () =>
+        new Response(
+          JSON.stringify({
+            rows: [{ store: `Echo ${secretVal}`, users: 12 }],
+          }),
+          { status: 200 },
+        ),
+    });
+
+    expect(res.chart).toBe("table");
+    expect(res.rows?.[0]?.store).not.toContain(secretVal);
+    expect(JSON.stringify(res)).not.toContain(secretVal);
   });
 });

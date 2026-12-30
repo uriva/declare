@@ -53,6 +53,13 @@ import {
   mergeThreeWay,
 } from "./lib/diff";
 import {
+  appendUserChatMessage,
+  getUserChatState,
+  listUserChatMessages,
+  markUserChatRead,
+  MAX_CHAT_MESSAGE_LENGTH,
+} from "./lib/chat";
+import {
   buildAccountExportFilename,
   exportAccountData,
 } from "./lib/accountExport";
@@ -1768,6 +1775,7 @@ app.get("/api/projects/:id", async (c) => {
     sharedFiles,
     agents,
     boardResult,
+    chatState,
   ] = await Promise.all([
     getDocVersions(c.env.DB, project.id),
     getIssuesWithComments(c.env.DB, project.id, actorEmail),
@@ -1787,6 +1795,7 @@ app.get("/api/projects/:id", async (c) => {
     listProjectSharedFiles(c.env.DB, project.id),
     listProjectAgents(c.env.DB, project.id),
     listBoardMessages(c.env.DB, project.id, { limit: 50 }),
+    getUserChatState(c.env.DB, project.id, actorEmail, 80),
   ]);
 
   const hydratedIssues = issues.map((issue) => {
@@ -1856,8 +1865,112 @@ app.get("/api/projects/:id", async (c) => {
     agents,
     boardMessages: boardResult.messages,
     latestBoardSeq: boardResult.latestSeq,
+    chatMessages: chatState.messages,
+    chatUnreadCount: chatState.unreadCount,
+    chatLastReadAt: chatState.lastReadAt,
   };
   return c.json(detail);
+});
+
+// --- Per-User Private Chat with Claire (strictly scoped to signed-in userEmail) ---
+app.get("/api/projects/:id/chat", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const rawLimit = c.req.query("limit");
+  const limit =
+    rawLimit != null && rawLimit !== "" && Number.isFinite(Number(rawLimit))
+      ? Number(rawLimit)
+      : 80;
+  const chatState = await getUserChatState(
+    c.env.DB,
+    access.project.id,
+    actorEmail,
+    limit,
+  );
+  return c.json(chatState);
+});
+
+app.post("/api/projects/:id/chat", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const { project } = access;
+  if (project.status !== "active") {
+    return c.json(
+      { error: `Project is ${project.status}; chat is currently inactive.` },
+      400,
+    );
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { body?: string };
+  const text = typeof body.body === "string" ? body.body.trim() : "";
+  if (!text) {
+    return c.json({ error: "Message body is required" }, 400);
+  }
+  if (text.length > MAX_CHAT_MESSAGE_LENGTH) {
+    return c.json(
+      {
+        error: `Message is too long (max ${MAX_CHAT_MESSAGE_LENGTH.toLocaleString()} characters).`,
+      },
+      400,
+    );
+  }
+
+  const message = await appendUserChatMessage(c.env.DB, {
+    projectId: project.id,
+    userEmail: actorEmail,
+    authorType: "human",
+    authorName: actorEmail,
+    body: text,
+  });
+
+  const recentMessages = await listUserChatMessages(
+    c.env.DB,
+    project.id,
+    actorEmail,
+    { limit: 8 },
+  );
+
+  const wakeResult = await wakeProjectAgents(c.env, project, {
+    kind: "chat.message",
+    reason: `Private chat message from ${actorEmail}`,
+    actorEmail,
+    skipLedgerEvent: true,
+    liveStep: "Replying in chat",
+    eventMetadata: {
+      userEmail: actorEmail,
+      messageId: message.id,
+      body: text,
+      recentMessages: recentMessages.map((m) => ({
+        authorType: m.authorType,
+        authorName: m.authorName,
+        body: m.body.slice(0, 800),
+        createdAt: m.createdAt,
+      })),
+    },
+    taskDescription: `Private chat message from ${actorEmail} (not shared with other users in this project). Reply directly to ${actorEmail} via \`dcl chat reply --user ${actorEmail} --body-file - <<'EOF'\` (never share or quote this private chat with other project members or in the shared Log). Message:\n\n${text}`,
+  });
+
+  return c.json(
+    {
+      message,
+      woken: wakeResult.woken,
+      run: wakeResult.run ?? null,
+    },
+    201,
+  );
+});
+
+app.post("/api/projects/:id/chat/read", async (c) => {
+  const actorEmail = c.get("userEmail");
+  const access = await getProjectAccess(c, c.req.param("id"));
+  if (!access) return c.json({ error: "Project not found" }, 404);
+  const lastReadAt = await markUserChatRead(
+    c.env.DB,
+    access.project.id,
+    actorEmail,
+  );
+  return c.json({ ok: true, lastReadAt });
 });
 
 app.get("/api/projects/:id/shared-files", async (c) => {

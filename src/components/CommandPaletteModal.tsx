@@ -6,6 +6,8 @@ import {
   FileAudio,
   Film,
   List,
+  Lock,
+  MessageSquare,
   Send,
   X,
 } from "lucide-react";
@@ -43,6 +45,7 @@ interface CommandPaletteModalProps {
   onJumpToIssue: (issue: AssignedIssueSummary) => void;
   onOpenAssignedIssues: () => void;
   onSendToClaire: (prompt: string) => Promise<void>;
+  onSendToChat?: (prompt: string) => Promise<void>;
   onBroadcastToAllProjects?: (prompt: string) => Promise<void>;
 }
 
@@ -61,13 +64,15 @@ export const CommandPaletteModal = ({
   onJumpToIssue,
   onOpenAssignedIssues,
   onSendToClaire,
+  onSendToChat,
   onBroadcastToAllProjects,
 }: CommandPaletteModalProps) => {
   const [input, setInput] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [sending, setSending] = useState(false);
+  const [sendingTarget, setSendingTarget] = useState<"issue" | "chat" | "broadcast" | null>(null);
   const [confirmingBroadcast, setConfirmingBroadcast] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sending = sendingTarget !== null;
   const [attachments, setAttachments] = useState<ProjectMedia[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -191,24 +196,42 @@ export const CommandPaletteModal = ({
     canSendToClaire && (isRequest || attachments.length > 0) && !isUploading;
   const canBroadcastMessage = canBroadcastAll && isRequest;
 
+  const buildFullPrompt = () => {
+    const mediaMarkdown = attachments.map((m) => m.markdown).join("\n");
+    return trimmed && mediaMarkdown
+      ? `${trimmed}\n\n${mediaMarkdown}`
+      : trimmed || mediaMarkdown;
+  };
+
   const handleSendToClaire = async () => {
     if (sending || !canSendMessage) return;
-    setSending(true);
+    setSendingTarget("issue");
     setError(null);
-    const mediaMarkdown = attachments.map((m) => m.markdown).join("\n");
-    const fullPrompt =
-      trimmed && mediaMarkdown
-        ? `${trimmed}\n\n${mediaMarkdown}`
-        : trimmed || mediaMarkdown;
     try {
-      await onSendToClaire(fullPrompt);
+      await onSendToClaire(buildFullPrompt());
       onClose();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not queue message for agent.",
+        err instanceof Error ? err.message : "Could not open issue for Claire.",
       );
     } finally {
-      setSending(false);
+      setSendingTarget(null);
+    }
+  };
+
+  const handleSendToChat = async () => {
+    if (sending || !canSendMessage || !onSendToChat) return;
+    setSendingTarget("chat");
+    setError(null);
+    try {
+      await onSendToChat(buildFullPrompt());
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not send message to chat.",
+      );
+    } finally {
+      setSendingTarget(null);
     }
   };
 
@@ -219,7 +242,7 @@ export const CommandPaletteModal = ({
       setError(null);
       return;
     }
-    setSending(true);
+    setSendingTarget("broadcast");
     setError(null);
     try {
       await onBroadcastToAllProjects(trimmed);
@@ -232,7 +255,7 @@ export const CommandPaletteModal = ({
       );
       setConfirmingBroadcast(false);
     } finally {
-      setSending(false);
+      setSendingTarget(null);
     }
   };
 
@@ -264,6 +287,8 @@ export const CommandPaletteModal = ({
       handleOpenAssignedIssues();
     } else if (option.kind === "broadcast_all") {
       void handleBroadcastAll();
+    } else if (option.kind === "claire_chat") {
+      void handleSendToChat();
     } else {
       void handleSendToClaire();
     }
@@ -272,10 +297,13 @@ export const CommandPaletteModal = ({
   const hasNavigableOptions = options.some(
     (o) =>
       o.kind !== "claire" &&
+      o.kind !== "claire_chat" &&
       o.kind !== "broadcast_all" &&
       !isPaletteOptionDisabled(o),
   );
-  const hasClaireOption = options.some((o) => o.kind === "claire");
+  const hasClaireOption = options.some(
+    (o) => o.kind === "claire" || o.kind === "claire_chat",
+  );
   const hasBroadcastOption = options.some((o) => o.kind === "broadcast_all");
   const hasIssueActions = Boolean(nextAssignedIssue) || !isAssignedIssuesView;
   const modEnterLabel = isMac ? "⌘↵" : "Ctrl+↵";
@@ -385,7 +413,11 @@ export const CommandPaletteModal = ({
                 if (e.metaKey || e.ctrlKey) {
                   if (canSendMessage) {
                     e.preventDefault();
-                    void handleSendToClaire();
+                    if (selectedOption?.kind === "claire_chat" && onSendToChat) {
+                      void handleSendToChat();
+                    } else {
+                      void handleSendToClaire();
+                    }
                   } else if (canBroadcastMessage) {
                     e.preventDefault();
                     void handleBroadcastAll();
@@ -513,9 +545,12 @@ export const CommandPaletteModal = ({
                 const showProjectHeading =
                   option.kind === "project" && prevKind !== "project";
                 const showClaireHeading =
-                  (option.kind === "claire" || option.kind === "broadcast_all") &&
+                  (option.kind === "claire" ||
+                    option.kind === "claire_chat" ||
+                    option.kind === "broadcast_all") &&
                   prevKind !== null &&
                   prevKind !== "claire" &&
+                  prevKind !== "claire_chat" &&
                   prevKind !== "broadcast_all";
 
                 if (option.kind === "all_assigned_issues") {
@@ -746,7 +781,7 @@ export const CommandPaletteModal = ({
                     <div key="claire-action">
                       {showClaireHeading && (
                         <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                          Agent
+                          Claire
                         </div>
                       )}
                       <button
@@ -768,31 +803,96 @@ export const CommandPaletteModal = ({
                         }`}
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
-                          <Send className="w-3.5 h-3.5 mt-0.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                          <CircleDot className="w-3.5 h-3.5 mt-0.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
                           <div className="min-w-0">
                             <div className="text-sm font-medium truncate">
-                              {sending ? "Sending to agent…" : "Send to agent"}
+                              {sendingTarget === "issue"
+                                ? "Opening issue…"
+                                : "Open issue for Claire"}
                             </div>
-                            {activeRun && (
-                              <div className="mt-0.5 flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                                <span
-                                  aria-hidden="true"
-                                  className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
-                                />
+                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                              {activeRun ? (
+                                <>
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                                  />
+                                  <span className="truncate">
+                                    Running: {activeRun.currentStep}
+                                  </span>
+                                </>
+                              ) : (
                                 <span className="truncate">
-                                  Running: {activeRun.currentStep}
+                                  Opens an issue so you see live progress &amp; result
                                 </span>
-                              </div>
-                            )}
+                              )}
+                            </div>
                           </div>
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
                           {currentProject && (
-                            <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 max-w-[160px] truncate">
+                            <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500 max-w-[140px] truncate">
                               {currentProject.name}
                             </span>
                           )}
+                          {isSelected && (
+                            <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                          )}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                }
+
+                if (option.kind === "claire_chat") {
+                  if (!onSendToChat) return null;
+                  return (
+                    <div key="claire-chat-action">
+                      {showClaireHeading && (
+                        <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                          Claire
+                        </div>
+                      )}
+                      <button
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={sending}
+                        onMouseMove={() => {
+                          if (activeIndex !== idx) setActiveIndex(idx);
+                        }}
+                        onClick={() => void handleSendToChat()}
+                        className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                          isSelected
+                            ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white"
+                            : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <MessageSquare className="w-3.5 h-3.5 mt-0.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium truncate">
+                              {sendingTarget === "chat"
+                                ? "Sending to chat…"
+                                : "Send to my chat"}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1 text-xs text-neutral-500 dark:text-neutral-400">
+                              <Lock className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                Private chat with Claire (only visible to you)
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
+                            Chat
+                          </span>
                           {isSelected && (
                             <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
                           )}
@@ -929,21 +1029,21 @@ export const CommandPaletteModal = ({
               {confirmingBroadcast
                 ? `↵ or ${modEnterLabel} confirm broadcast · Esc cancel`
                 : hasNavigableOptions && hasClaireOption
-                  ? `↑↓ navigate · ↵ select · ${modEnterLabel} send to agent`
+                  ? `↑↓ navigate · ↵ select · ${modEnterLabel} open issue`
                   : hasNavigableOptions && hasBroadcastOption
                     ? `↑↓ navigate · ↵ select · ${modEnterLabel} send to all`
                     : hasNavigableOptions
                       ? canSendToClaire
-                        ? "↑↓ navigate · ↵ select · Type to ask agent"
+                        ? "↑↓ navigate · ↵ select · Type to ask Claire"
                         : canBroadcastAll
                           ? "↑↓ navigate · ↵ select · Type to message all projects"
                           : "↑↓ navigate · ↵ select"
                       : hasClaireOption
-                        ? "↵ send · Shift+↵ newline · Updates post to Issues & Log"
+                        ? "↵ open issue · ↓ ↵ send to chat · Shift+↵ newline"
                         : hasBroadcastOption
                           ? "↵ arm broadcast (requires 2nd confirmation) · Shift+↵ newline"
                           : canSendToClaire
-                            ? "Type to ask agent · Shift+↵ newline · Updates post to Issues & Log"
+                            ? "Type to open an issue or chat with Claire · Shift+↵ newline"
                             : "Updates post to Issues & Log"}
             </span>
             <span className="sm:hidden">
@@ -951,30 +1051,43 @@ export const CommandPaletteModal = ({
                 ? "Tap Confirm send to broadcast"
                 : hasOtherProjects || hasIssueActions
                   ? canSendToClaire
-                    ? "Tap an action or type to ask agent"
+                    ? "Tap an action or type to ask Claire"
                     : canBroadcastAll
                       ? "Tap an action or type to message all"
                       : "Tap an action"
-                  : "Updates post to Issues & Log"}
+                  : "Opens an issue or private chat"}
             </span>
           </span>
 
           {canSendToClaire && (
-            <button
-              type="button"
-              onClick={() => void handleSendToClaire()}
-              disabled={sending || !canSendMessage}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer disabled:cursor-default shrink-0"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>
-                {sending
-                  ? "Sending…"
-                  : isUploading
-                    ? "Uploading…"
-                    : "Send to agent"}
-              </span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onSendToChat && (
+                <button
+                  type="button"
+                  onClick={() => void handleSendToChat()}
+                  disabled={sending || !canSendMessage}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-neutral-400 dark:hover:border-neutral-500 disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-default shrink-0"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>{sendingTarget === "chat" ? "Sending…" : "Chat"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleSendToClaire()}
+                disabled={sending || !canSendMessage}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer disabled:cursor-default shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>
+                  {sendingTarget === "issue"
+                    ? "Opening…"
+                    : isUploading
+                      ? "Uploading…"
+                      : "Open issue"}
+                </span>
+              </button>
+            </div>
           )}
 
           {canBroadcastAll && (

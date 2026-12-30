@@ -5,6 +5,7 @@ import type {
   AssignedIssueSummary,
   BillingStatus,
   BoardMessage,
+  ChatMessage,
   DocVersion,
   HighlightFeedItem,
   Issue,
@@ -13,6 +14,7 @@ import type {
   OAuthTokenAuthMethod,
   Project,
   ProjectAgent,
+  ProjectChatState,
   ProjectDetail,
   ProjectLiveDelta,
   ProjectLock,
@@ -522,6 +524,23 @@ export const api = {
         method: "POST",
         body: JSON.stringify(input),
       },
+    ),
+  getChat: (projectId: string, limit?: number) =>
+    request<ProjectChatState>(
+      `/api/projects/${encodeURIComponent(projectId)}/chat${limit ? `?limit=${limit}` : ""}`,
+    ),
+  sendChatMessage: (projectId: string, body: string) =>
+    request<{ message: ChatMessage; woken: boolean; run?: AgentRun | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/chat`,
+      {
+        method: "POST",
+        body: JSON.stringify({ body }),
+      },
+    ),
+  markChatRead: (projectId: string) =>
+    request<{ ok: boolean; lastReadAt: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/chat/read`,
+      { method: "POST" },
     ),
   wakeClaire: (projectId: string, prompt?: string) =>
     request<{ woken: boolean; message?: string; run?: AgentRun | null }>(

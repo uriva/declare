@@ -60,9 +60,16 @@ import {
   updateProjectWebhook,
   verifyWebhookHmacSha256,
 } from "./controlPlane";
+import {
+  appendUserChatMessage,
+  listProjectChatThreads,
+  listUserChatMessages,
+  normalizeChatEmail,
+} from "./chat";
 import { mergeThreeWay } from "./diff";
 import { notifyUrgentIssueEmail } from "./email";
 import { markClaireStartingIfWatched, resolveBaseUrl } from "./orchestrator";
+import { notifyUserChatReplyPush } from "./webPush";
 import {
   buildCompactProjectState,
   buildDocumentReadResult,
@@ -287,6 +294,10 @@ export const handleAgentAction = async (
         ? Math.max(0, Math.min(50, Math.floor(parsedEventsLimit)))
         : 12;
 
+      const isAgentCaller =
+        c.get("authType") === "token" && c.get("tokenScope") !== "human";
+      const viewerEmail = normalizeChatEmail(c.get("userEmail") ?? "");
+
       const [
         versions,
         issues,
@@ -296,9 +307,10 @@ export const handleAgentAction = async (
         locks,
         webhooks,
         schedules,
-        wakeEvents,
+        rawWakeEvents,
         usage,
         sharedFiles,
+        pendingChats,
       ] = await Promise.all([
         getDocVersions(c.env.DB, project.id, 2),
         getIssuesWithComments(c.env.DB, project.id),
@@ -313,7 +325,24 @@ export const handleAgentAction = async (
         listRecentWakeEvents(c.env.DB, project.id, 15),
         getProjectUsageCompact(c.env.DB, project.id),
         listProjectSharedFiles(c.env.DB, project.id),
+        listProjectChatThreads(c.env.DB, project.id, {
+          pendingOnly: true,
+          onlyUserEmail: isAgentCaller ? null : viewerEmail || "__none__",
+          limitUsers: 10,
+          messagesPerUser: 4,
+        }),
       ]);
+
+      // Strictly keep private per-user chat wakes out of other users' state snapshots
+      const wakeEvents = isAgentCaller
+        ? rawWakeEvents
+        : rawWakeEvents.filter((w) => {
+            if (w.kind !== "chat.message") return true;
+            const target = normalizeChatEmail(
+              String(w.payload?.userEmail ?? w.actor ?? ""),
+            );
+            return Boolean(viewerEmail && target === viewerEmail);
+          });
 
       const latest = versions[0] ?? null;
       const previous = versions[1] ?? null;
@@ -351,6 +380,7 @@ export const handleAgentAction = async (
           models,
           widgetMetrics,
           sharedFiles,
+          pendingChats,
           usage,
           options: {
             includeDocument:
@@ -1451,6 +1481,66 @@ export const handleAgentAction = async (
       });
     }
 
+    if (actionName === "reply_chat") {
+      const targetEmail = normalizeChatEmail(
+        String(params.userEmail ?? params.user ?? ""),
+      );
+      if (!targetEmail || !targetEmail.includes("@")) {
+        return c.json(
+          { ok: false, error: "userEmail is required for reply_chat" },
+          400,
+        );
+      }
+      const rawBody = normalizeEscapedNewlines(String(params.body ?? "")).trim();
+      if (!rawBody) {
+        return c.json({ ok: false, error: "body is required" }, 400);
+      }
+      const rejected = rejectIfShellMangled(
+        { body: rawBody },
+        `dcl chat reply --user ${targetEmail} --body-file - <<'EOF'`,
+      );
+      if (rejected) return rejected;
+
+      const members = await listProjectMembers(c.env.DB, project.id);
+      const isMember =
+        normalizeChatEmail(project.ownerEmail) === targetEmail ||
+        members.some((m) => normalizeChatEmail(m.email) === targetEmail);
+      if (!isMember) {
+        return c.json(
+          {
+            ok: false,
+            error: `User ${targetEmail} is not a member of this project.`,
+          },
+          404,
+        );
+      }
+
+      const body = normalizeAgentMarkdown(rawBody);
+      const message = await appendUserChatMessage(c.env.DB, {
+        projectId: project.id,
+        userEmail: targetEmail,
+        authorType: "agent",
+        authorName: agentName,
+        body,
+        model: turnCtx.model,
+        turnId: turnCtx.turnId,
+      });
+
+      const execCtx = getSafeExecutionCtx(c);
+      const pushTask = notifyUserChatReplyPush(c.env, {
+        project,
+        toEmail: targetEmail,
+        body,
+      }).catch(() => undefined);
+      if (execCtx) {
+        execCtx.waitUntil(pushTask);
+      } else {
+        await pushTask;
+      }
+
+      return c.json({ ok: true, message }, 201);
+    }
+
     if (actionName === "finish_cycle") {
       const explicitRole = resolveExplicitAgentRole(c, params);
       if (explicitRole && explicitRole !== "coordinator") {
@@ -1688,6 +1778,32 @@ export const registerControlPlaneRoutes = (
     });
   });
 
+  app.get("/api/projects/:id/agent/chat", async (c) => {
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins/agents can read project chat threads.",
+    );
+    if (!admin.ok) return admin.response;
+    const { access } = admin;
+    const rawUser = c.req.query("user")?.trim() || c.req.query("userEmail")?.trim() || "";
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit != null && rawLimit !== "" ? Number(rawLimit) : undefined;
+    if (rawUser) {
+      const userEmail = normalizeChatEmail(rawUser);
+      const messages = await listUserChatMessages(c.env.DB, access.project.id, userEmail, {
+        limit: limit != null && Number.isFinite(limit) ? limit : undefined,
+      });
+      return c.json({ userEmail, messages });
+    }
+    const threads = await listProjectChatThreads(c.env.DB, access.project.id, {
+      pendingOnly: c.req.query("pending") === "true",
+      limitUsers: 25,
+      messagesPerUser: 5,
+    });
+    return c.json({ threads });
+  });
+
   app.post("/api/projects/:id/agent/:action", async (c) => {
     const admin = await requireProjectAdmin(c, c.req.param("id"));
     if (!admin.ok) return admin.response;
@@ -1885,6 +2001,7 @@ export const registerControlPlaneRoutes = (
         sinceBoardSeq != null && Number.isFinite(sinceBoardSeq)
           ? sinceBoardSeq
           : null,
+      viewerEmail: c.get("userEmail"),
     });
     return c.json(delta);
   });

@@ -15,6 +15,7 @@ import {
   normalizeWidgetData,
   parseIsoDayUtcMs,
   parseWidgetBlock,
+  shouldUseHorizontalBars,
   wrapChartLabel,
   type WidgetGoodDirection,
   type WidgetLineSeries,
@@ -22,6 +23,8 @@ import {
   type WidgetRangeInput,
   type WidgetRangePreset,
   type WidgetSeriesPoint,
+  type WidgetTableColumn,
+  type WidgetTableRow,
 } from "../lib/widgetSpec";
 
 interface MetricWidgetProps {
@@ -91,6 +94,283 @@ const formatPct = (ratio: number): string => {
   if (pct <= 0) return "0%";
   if (pct < 10) return `${pct.toFixed(1).replace(/\.0$/, "")}%`;
   return `${Math.round(pct)}%`;
+};
+
+const COMPACT_TABLE_LIMIT = 10;
+
+const MonochromeHorizontalBars = ({
+  series,
+  unit,
+  goodDirection = "up",
+}: {
+  series: WidgetSeriesPoint[];
+  unit?: string | null;
+  goodDirection?: WidgetGoodDirection;
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const maxVal = Math.max(...series.map((s) => Math.max(0, s.value)), 1);
+  const totalVal = series.reduce((sum, s) => sum + Math.max(0, s.value), 0);
+  const visible = expanded ? series : series.slice(0, COMPACT_TABLE_LIMIT);
+  const hiddenCount = Math.max(0, series.length - visible.length);
+
+  return (
+    <div className="space-y-1.5 pt-1" role="list" aria-label="Breakdown">
+      {visible.map((pt, idx) => {
+        const pctOfMax = Math.max(0, Math.min(100, (Math.max(0, pt.value) / maxVal) * 100));
+        const share = totalVal > 0 ? pt.value / totalVal : null;
+        return (
+          <div
+            key={`${pt.label}-${idx}`}
+            role="listitem"
+            className="grid grid-cols-[minmax(90px,150px)_1fr_auto] items-center gap-3 py-1"
+          >
+            <span
+              className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate"
+              title={pt.label}
+            >
+              {pt.label}
+            </span>
+            <div className="h-2 w-full rounded-full bg-neutral-200/75 dark:bg-neutral-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-neutral-900 dark:bg-neutral-100 transition-all"
+                style={{ width: `${Math.max(pctOfMax, pt.value > 0 ? 2 : 0)}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-end gap-1.5 font-mono tabular-nums whitespace-nowrap text-xs">
+              <span className="font-medium text-neutral-950 dark:text-white">
+                {formatWithUnit(pt.value, unit)}
+              </span>
+              {share != null && totalVal > 0 && (
+                <span className="text-[11px] text-neutral-400 dark:text-neutral-500 w-9 text-right">
+                  {formatPct(share)}
+                </span>
+              )}
+              {pt.delta && (
+                <span
+                  className={`px-1 py-0.5 rounded text-[10px] leading-none ${deltaToneClass(pt.delta, goodDirection)}`}
+                >
+                  {pt.delta}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="pt-1 text-[11px] font-mono text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+        >
+          Show all {series.length} (+{hiddenCount} more)
+        </button>
+      )}
+      {expanded && series.length > COMPACT_TABLE_LIMIT && (
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="pt-1 text-[11px] font-mono text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+        >
+          Show top {COMPACT_TABLE_LIMIT}
+        </button>
+      )}
+    </div>
+  );
+};
+
+const MonochromeTableWidget = ({
+  columns,
+  rows,
+  goodDirection = "up",
+}: {
+  columns: WidgetTableColumn[];
+  rows: WidgetTableRow[];
+  goodDirection?: WidgetGoodDirection;
+}) => {
+  const [sortKey, setSortKey] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
+  const [expanded, setExpanded] = useState(false);
+
+  const maxByCol = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const col of columns) {
+      if (!col.bar) continue;
+      let max = 0;
+      for (const row of rows) {
+        const val = row[col.key];
+        if (typeof val === "number" && Number.isFinite(val) && val > max) {
+          max = val;
+        }
+      }
+      map.set(col.key, max);
+    }
+    return map;
+  }, [columns, rows]);
+
+  const sortedRows = useMemo(() => {
+    if (!sortKey) return rows;
+    const copy = [...rows];
+    copy.sort((a, b) => {
+      const av = a[sortKey];
+      const bv = b[sortKey];
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      if (typeof av === "number" && typeof bv === "number") {
+        return sortDir === "asc" ? av - bv : bv - av;
+      }
+      const cmp = String(av).localeCompare(String(bv), undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+    return copy;
+  }, [rows, sortKey, sortDir]);
+
+  const visibleRows = expanded
+    ? sortedRows
+    : sortedRows.slice(0, COMPACT_TABLE_LIMIT);
+  const hiddenCount = Math.max(0, sortedRows.length - visibleRows.length);
+
+  const toggleSort = (key: string) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
+    } else {
+      setSortKey(key);
+      setSortDir("desc");
+    }
+  };
+
+  return (
+    <div className="space-y-2 pt-0.5">
+      <div className="overflow-x-auto -mx-1 px-1">
+        <table className="w-full border-collapse text-xs">
+          <thead>
+            <tr className="border-b border-neutral-200 dark:border-neutral-800">
+              {columns.map((col) => {
+                const isSorted = sortKey === col.key;
+                const alignRight = col.align === "right";
+                return (
+                  <th
+                    key={col.key}
+                    className={`py-1.5 font-mono text-[10px] uppercase tracking-wider font-medium text-neutral-400 dark:text-neutral-500 whitespace-nowrap ${
+                      alignRight ? "text-right pl-3" : "text-left pr-3"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSort(col.key)}
+                      className={`inline-flex items-center gap-1 hover:text-neutral-900 dark:hover:text-neutral-200 transition-colors cursor-pointer ${
+                        isSorted
+                          ? "text-neutral-900 dark:text-neutral-100"
+                          : ""
+                      }`}
+                    >
+                      <span>{col.label}</span>
+                      {isSorted && (
+                        <span aria-hidden="true">
+                          {sortDir === "desc" ? "↓" : "↑"}
+                        </span>
+                      )}
+                    </button>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.map((row, rowIdx) => (
+              <tr
+                key={rowIdx}
+                className="border-b border-neutral-100 dark:border-neutral-800/70 last:border-b-0"
+              >
+                {columns.map((col, colIdx) => {
+                  const val = row[col.key];
+                  const alignRight = col.align === "right";
+                  const isDeltaCol =
+                    col.key.toLowerCase() === "delta" ||
+                    col.key.toLowerCase() === "change";
+                  const barMax = col.bar ? (maxByCol.get(col.key) ?? 0) : 0;
+                  const barPct =
+                    col.bar &&
+                    typeof val === "number" &&
+                    Number.isFinite(val) &&
+                    barMax > 0
+                      ? Math.max(0, Math.min(100, (val / barMax) * 100))
+                      : 0;
+
+                  const formatted =
+                    val == null
+                      ? "—"
+                      : typeof val === "number"
+                        ? formatWithUnit(val, col.unit)
+                        : typeof val === "boolean"
+                          ? val
+                            ? "Yes"
+                            : "No"
+                          : val;
+
+                  return (
+                    <td
+                      key={col.key}
+                      className={`py-2 whitespace-nowrap ${
+                        alignRight
+                          ? "text-right pl-3 font-mono tabular-nums text-neutral-900 dark:text-neutral-100"
+                          : colIdx === 0
+                            ? "text-left pr-3 font-medium text-neutral-900 dark:text-neutral-100 max-w-[200px] truncate"
+                            : "text-left pr-3 text-neutral-600 dark:text-neutral-300"
+                      }`}
+                    >
+                      {isDeltaCol && typeof val === "string" && val.trim() ? (
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono leading-none tabular-nums ${deltaToneClass(val, goodDirection)}`}
+                        >
+                          {val}
+                        </span>
+                      ) : col.bar && barMax > 0 && typeof val === "number" ? (
+                        <div className="inline-flex items-center justify-end gap-2 min-w-[96px]">
+                          <div className="w-14 h-1.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 overflow-hidden shrink-0">
+                            <div
+                              className="h-full rounded-full bg-neutral-900 dark:bg-neutral-100"
+                              style={{
+                                width: `${Math.max(barPct, val > 0 ? 4 : 0)}%`,
+                              }}
+                            />
+                          </div>
+                          <span>{formatted}</span>
+                        </div>
+                      ) : (
+                        formatted
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="text-[11px] font-mono text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+        >
+          Show all {sortedRows.length} rows (+{hiddenCount} more)
+        </button>
+      )}
+      {expanded && sortedRows.length > COMPACT_TABLE_LIMIT && (
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="text-[11px] font-mono text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors cursor-pointer"
+        >
+          Show top {COMPACT_TABLE_LIMIT}
+        </button>
+      )}
+    </div>
+  );
 };
 
 const MonochromeProgressChart = ({ data }: { data: WidgetMetricData }) => {
@@ -1714,25 +1994,45 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
         </div>
       ) : data ? (
         <>
-          <div className="flex items-baseline gap-2.5 flex-wrap">
-            <span className="text-3xl font-semibold tracking-tight tabular-nums text-neutral-950 dark:text-white leading-none">
-              {data.value}
-            </span>
-            {data.delta && (
-              <span
-                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none tabular-nums ${deltaToneClass(data.delta, data.goodDirection)}`}
-              >
-                {data.delta}
-              </span>
-            )}
-            {data.subtitle && (
-              <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                {data.subtitle}
-              </span>
-            )}
-          </div>
+          {(data.value !== "—" || data.delta || data.subtitle) && (
+            <div className="flex items-baseline gap-2.5 flex-wrap">
+              {data.value !== "—" && (
+                <span className="text-3xl font-semibold tracking-tight tabular-nums text-neutral-950 dark:text-white leading-none">
+                  {data.value}
+                </span>
+              )}
+              {data.delta && (
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono leading-none tabular-nums ${deltaToneClass(data.delta, data.goodDirection)}`}
+                >
+                  {data.delta}
+                </span>
+              )}
+              {data.subtitle && (
+                <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                  {data.subtitle}
+                </span>
+              )}
+            </div>
+          )}
 
-          {data.chart === "progress" ? (
+          {data.chart === "table" &&
+          data.columns &&
+          data.columns.length > 0 &&
+          data.rows &&
+          data.rows.length > 0 ? (
+            <MonochromeTableWidget
+              columns={data.columns}
+              rows={data.rows}
+              goodDirection={data.goodDirection}
+            />
+          ) : data.chart === "table" && data.series && data.series.length > 0 ? (
+            <MonochromeHorizontalBars
+              series={data.series}
+              unit={data.unit}
+              goodDirection={data.goodDirection}
+            />
+          ) : data.chart === "progress" ? (
             <MonochromeProgressChart data={data} />
           ) : data.chart === "funnel" && data.series && data.series.length > 0 ? (
             <MonochromeFunnelChart
@@ -1743,6 +2043,14 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
           ) : data.chart === "line" && data.lines && data.lines.length > 0 ? (
             <MultiLineSvgChart
               lines={data.lines}
+              unit={data.unit}
+              goodDirection={data.goodDirection}
+            />
+          ) : data.series &&
+            data.series.length > 0 &&
+            shouldUseHorizontalBars(data.chart ?? "none", data.series) ? (
+            <MonochromeHorizontalBars
+              series={data.series}
               unit={data.unit}
               goodDirection={data.goodDirection}
             />

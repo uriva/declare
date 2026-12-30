@@ -29,6 +29,11 @@ export interface PaletteClaireOption {
   prompt: string;
 }
 
+export interface PaletteClaireChatOption {
+  kind: "claire_chat";
+  prompt: string;
+}
+
 export interface PaletteBroadcastAllOption {
   kind: "broadcast_all";
   prompt: string;
@@ -40,6 +45,7 @@ export type PaletteOption =
   | PaletteNextIssueOption
   | PaletteAllAssignedIssuesOption
   | PaletteClaireOption
+  | PaletteClaireChatOption
   | PaletteBroadcastAllOption;
 
 export const isPaletteOptionDisabled = (option: PaletteOption): boolean =>
@@ -460,6 +466,9 @@ export const buildPaletteOptions = ({
   const claireOption: PaletteClaireOption | null = canSendToClaire
     ? { kind: "claire", prompt: trimmed }
     : null;
+  const claireChatOption: PaletteClaireChatOption | null = canSendToClaire
+    ? { kind: "claire_chat", prompt: trimmed }
+    : null;
   const broadcastAllOption: PaletteBroadcastAllOption | null = canBroadcastAll
     ? { kind: "broadcast_all", prompt: trimmed, projectCount: activeProjectsCount }
     : null;
@@ -468,6 +477,7 @@ export const buildPaletteOptions = ({
     const ordered: PaletteOption[] = [];
     if (canSendWithAttachments && claireOption) {
       ordered.push(claireOption);
+      if (claireChatOption) ordered.push(claireChatOption);
     }
     if (nextIssueOption) ordered.push(nextIssueOption);
     if (allAssignedIssuesOption) ordered.push(allAssignedIssuesOption);
@@ -485,6 +495,7 @@ export const buildPaletteOptions = ({
   const ordered: PaletteOption[] = [];
   if (canSendWithAttachments && claireOption) {
     ordered.push(claireOption);
+    if (claireChatOption) ordered.push(claireChatOption);
   }
   if (matchedIssueCommands.length > 0 && matchedProjects.length > 0) {
     if (matchedIssueCommands[0].score >= matchedProjects[0].score) {
@@ -498,7 +509,10 @@ export const buildPaletteOptions = ({
     ordered.push(...matchedProjects);
   }
 
-  if (!canSendWithAttachments && claireOption) ordered.push(claireOption);
+  if (!canSendWithAttachments && claireOption) {
+    ordered.push(claireOption);
+    if (claireChatOption) ordered.push(claireChatOption);
+  }
   if (broadcastAllOption) ordered.push(broadcastAllOption);
   return ordered;
 };

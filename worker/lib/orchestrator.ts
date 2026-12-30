@@ -1,5 +1,6 @@
 import type { Env } from "../types";
 import type { AgentRun, Project, WakeEvent } from "../../src/types";
+import { deleteProjectChatData } from "./chat";
 import {
   advanceProjectSchedule,
   enqueueWakeEvent,
@@ -82,6 +83,8 @@ export const wakeProjectAgents = async (
     actorEmail?: string | null;
     eventMetadata?: Record<string, unknown> | null;
     causeEventId?: string | null;
+    skipLedgerEvent?: boolean;
+    liveStep?: string | null;
   },
 ): Promise<{
   woken: boolean;
@@ -99,18 +102,22 @@ export const wakeProjectAgents = async (
   const actor = input.actorEmail || "system";
   const kind = input.kind || "project.wake";
 
-  const ledgerEvent = await appendEvent(env.DB, {
-    projectId: project.id,
-    actor,
-    action: "agent.wake_queued",
-    summary: input.actorEmail
-      ? `Queued wake: ${input.reason}`
-      : `Wake queued: ${input.reason}`,
-    targetType: "project",
-    targetId: project.id,
-    causeEventId: input.causeEventId ?? null,
-    metadata: input.eventMetadata ?? null,
-  });
+  let causeEventId = input.causeEventId ?? null;
+  if (!input.skipLedgerEvent) {
+    const ledgerEvent = await appendEvent(env.DB, {
+      projectId: project.id,
+      actor,
+      action: "agent.wake_queued",
+      summary: input.actorEmail
+        ? `Queued wake: ${input.reason}`
+        : `Wake queued: ${input.reason}`,
+      targetType: "project",
+      targetId: project.id,
+      causeEventId: input.causeEventId ?? null,
+      metadata: input.eventMetadata ?? null,
+    });
+    causeEventId = input.causeEventId ?? ledgerEvent.id;
+  }
 
   const wakeEvent = await enqueueWakeEvent(env.DB, {
     projectId: project.id,
@@ -121,12 +128,16 @@ export const wakeProjectAgents = async (
       ...(input.eventMetadata ?? {}),
       ...(input.taskDescription ? { instructions: input.taskDescription } : {}),
     },
-    causeEventId: input.causeEventId ?? ledgerEvent.id,
+    causeEventId,
   });
 
   let run: AgentRun | null = null;
   try {
-    run = await markClaireStartingIfWatched(env.DB, project.id, input.reason);
+    run = await markClaireStartingIfWatched(
+      env.DB,
+      project.id,
+      input.liveStep?.trim() || input.reason,
+    );
     if (run) {
       const meta = input.eventMetadata;
       const issueId =
@@ -250,6 +261,7 @@ export const deleteProject = async (
     .bind(project.id)
     .run()
     .catch(() => {});
+  await deleteProjectChatData(env.DB, project.id);
   await env.DB
     .prepare("DELETE FROM shared_file_projects WHERE project_id = ?")
     .bind(project.id)

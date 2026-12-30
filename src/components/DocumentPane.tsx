@@ -298,7 +298,7 @@ export const DocumentPane = ({
               value={searchQuery}
               onChange={setSearchQuery}
               placeholder="Search… (/)"
-              ariaLabel="Search status"
+              ariaLabel="Search dashboard"
               className="flex-1 min-w-0 sm:flex-none"
             />
           </div>
@@ -359,7 +359,7 @@ export const DocumentPane = ({
                           </span>
                           {page.isHome && (
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 shrink-0">
-                              Status
+                              Dashboard
                             </span>
                           )}
                         </div>
@@ -392,7 +392,7 @@ export const DocumentPane = ({
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-[#111111] text-neutral-700 hover:text-black hover:border-neutral-400 dark:text-neutral-300 dark:hover:text-white dark:hover:border-neutral-600 active:scale-95 transition-[colors,transform] cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>Back to Status</span>
+                      <span>Back to Dashboard</span>
                     </button>
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-neutral-400 dark:text-neutral-500 min-w-0">
                       <span className="shrink-0">Knowledge base</span>

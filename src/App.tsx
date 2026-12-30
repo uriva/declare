@@ -10,11 +10,11 @@ import {
   CreditCard,
   Download,
   FileDown,
-  FileText,
   Film,
   HelpCircle,
   Home,
   KeyRound,
+  LayoutDashboard,
   Loader2,
   LogOut,
   MessageSquare,
@@ -43,6 +43,7 @@ import type {
   AssignedIssueSummary,
   BillingStatus,
   BoardMessage,
+  ChatMessage,
   HighlightFeedItem,
   ProjectDetail,
   ProjectLiveDelta,
@@ -123,6 +124,7 @@ import { DocumentSideHighlights } from "./components/DocumentSideHighlights";
 import { LiveActivityBadge } from "./components/LiveActivityBadge";
 import { NextWakeupBadge } from "./components/NextWakeupBadge";
 import { IssuesTab } from "./components/IssuesTab";
+import { ChatTab } from "./components/ChatTab";
 import { VaultTab } from "./components/VaultTab";
 import { EventLogTab, type EventLogSubView } from "./components/EventLogTab";
 import { NewProjectModal } from "./components/NewProjectModal";
@@ -873,6 +875,9 @@ export const App = () => {
               agents: Array.isArray(delta.agents) ? delta.agents : prev.agents,
               boardMessages: mergedMsgs,
               latestBoardSeq: nextLatestBoardSeq,
+              ...(typeof delta.unreadChatCount === "number"
+                ? { chatUnreadCount: delta.unreadChatCount }
+                : {}),
             };
           };
 
@@ -880,6 +885,33 @@ export const App = () => {
             prev && prev.project.id === id ? mergeLiveDelta(prev) : prev,
           );
           updateCachedProjectDetail(detailCacheRef.current, id, mergeLiveDelta);
+
+          const currentLatestChatAt = (latestDetail?.chatMessages ?? []).reduce(
+            (maxAt, msg) =>
+              msg.id.startsWith("opt_") ? maxAt : Math.max(maxAt, msg.createdAt),
+            0,
+          );
+          if (
+            typeof delta.latestChatAt === "number" &&
+            delta.latestChatAt > currentLatestChatAt
+          ) {
+            void api
+              .getChat(id)
+              .then((chatState) => {
+                if (selectedIdRef.current !== id) return;
+                const applyChat = (prev: ProjectDetail): ProjectDetail => ({
+                  ...prev,
+                  chatMessages: chatState.messages,
+                  chatUnreadCount: chatState.unreadCount,
+                  chatLastReadAt: chatState.lastReadAt,
+                });
+                setDetail((prev) =>
+                  prev && prev.project.id === id ? applyChat(prev) : prev,
+                );
+                updateCachedProjectDetail(detailCacheRef.current, id, applyChat);
+              })
+              .catch(() => {});
+          }
 
           const currentEventId = latestDetail?.events[0]?.id ?? null;
           const currentVersion = latestDetail?.versions[0]?.version ?? 0;
@@ -2339,10 +2371,12 @@ export const App = () => {
   };
 
   const handleStartStarterChat = async (message: string) => {
-    if (!project) return;
+    const targetProject =
+      project ?? projects.find((p) => p.id === selectedId) ?? null;
+    if (!targetProject) return;
     const trimmed = message.trim();
     if (!trimmed) return;
-    const projectId = project.id;
+    const projectId = targetProject.id;
     const res = await api.openIssue(projectId, {
       title: deriveStarterChatTitle(trimmed),
       body: trimmed,
@@ -2369,18 +2403,117 @@ export const App = () => {
     updateCachedProjectDetail(detailCacheRef.current, projectId, applyUpdate);
     setActiveTab("issues");
     setSelectedIssueNumber(createdIssue.number);
-    syncUrl(project.slug, "issues", createdIssue.number, "push");
+    syncUrl(targetProject.slug, "issues", createdIssue.number, "push");
     void loadDetail(projectId, false).catch(() => {});
     void loadProjects().catch(() => {});
     const hasWatcher = (activeDetail?.connectedWatchers?.length ?? 0) > 0;
     flash(
-      project.status === "paused"
-        ? "Started chat (project paused)"
+      targetProject.status === "paused"
+        ? `Opened #${createdIssue.number} (project paused)`
         : hasWatcher
-          ? "Started chat with agent"
-          : "Started chat (no agent connected yet)",
+          ? `Opened #${createdIssue.number} for Claire`
+          : `Opened #${createdIssue.number} (no agent connected yet)`,
     );
   };
+
+  const handleSendChatMessage = async (
+    body: string,
+    opts?: { navigate?: boolean },
+  ) => {
+    const targetProject =
+      project ?? projects.find((p) => p.id === selectedId) ?? null;
+    if (!targetProject) return;
+    const trimmed = body.trim();
+    if (!trimmed) return;
+    const projectId = targetProject.id;
+    const optimisticId = `opt_chat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const now = Date.now();
+    const optimisticMsg: ChatMessage = {
+      id: optimisticId,
+      projectId,
+      userEmail: userEmail ?? "owner",
+      authorType: "human",
+      authorName: userEmail ?? "owner",
+      body: trimmed,
+      createdAt: now,
+    };
+
+    const appendOptimistic = (prev: ProjectDetail): ProjectDetail => ({
+      ...prev,
+      chatMessages: [...(prev.chatMessages ?? []), optimisticMsg],
+      chatUnreadCount: 0,
+      chatLastReadAt: Math.max(prev.chatLastReadAt ?? 0, now),
+    });
+    setDetail((prev) =>
+      prev && prev.project.id === projectId ? appendOptimistic(prev) : prev,
+    );
+    updateCachedProjectDetail(detailCacheRef.current, projectId, appendOptimistic);
+
+    if (opts?.navigate) {
+      setActiveTab("chat");
+      setSelectedIssueNumber(null);
+      syncUrl(targetProject.slug, "chat", null, "push");
+    }
+
+    try {
+      const res = await api.sendChatMessage(projectId, trimmed);
+      const reconcile = (prev: ProjectDetail): ProjectDetail => {
+        const existing = (prev.chatMessages ?? []).filter(
+          (m) => m.id !== optimisticId && m.id !== res.message.id,
+        );
+        const nextRuns = res.run
+          ? [res.run, ...prev.runs.filter((r) => r.id !== res.run!.id)]
+          : prev.runs;
+        return {
+          ...prev,
+          chatMessages: [...existing, res.message],
+          chatUnreadCount: 0,
+          chatLastReadAt: Math.max(prev.chatLastReadAt ?? 0, res.message.createdAt),
+          runs: nextRuns,
+        };
+      };
+      if (res.run) setClockNow(Date.now());
+      setDetail((prev) =>
+        prev && prev.project.id === projectId ? reconcile(prev) : prev,
+      );
+      updateCachedProjectDetail(detailCacheRef.current, projectId, reconcile);
+      const hasWatcher =
+        Boolean(res.run) ||
+        (activeDetail?.connectedWatchers?.length ?? 0) > 0;
+      if (!hasWatcher) {
+        flash("Sent to chat (queued — no agent connected yet)");
+      }
+    } catch (err) {
+      const rollback = (prev: ProjectDetail): ProjectDetail => ({
+        ...prev,
+        chatMessages: (prev.chatMessages ?? []).filter(
+          (m) => m.id !== optimisticId,
+        ),
+      });
+      setDetail((prev) =>
+        prev && prev.project.id === projectId ? rollback(prev) : prev,
+      );
+      updateCachedProjectDetail(detailCacheRef.current, projectId, rollback);
+      throw err;
+    }
+  };
+
+  const handleMarkChatRead = useCallback(() => {
+    const current = detailRef.current;
+    if (!current || (current.chatUnreadCount ?? 0) <= 0) return;
+    const projectId = current.project.id;
+    const now = Date.now();
+    const clearUnread = (prev: ProjectDetail): ProjectDetail => ({
+      ...prev,
+      chatUnreadCount: 0,
+      chatLastReadAt: Math.max(prev.chatLastReadAt ?? 0, now),
+    });
+    setDetail((prev) =>
+      prev && prev.project.id === projectId ? clearUnread(prev) : prev,
+    );
+    updateCachedProjectDetail(detailCacheRef.current, projectId, clearUnread);
+    void api.markChatRead(projectId).catch(() => {});
+  }, []);
 
   const handleToggleProjectStatus = async (
     targetProjectId: string,
@@ -3135,6 +3268,25 @@ export const App = () => {
               {detail && (
                 <>
                   <button
+                    data-tour="header-vault"
+                    onClick={() => navigateTab("vault")}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full transition-colors cursor-pointer ${
+                      activeTab === "vault"
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900"
+                    }`}
+                    title={`Vault (${detail.secrets.length} ${detail.secrets.length === 1 ? "secret" : "secrets"})`}
+                    aria-label={`Vault (${detail.secrets.length})`}
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    {detail.secrets.length > 0 && (
+                      <span className="text-xs font-mono">
+                        {detail.secrets.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
                     onClick={() => setShowCollaboratorsModal(true)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
                     title={`Collaborators (${detail.members.length})`}
@@ -3598,6 +3750,26 @@ export const App = () => {
                         role="menuitem"
                         onClick={() => {
                           setShowMobileMenu(false);
+                          navigateTab("vault");
+                        }}
+                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center justify-between gap-3 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-3">
+                          <KeyRound className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                          <span>Vault</span>
+                        </span>
+                        {detail.secrets.length > 0 && (
+                          <span className="text-xs font-mono text-neutral-400">
+                            {detail.secrets.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setShowMobileMenu(false);
                           setShowMovieModal(true);
                         }}
                         className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
@@ -4030,11 +4202,24 @@ export const App = () => {
                   [
                     {
                       id: "doc" as const,
-                      label: "Status",
+                      label: "Dashboard",
                       badge: null as string | null,
                       emphasizeBadge: false,
                       hasNotificationDot: false,
                       title: undefined as string | undefined,
+                    },
+                    {
+                      id: "chat" as const,
+                      label: "Chat",
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot:
+                        activeTab !== "chat" &&
+                        (activeDetail.chatUnreadCount ?? 0) > 0,
+                      title:
+                        (activeDetail.chatUnreadCount ?? 0) > 0
+                          ? `Private chat with Claire (${activeDetail.chatUnreadCount} unread)`
+                          : "Private chat with Claire (only visible to you)",
                     },
                     {
                       id: "issues" as const,
@@ -4051,14 +4236,6 @@ export const App = () => {
                           : myOpenIssuesCount > 0
                             ? `${myOpenIssuesCount} assigned to you (${openIssues.length} open)`
                             : `${openIssues.length} open (none assigned to you)`,
-                    },
-                    {
-                      id: "vault" as const,
-                      label: "Vault",
-                      badge: String(activeDetail.secrets.length),
-                      emphasizeBadge: false,
-                      hasNotificationDot: false,
-                      title: undefined as string | undefined,
                     },
                     {
                       id: "events" as const,
@@ -4273,6 +4450,30 @@ export const App = () => {
                   }}
                 />
               </div>
+            )}
+
+            {activeTab === "chat" && (
+              <ChatTab
+                projectId={project.id}
+                projectSlug={project.slug}
+                projectName={project.name}
+                projectStatus={project.status}
+                viewerEmail={userEmail}
+                messages={activeDetail.chatMessages ?? []}
+                issues={activeDetail.issues}
+                runs={liveActiveRuns}
+                isClaireActive={hasRunningAgents}
+                isMac={isMac}
+                onSendMessage={(body) => handleSendChatMessage(body)}
+                onPromoteToIssue={(body) => handleStartStarterChat(body)}
+                onMarkRead={handleMarkChatRead}
+                onOpenIssueNumber={(num) => {
+                  setActiveTab("issues");
+                  setSelectedIssueNumber(num);
+                  syncUrl(project.slug, "issues", num, "push");
+                  refreshActiveProject(project.id);
+                }}
+              />
             )}
 
             {activeTab === "issues" && (
@@ -4600,11 +4801,22 @@ export const App = () => {
                   [
                     {
                       id: "doc" as const,
-                      label: "Status",
-                      Icon: FileText,
+                      label: "Dashboard",
+                      Icon: LayoutDashboard,
                       badge: null as string | null,
                       emphasizeBadge: false,
                       hasNotificationDot: false,
+                      hasActiveDot: false,
+                    },
+                    {
+                      id: "chat" as const,
+                      label: "Chat",
+                      Icon: MessageSquare,
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot:
+                        activeTab !== "chat" &&
+                        (activeDetail.chatUnreadCount ?? 0) > 0,
                       hasActiveDot: false,
                     },
                     {
@@ -4619,18 +4831,6 @@ export const App = () => {
                             : null,
                       emphasizeBadge: myOpenIssuesCount > 0,
                       hasNotificationDot: unreadOpenIssuesCount > 0,
-                      hasActiveDot: false,
-                    },
-                    {
-                      id: "vault" as const,
-                      label: "Vault",
-                      Icon: KeyRound,
-                      badge:
-                        activeDetail.secrets.length > 0
-                          ? String(activeDetail.secrets.length)
-                          : null,
-                      emphasizeBadge: false,
-                      hasNotificationDot: false,
                       hasActiveDot: false,
                     },
                     {
@@ -4811,36 +5011,10 @@ export const App = () => {
           onJumpToIssue={handleJumpToIssue}
           onOpenAssignedIssues={openAssignedIssues}
           onSendToClaire={async (prompt) => {
-            const targetProjectId = project?.id ?? selectedId;
-            const trimmedPrompt = prompt.trim();
-            if (!targetProjectId || !trimmedPrompt) return;
-            const res = await api.wakeClaire(targetProjectId, trimmedPrompt);
-            if (!res.woken) {
-              throw new Error(res.message || "Could not queue request for agent.");
-            }
-            if (res.run) {
-              setClockNow(Date.now());
-              setDetail((prev) => {
-                if (!prev || prev.project.id !== targetProjectId) return prev;
-                const without = prev.runs.filter((r) => r.id !== res.run!.id);
-                return { ...prev, runs: [res.run!, ...without] };
-              });
-              updateCachedProjectDetail(
-                detailCacheRef.current,
-                targetProjectId,
-                (cached) => {
-                  const without = cached.runs.filter(
-                    (r) => r.id !== res.run!.id,
-                  );
-                  return { ...cached, runs: [res.run!, ...without] };
-                },
-              );
-            }
-            void loadDetail(targetProjectId, false).catch(() => {});
-            const hasWatcher =
-              Boolean(res.run) ||
-              (activeDetail?.connectedWatchers?.length ?? 0) > 0;
-            flash(hasWatcher ? "Sent to agent" : "Queued (no agent connected yet)");
+            await handleStartStarterChat(prompt);
+          }}
+          onSendToChat={async (prompt) => {
+            await handleSendChatMessage(prompt, { navigate: true });
           }}
           onBroadcastToAllProjects={async (prompt) => {
             const trimmedPrompt = prompt.trim();

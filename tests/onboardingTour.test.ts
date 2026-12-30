@@ -14,8 +14,8 @@ describe("onboardingTour", () => {
     expect(steps.map((s) => s.id)).toEqual([
       "document",
       "highlights",
+      "chat",
       "issues",
-      "vault",
       "log",
       "ask-claire",
     ]);
