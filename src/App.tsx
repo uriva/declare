@@ -92,6 +92,7 @@ import {
   buildBlogPostPath,
   buildIssuePath,
   buildProjectPath,
+  buildSignInPath,
   BLOG_PATH,
   HIGHLIGHTS_FEED_PATH,
   HOW_IT_WORKS_PATH,
@@ -106,6 +107,7 @@ import {
   parsePublicMovieToken,
   parseRoute,
   SHARED_FILES_PATH,
+  type SignInPlanIntent,
   type WorkspaceTab,
 } from "./lib/urls";
 import { findBlogPostBySlug } from "./lib/blog";
@@ -2061,6 +2063,20 @@ export const App = () => {
     }
   };
 
+  const openSignInFromHowItWorks = (plan?: SignInPlanIntent) => {
+    if (authState === "authed") {
+      closeHowItWorks();
+      return;
+    }
+    setIsHowItWorks(false);
+    if (typeof window !== "undefined") {
+      const basePath = isLandingPage ? LANDING_PAGE_PATH : "/";
+      const target = buildSignInPath({ basePath, plan });
+      window.history.pushState(null, "", target);
+      trackPageview(basePath);
+    }
+  };
+
   const openBlog = (slug?: string | null) => {
     const nextSlug = slug ?? null;
     const target = nextSlug ? buildBlogPostPath(nextSlug) : BLOG_PATH;
@@ -2197,6 +2213,7 @@ export const App = () => {
         onToggleTheme={toggleTheme}
         onOpenBlog={openBlog}
         onBack={closeHowItWorks}
+        onSignIn={openSignInFromHowItWorks}
       />
     );
   }

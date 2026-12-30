@@ -15,6 +15,61 @@ export const HOW_IT_WORKS_PATH = "/how-it-works";
 export const isHowItWorksPath = (pathname: string): boolean =>
   pathname.replace(/\/+$/, "") === HOW_IT_WORKS_PATH;
 
+export type SignInPlanIntent = "free" | "pro";
+
+export const SIGN_IN_HASH = "#sign-in";
+export const SIGN_IN_PATH = `/${SIGN_IN_HASH}`;
+
+export const buildSignInPath = (opts?: {
+  basePath?: string;
+  plan?: SignInPlanIntent | null;
+}): string => {
+  const rawBase = (opts?.basePath ?? "/").trim() || "/";
+  const base = rawBase === "/" ? "/" : rawBase.replace(/\/+$/, "");
+  const query = opts?.plan === "pro" ? "?plan=pro" : "";
+  return `${base}${query}${SIGN_IN_HASH}`;
+};
+
+export interface ParsedSignInIntent {
+  focusSignIn: boolean;
+  plan: SignInPlanIntent | null;
+}
+
+export const parseSignInIntent = (
+  search = "",
+  hash = "",
+): ParsedSignInIntent => {
+  const params = new URLSearchParams(search);
+  const rawPlan = params.get("plan")?.trim().toLowerCase();
+  const plan: SignInPlanIntent | null =
+    rawPlan === "pro" ? "pro" : rawPlan === "free" ? "free" : null;
+  const focusSignIn = hash.trim().toLowerCase() === SIGN_IN_HASH;
+  return { focusSignIn, plan };
+};
+
+export const resolvePostAuthNextPath = (
+  pathname: string,
+  search = "",
+  hash = "",
+): string | undefined => {
+  const params = new URLSearchParams(search);
+  params.delete("auth_error");
+  params.delete("plan");
+  const qs = params.toString();
+  const cleanPath = pathname.replace(/\/+$/, "") || "/";
+  if (
+    isBlogPath(cleanPath) ||
+    isHowItWorksPath(cleanPath) ||
+    isLandingPagePath(cleanPath)
+  ) {
+    return undefined;
+  }
+  if (cleanPath === "/" && !qs) {
+    return undefined;
+  }
+  return `${pathname}${qs ? `?${qs}` : ""}${hash}`;
+};
+
 export const BLOG_PATH = "/blog";
 
 export const isBlogPath = (pathname: string): boolean => {

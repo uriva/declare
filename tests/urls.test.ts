@@ -10,6 +10,7 @@ import {
   buildLogEventUrl,
   buildProjectPath,
   buildPublicMovieUrl,
+  buildSignInPath,
   HIGHLIGHTS_FEED_PATH,
   HOW_IT_WORKS_PATH,
   isAssignedIssuesPath,
@@ -22,6 +23,10 @@ import {
   parseCommentHash,
   parsePublicMovieToken,
   parseRoute,
+  parseSignInIntent,
+  resolvePostAuthNextPath,
+  SIGN_IN_HASH,
+  SIGN_IN_PATH,
 } from "../src/lib/urls";
 
 describe("project, tab, and issue deep-link URLs", () => {
@@ -260,6 +265,57 @@ describe("project, tab, and issue deep-link URLs", () => {
     expect(isAssignedIssuesPath("/")).toBe(false);
     expect(isAssignedIssuesPath("/projects/acme-app/issues")).toBe(false);
     expect(isAssignedIssuesPath("/issues/12")).toBe(false);
+  });
+
+  it("builds and parses sign-in CTA paths, plan intent, and post-auth next paths", () => {
+    expect(SIGN_IN_HASH).toBe("#sign-in");
+    expect(SIGN_IN_PATH).toBe("/#sign-in");
+    expect(buildSignInPath()).toBe("/#sign-in");
+    expect(buildSignInPath({ plan: "free" })).toBe("/#sign-in");
+    expect(buildSignInPath({ plan: "pro" })).toBe("/?plan=pro#sign-in");
+    expect(buildSignInPath({ basePath: "/home", plan: "pro" })).toBe(
+      "/home?plan=pro#sign-in",
+    );
+    expect(buildSignInPath({ basePath: "/home/" })).toBe("/home#sign-in");
+
+    expect(parseSignInIntent("", "#sign-in")).toEqual({
+      focusSignIn: true,
+      plan: null,
+    });
+    expect(parseSignInIntent("?plan=pro", "#sign-in")).toEqual({
+      focusSignIn: true,
+      plan: "pro",
+    });
+    expect(parseSignInIntent("?plan=PRO", "#SIGN-IN")).toEqual({
+      focusSignIn: true,
+      plan: "pro",
+    });
+    expect(parseSignInIntent("?plan=free", "#pricing")).toEqual({
+      focusSignIn: false,
+      plan: "free",
+    });
+    expect(parseSignInIntent("?plan=unknown", "")).toEqual({
+      focusSignIn: false,
+      plan: null,
+    });
+
+    expect(resolvePostAuthNextPath("/", "", "")).toBeUndefined();
+    expect(resolvePostAuthNextPath("/", "", "#sign-in")).toBeUndefined();
+    expect(
+      resolvePostAuthNextPath("/", "?plan=pro", "#sign-in"),
+    ).toBeUndefined();
+    expect(
+      resolvePostAuthNextPath("/", "?auth_error=expired", "#sign-in"),
+    ).toBeUndefined();
+    expect(resolvePostAuthNextPath("/how-it-works", "", "")).toBeUndefined();
+    expect(resolvePostAuthNextPath("/home", "", "#sign-in")).toBeUndefined();
+    expect(resolvePostAuthNextPath("/blog/some-post", "", "")).toBeUndefined();
+    expect(resolvePostAuthNextPath("/", "?project=prj_1&issue=7", "")).toBe(
+      "/?project=prj_1&issue=7",
+    );
+    expect(
+      resolvePostAuthNextPath("/projects/acme/issues/4", "", "#comment-cmt_1"),
+    ).toBe("/projects/acme/issues/4#comment-cmt_1");
   });
 
   it("builds and parses public shared movie links", () => {
