@@ -11,6 +11,7 @@ import {
   Play,
   ShieldCheck,
   Sun,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { trackEvent } from "../lib/analytics";
@@ -24,6 +25,11 @@ import {
   SIGN_IN_HASH,
   type SignInPlanIntent,
 } from "../lib/urls";
+import {
+  attemptVideoPlay,
+  requestVideoFullscreen,
+  syncVideoTime,
+} from "../lib/videoFullscreen";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { LandingHeroCanvas, type HeroScene } from "./LandingHeroCanvas";
 
@@ -448,8 +454,11 @@ export const LoginView = ({
   });
   const [loading, setLoading] = useState(false);
   const [videoStarted, setVideoStarted] = useState(false);
+  const [fullscreenModalOpen, setFullscreenModalOpen] = useState(false);
+  const [modalInitialTime, setModalInitialTime] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const modalVideoRef = useRef<HTMLVideoElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const focusTimerRef = useRef<number | null>(null);
 
@@ -546,30 +555,38 @@ export const LoginView = ({
   };
 
   const startExplainerVideo = () => {
-    setVideoStarted(true);
-    const el = videoRef.current;
-    if (el) {
-      el.play().catch(() => {});
-    }
+    void attemptVideoPlay(videoRef.current).then((played) => {
+      if (played) {
+        setVideoStarted(true);
+      }
+    });
   };
 
+  const closeFullscreenModal = useCallback(() => {
+    const modalEl = modalVideoRef.current;
+    const inlineEl = videoRef.current;
+    syncVideoTime(modalEl, inlineEl);
+    modalEl?.pause();
+    setFullscreenModalOpen(false);
+  }, []);
+
   const openExplainerFullscreen = () => {
-    const el = videoRef.current as
-      | (HTMLVideoElement & {
-          webkitEnterFullscreen?: () => void;
-          webkitRequestFullscreen?: () => void;
-        })
-      | null;
-    if (!el) return;
-    setVideoStarted(true);
-    el.play().catch(() => {});
-    if (typeof el.requestFullscreen === "function") {
-      el.requestFullscreen().catch(() => {});
-    } else if (typeof el.webkitEnterFullscreen === "function") {
-      el.webkitEnterFullscreen();
-    } else if (typeof el.webkitRequestFullscreen === "function") {
-      el.webkitRequestFullscreen();
-    }
+    const el = videoRef.current;
+    void requestVideoFullscreen(el, {
+      onFallbackModal: () => {
+        if (el && Number.isFinite(el.currentTime)) {
+          setModalInitialTime(el.currentTime);
+        }
+        setFullscreenModalOpen(true);
+      },
+    }).then(async (outcome) => {
+      if (outcome !== "fallback-modal") {
+        const played = await attemptVideoPlay(el);
+        if (played) {
+          setVideoStarted(true);
+        }
+      }
+    });
   };
 
   const scrollToDemoAndPlay = () => {
@@ -579,6 +596,46 @@ export const LoginView = ({
     }
     startExplainerVideo();
   };
+
+  useEffect(() => {
+    setVideoStarted(false);
+  }, [theme]);
+
+  useEffect(() => {
+    if (!fullscreenModalOpen) return;
+    const modalEl = modalVideoRef.current;
+    if (modalEl && modalInitialTime > 0 && modalEl.readyState >= 1) {
+      syncVideoTime({ currentTime: modalInitialTime }, modalEl);
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeFullscreenModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [fullscreenModalOpen, modalInitialTime, closeFullscreenModal]);
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof document === "undefined" ||
+      isAuthed
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get("auth_error")) return;
+    const target = document.getElementById("sign-in");
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [isAuthed]);
 
   const handleBlogClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
@@ -780,7 +837,7 @@ export const LoginView = ({
         </div>
 
         {/* Hero bottom rail: compatible agents + click-only mode switcher */}
-        <div className="relative z-10 w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-6 sm:pb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="relative z-10 w-full max-w-[1380px] mx-auto px-5 sm:px-8 lg:px-12 pb-6 sm:pb-8 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <p className="text-xs font-mono text-white/85">
             Works with Claude Code · Codex · Gemini · OpenCode · Antigravity · T3
           </p>
@@ -788,7 +845,7 @@ export const LoginView = ({
           <div
             role="tablist"
             aria-label="Hero product focus"
-            className="inline-flex items-center gap-0.5 sm:gap-1 p-1 rounded-full border border-white/20 bg-black/25 backdrop-blur-xs self-start sm:self-auto max-w-full overflow-x-auto no-scrollbar"
+            className="inline-flex flex-wrap sm:flex-nowrap items-center gap-1 p-1 rounded-2xl sm:rounded-full border border-white/20 bg-black/25 backdrop-blur-xs self-start lg:self-auto max-w-full"
           >
             {HERO_SCENES.map((item) => {
               const active = item.id === scene;
@@ -806,7 +863,7 @@ export const LoginView = ({
                   }`}
                 >
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                       active ? "bg-[#0a0a0c]" : "bg-white/40"
                     }`}
                   />
@@ -874,9 +931,9 @@ export const LoginView = ({
                 type="button"
                 onClick={openExplainerFullscreen}
                 aria-label="Watch explainer video fullscreen"
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] text-xs font-mono text-[var(--lp-ink)] hover:border-[var(--lp-ink-faint)] transition-colors cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] text-xs font-mono text-[var(--lp-ink)] hover:border-[var(--lp-ink-faint)] transition-colors cursor-pointer shrink-0"
               >
-                <Maximize2 className="w-3.5 h-3.5" />
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
                 Fullscreen
               </button>
             </div>
@@ -1052,7 +1109,10 @@ export const LoginView = ({
                     ref={emailInputRef}
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (error) setError(null);
+                    }}
                     placeholder="you@domain.com"
                     autoComplete="email"
                     required
@@ -1060,7 +1120,10 @@ export const LoginView = ({
                   />
 
                   {error && (
-                    <p className="text-xs text-red-600 dark:text-red-400">
+                    <p
+                      role="alert"
+                      className="text-xs text-red-600 dark:text-red-400"
+                    >
                       {error}
                     </p>
                   )}
@@ -1139,12 +1202,9 @@ export const LoginView = ({
             </div>
 
             <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  Living project wiki
-                </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
-              </div>
+              <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
+                Living project wiki
+              </h3>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
                 Declare rules, goals, constraints, and live Safescript metrics
                 in one versioned wiki. Throw in new ideas as plain text and your
@@ -1170,12 +1230,9 @@ export const LoginView = ({
             </div>
 
             <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  One-message issues
-                </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
-              </div>
+              <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
+                One-message issues
+              </h3>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
                 Chats assume you remember 12 hours of scroll. Issues condense
                 the full context into one message by default, making context
@@ -1201,12 +1258,9 @@ export const LoginView = ({
             </div>
 
             <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  No thread lifecycle
-                </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
-              </div>
+              <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
+                No thread lifecycle
+              </h3>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
                 Your agent wakes on webhooks and schedules, coordinates parallel
                 subagents with TTL locks, and creates, forks, or archives its
@@ -1232,12 +1286,9 @@ export const LoginView = ({
             </div>
 
             <div className="relative z-10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
-                  Human as a resource
-                </h3>
-                <ArrowUpRight className="w-4 h-4 opacity-55 shrink-0" />
-              </div>
+              <h3 className="lp-editorial text-xl sm:text-2xl font-semibold tracking-tight">
+                Human as a resource
+              </h3>
               <p className="text-sm text-[var(--lp-ink-muted)] leading-relaxed">
                 Keep secrets host-scoped in an encrypted Vault. Deep dive or
                 pair program outside whenever you want, while maintenance and
@@ -1538,6 +1589,56 @@ export const LoginView = ({
           <div className="lp-footer-watermark">DECLARE</div>
         </div>
       </footer>
+
+      {/* ── In-Page Fullscreen Lightbox Fallback (Mobile WebViews / Restricted Browsers) ── */}
+      {fullscreenModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Explainer video fullscreen player"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              closeFullscreenModal();
+            }
+          }}
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-xs flex flex-col items-center justify-center p-3 sm:p-6"
+        >
+          <div className="w-full max-w-5xl flex items-center justify-between gap-4 pb-3 text-white">
+            <span className="font-mono text-xs text-white/75">
+              declare · 1:42 walkthrough
+            </span>
+            <button
+              type="button"
+              onClick={closeFullscreenModal}
+              aria-label="Close fullscreen video"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-white/12 hover:bg-white/20 text-white text-sm font-medium border border-white/20 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+              Close
+            </button>
+          </div>
+
+          <div className="w-full max-w-5xl aspect-video rounded-xl overflow-hidden bg-black border border-white/15">
+            <video
+              key={`modal-${theme}`}
+              ref={modalVideoRef}
+              src={explainerVideoSrc}
+              poster={explainerPosterSrc}
+              controls
+              playsInline
+              autoPlay
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                if (modalInitialTime > 0) {
+                  syncVideoTime({ currentTime: modalInitialTime }, e.currentTarget);
+                }
+              }}
+              onPlay={handleExplainerPlay}
+              className="w-full h-full object-contain block"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

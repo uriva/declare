@@ -1,0 +1,281 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { LoginView } from "../src/components/LoginView";
+import {
+  attemptVideoPlay,
+  requestVideoFullscreen,
+  syncVideoTime,
+  type FullscreenCapableVideo,
+} from "../src/lib/videoFullscreen";
+
+const renderLanding = (
+  overrides: Partial<Parameters<typeof LoginView>[0]> = {},
+) =>
+  renderToStaticMarkup(
+    <LoginView
+      theme="light"
+      onToggleTheme={() => {}}
+      onOpenBlog={() => {}}
+      onOpenHowItWorks={() => {}}
+      onAuthenticated={() => {}}
+      {...overrides}
+    />,
+  );
+
+describe("videoFullscreen helpers", () => {
+  it("uses standard requestFullscreen when supported and skips fallback modal", async () => {
+    const onFallbackModal = vi.fn();
+    const video: FullscreenCapableVideo = {
+      readyState: 2,
+      requestFullscreen: vi.fn().mockResolvedValue(undefined),
+      webkitEnterFullscreen: vi.fn(),
+    };
+
+    const outcome = await requestVideoFullscreen(video, { onFallbackModal });
+
+    expect(outcome).toBe("native");
+    expect(video.requestFullscreen).toHaveBeenCalledTimes(1);
+    expect(video.webkitEnterFullscreen).not.toHaveBeenCalled();
+    expect(onFallbackModal).not.toHaveBeenCalled();
+  });
+
+  it("falls back to webkitRequestFullscreen when standard requestFullscreen rejects", async () => {
+    const onFallbackModal = vi.fn();
+    const video: FullscreenCapableVideo = {
+      readyState: 2,
+      requestFullscreen: vi.fn().mockRejectedValue(new Error("NotAllowedError")),
+      webkitRequestFullscreen: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const outcome = await requestVideoFullscreen(video, { onFallbackModal });
+
+    expect(outcome).toBe("webkit-request");
+    expect(video.webkitRequestFullscreen).toHaveBeenCalledTimes(1);
+    expect(onFallbackModal).not.toHaveBeenCalled();
+  });
+
+  it("falls back to iOS webkitEnterFullscreen when metadata is already loaded", async () => {
+    const onFallbackModal = vi.fn();
+    const video: FullscreenCapableVideo = {
+      readyState: 1,
+      requestFullscreen: vi.fn().mockRejectedValue(new Error("WebView blocked")),
+      webkitEnterFullscreen: vi.fn(),
+    };
+
+    const outcome = await requestVideoFullscreen(video, { onFallbackModal });
+
+    expect(outcome).toBe("webkit-enter");
+    expect(video.webkitEnterFullscreen).toHaveBeenCalledTimes(1);
+    expect(onFallbackModal).not.toHaveBeenCalled();
+  });
+
+  it("waits for loadedmetadata before calling webkitEnterFullscreen when readyState is 0", async () => {
+    const onFallbackModal = vi.fn();
+    const listeners = new Map<string, () => void>();
+    const video: FullscreenCapableVideo = {
+      readyState: 0,
+      load: vi.fn(() => {
+        video.readyState = 1;
+        listeners.get("loadedmetadata")?.();
+      }),
+      addEventListener: vi.fn((type, fn) => {
+        if (typeof fn === "function") {
+          listeners.set(type, fn as () => void);
+        }
+      }),
+      removeEventListener: vi.fn(),
+      webkitEnterFullscreen: vi.fn(),
+    };
+
+    const outcome = await requestVideoFullscreen(video, {
+      onFallbackModal,
+      metadataTimeoutMs: 200,
+    });
+
+    expect(outcome).toBe("webkit-enter");
+    expect(video.load).toHaveBeenCalledTimes(1);
+    expect(video.webkitEnterFullscreen).toHaveBeenCalledTimes(1);
+    expect(onFallbackModal).not.toHaveBeenCalled();
+  });
+
+  it("pauses inline video and opens lightbox fallback modal when native fullscreen APIs fail", async () => {
+    const onFallbackModal = vi.fn();
+    const pause = vi.fn();
+    const video: FullscreenCapableVideo = {
+      readyState: 2,
+      pause,
+      requestFullscreen: vi.fn().mockRejectedValue(new Error("NotAllowedError")),
+      webkitEnterFullscreen: vi.fn(() => {
+        throw new Error("InvalidStateError");
+      }),
+    };
+
+    const outcome = await requestVideoFullscreen(video, { onFallbackModal });
+
+    expect(outcome).toBe("fallback-modal");
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(onFallbackModal).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens fallback modal when webkitSupportsFullscreen is false or video ref is null", async () => {
+    const onFallbackModal = vi.fn();
+    const unsupportedVideo: FullscreenCapableVideo = {
+      readyState: 2,
+      webkitSupportsFullscreen: false,
+      webkitEnterFullscreen: vi.fn(),
+    };
+
+    expect(
+      await requestVideoFullscreen(unsupportedVideo, { onFallbackModal }),
+    ).toBe("fallback-modal");
+    expect(unsupportedVideo.webkitEnterFullscreen).not.toHaveBeenCalled();
+    expect(await requestVideoFullscreen(null, { onFallbackModal })).toBe(
+      "fallback-modal",
+    );
+    expect(onFallbackModal).toHaveBeenCalledTimes(2);
+  });
+
+  it("attemptVideoPlay resolves true only when play() actually succeeds", async () => {
+    expect(await attemptVideoPlay(null)).toBe(false);
+    expect(await attemptVideoPlay({})).toBe(false);
+    expect(
+      await attemptVideoPlay({
+        play: vi.fn().mockResolvedValue(undefined),
+      }),
+    ).toBe(true);
+    expect(
+      await attemptVideoPlay({
+        play: vi.fn().mockRejectedValue(new Error("NotAllowedError")),
+      }),
+    ).toBe(false);
+    expect(
+      await attemptVideoPlay({
+        play: () => {
+          throw new Error("Unsupported");
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("syncVideoTime copies finite timestamps and ignores invalid or throwing seeks", () => {
+    const target = { currentTime: 0 };
+    expect(syncVideoTime({ currentTime: 42.5 }, target)).toBe(true);
+    expect(target.currentTime).toBe(42.5);
+
+    expect(syncVideoTime({ currentTime: Number.NaN }, target)).toBe(false);
+    expect(target.currentTime).toBe(42.5);
+
+    const throwingTarget = {
+      get currentTime() {
+        return 0;
+      },
+      set currentTime(_v: number) {
+        throw new Error("InvalidStateError");
+      },
+    };
+    expect(syncVideoTime({ currentTime: 12 }, throwingTarget)).toBe(false);
+  });
+});
+
+describe("LoginView landing page bug fixes", () => {
+  it("preserves the dark hero, explainer video, pricing, and footer while wrapping mobile hero pills without clipping", () => {
+    const html = renderLanding();
+
+    // Existing landing page structure preserved
+    expect(html).toContain("STOP MANAGING");
+    expect(html).toContain("CHAT THREADS");
+    expect(html).toContain('id="demo"');
+    expect(html).toContain('id="sign-in"');
+    expect(html).toContain('id="pricing"');
+    expect(html).toContain("DECLARE");
+
+    // Hero bottom pill bar wraps cleanly on narrow 375px viewports without horizontal clipping
+    const tablistMatch = html.match(
+      /<div role="tablist" aria-label="Hero product focus"[^>]*>([\s\S]*?)<\/div>/,
+    );
+    expect(tablistMatch).not.toBeNull();
+    const tablistTag = tablistMatch?.[0] ?? "";
+    expect(tablistTag).toContain("flex-wrap");
+    expect(tablistTag).toContain("rounded-2xl sm:rounded-full");
+    expect(tablistTag).not.toContain("overflow-x-auto");
+    expect(tablistTag).not.toContain("no-scrollbar");
+    expect(tablistTag).toContain("Desired State");
+    expect(tablistTag).toContain("One-Message Issues");
+    expect(tablistTag).toContain("Proactive Agent");
+  });
+
+  it("removes misleading non-interactive ArrowUpRight icons from the 4 pillar cards while keeping arrows on real links", () => {
+    const html = renderLanding();
+    const articles = [...html.matchAll(/<article class="lp-pillar-col"[\s\S]*?<\/article>/g)];
+
+    expect(articles).toHaveLength(4);
+    for (const [articleHtml] of articles) {
+      expect(articleHtml).not.toContain("lucide-arrow-up-right");
+    }
+
+    // Real links outside the pillar cards still keep their arrow indicators
+    expect(html).toContain("Read the blog post");
+    expect(html).toContain("lucide-arrow-up-right");
+  });
+
+  it("renders theme-matched explainer video, play overlay, and mobile Fullscreen trigger", () => {
+    const lightHtml = renderLanding({ theme: "light" });
+    expect(lightHtml).toContain("/declare-26-chats-explainer-light.mp4?v=3");
+    expect(lightHtml).toContain('aria-label="Play declare explainer video"');
+    expect(lightHtml).toContain('aria-label="Watch explainer video fullscreen"');
+
+    const darkHtml = renderLanding({ theme: "dark" });
+    expect(darkHtml).toContain("/declare-26-chats-explainer.mp4?v=3");
+    expect(darkHtml).toContain('aria-label="Play declare explainer video"');
+  });
+
+  it("surfaces ?auth_error= with an alert in #sign-in when landing with an expired magic link", () => {
+    const originalWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        location: {
+          origin: "https://declare.example.com",
+          pathname: "/",
+          search: "?auth_error=expired",
+          hash: "",
+        },
+      },
+    });
+    try {
+      const html = renderLanding();
+      expect(html).toContain('role="alert"');
+      expect(html).toContain("That sign-in link is invalid or expired.");
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: originalWindow,
+      });
+    }
+  });
+
+  it("wires theme reset, guarded playback state, auth_error scroll/clearing, and fullscreen modal fallback in LoginView", () => {
+    const src = readFileSync(
+      resolve(__dirname, "../src/components/LoginView.tsx"),
+      "utf8",
+    );
+
+    // 1. Fullscreen lightbox fallback modal with Escape, close, and bidirectional time sync
+    expect(src).toContain("requestVideoFullscreen(el,");
+    expect(src).toContain('role="dialog"');
+    expect(src).toContain('aria-label="Explainer video fullscreen player"');
+    expect(src).toContain('e.key === "Escape"');
+    expect(src).toContain("syncVideoTime(modalEl, inlineEl)");
+
+    // 2. Guarded videoStarted state & theme-change reset
+    expect(src).toContain("attemptVideoPlay(videoRef.current)");
+    expect(src).toMatch(/useEffect\(\(\)\s*=>\s*\{\s*setVideoStarted\(false\);\s*\},\s*\[theme\]\)/);
+
+    // 3. Scroll #sign-in into view when ?auth_error= is present & clear error on email edit
+    expect(src).toContain('if (!params.get("auth_error")) return;');
+    expect(src).toContain('document.getElementById("sign-in")');
+    expect(src).toMatch(/setEmail\(e\.target\.value\);\s*if \(error\) setError\(null\);/);
+  });
+});
