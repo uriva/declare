@@ -1,6 +1,11 @@
 import { ArrowLeft, ArrowUpRight, Check, Lock, Moon, Sun } from "lucide-react";
 import { DECLARE_PLANS } from "../lib/pricing";
-import { BLOG_PATH } from "../lib/urls";
+import {
+  BLOG_PATH,
+  buildSignInPath,
+  SIGN_IN_PATH,
+  type SignInPlanIntent,
+} from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 
 interface HowItWorksViewProps {
@@ -9,6 +14,7 @@ interface HowItWorksViewProps {
   onToggleTheme: () => void;
   onOpenBlog: () => void;
   onBack: () => void;
+  onSignIn?: (plan?: SignInPlanIntent) => void;
 }
 
 export const HowItWorksView = ({
@@ -17,6 +23,7 @@ export const HowItWorksView = ({
   onToggleTheme,
   onOpenBlog,
   onBack,
+  onSignIn,
 }: HowItWorksViewProps) => {
   const handleBackClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
@@ -24,6 +31,22 @@ export const HowItWorksView = ({
       onBack();
     }
   };
+
+  const handleSignInClick =
+    (plan?: SignInPlanIntent) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (isAuthed) {
+          onBack();
+          return;
+        }
+        if (onSignIn) {
+          onSignIn(plan);
+        } else {
+          onBack();
+        }
+      }
+    };
 
   const handleBlogClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
@@ -80,8 +103,8 @@ export const HowItWorksView = ({
             </button>
 
             <a
-              href="/"
-              onClick={handleBackClick}
+              href={isAuthed ? "/" : SIGN_IN_PATH}
+              onClick={handleSignInClick("free")}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
             >
               {isAuthed ? "Workspace" : "Sign in"}
@@ -125,6 +148,21 @@ export const HowItWorksView = ({
             </a>
             .
           </p>
+          {!isAuthed && (
+            <div className="pt-1 flex flex-wrap items-center gap-3">
+              <a
+                href={SIGN_IN_PATH}
+                onClick={handleSignInClick("free")}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
+              >
+                Start free with email
+                <ArrowUpRight className="w-4 h-4" />
+              </a>
+              <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                1 project free · no card · or self-host (MIT)
+              </span>
+            </div>
+          )}
           <div className="pt-2 max-w-xl">
             <AgentPromptBox />
           </div>
@@ -606,8 +644,12 @@ export const HowItWorksView = ({
                   </ul>
                 </div>
                 <a
-                  href="/"
-                  onClick={handleBackClick}
+                  href={
+                    isAuthed
+                      ? "/"
+                      : buildSignInPath({ plan: plan.id })
+                  }
+                  onClick={handleSignInClick(plan.id)}
                   className={`w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-full text-xs font-medium transition-opacity hover:opacity-90 ${
                     plan.id === "pro"
                       ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
@@ -632,8 +674,8 @@ export const HowItWorksView = ({
             Open source (MIT). Living wiki + issue queue. Bring your own agent.
           </p>
           <a
-            href="/"
-            onClick={handleBackClick}
+            href={isAuthed ? "/" : SIGN_IN_PATH}
+            onClick={handleSignInClick("free")}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
           >
             {isAuthed ? "Back to workspace" : "Sign in"}

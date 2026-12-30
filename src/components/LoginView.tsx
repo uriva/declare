@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -19,8 +19,10 @@ import { DECLARE_PLANS } from "../lib/pricing";
 import {
   BLOG_PATH,
   HOW_IT_WORKS_PATH,
-  isBlogPath,
-  LANDING_PAGE_PATH,
+  parseSignInIntent,
+  resolvePostAuthNextPath,
+  SIGN_IN_HASH,
+  type SignInPlanIntent,
 } from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { LandingHeroCanvas, type HeroScene } from "./LandingHeroCanvas";
@@ -30,6 +32,7 @@ interface LoginViewProps {
   onToggleTheme?: () => void;
   isAuthed?: boolean;
   userEmail?: string | null;
+  initialPlanIntent?: SignInPlanIntent | null;
   onOpenWorkspace?: () => void;
   onOpenBlog: () => void;
   onOpenHowItWorks: () => void;
@@ -70,20 +73,11 @@ const HERO_SCENES: readonly HeroSceneCopy[] = [
 
 const getNextPath = (): string | undefined => {
   if (typeof window === "undefined") return undefined;
-  const params = new URLSearchParams(window.location.search);
-  params.delete("auth_error");
-  const qs = params.toString();
-  const path = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
-  if (
-    !path ||
-    path === "/" ||
-    isBlogPath(window.location.pathname) ||
-    path === HOW_IT_WORKS_PATH ||
-    path === LANDING_PAGE_PATH
-  ) {
-    return undefined;
-  }
-  return path;
+  return resolvePostAuthNextPath(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash,
+  );
 };
 
 const DeclareMark = ({
@@ -424,6 +418,7 @@ export const LoginView = ({
   onToggleTheme,
   isAuthed = false,
   userEmail = null,
+  initialPlanIntent = null,
   onOpenWorkspace,
   onOpenBlog,
   onOpenHowItWorks,
@@ -435,6 +430,15 @@ export const LoginView = ({
   const [code, setCode] = useState("");
   const [verifying, setVerifying] = useState(false);
   const [resent, setResent] = useState(false);
+  const [showProSignInNote, setShowProSignInNote] = useState<boolean>(() => {
+    if (initialPlanIntent === "pro") return true;
+    if (initialPlanIntent === "free") return false;
+    if (typeof window === "undefined") return false;
+    return (
+      parseSignInIntent(window.location.search, window.location.hash).plan ===
+      "pro"
+    );
+  });
   const [error, setError] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     const params = new URLSearchParams(window.location.search);
@@ -447,6 +451,7 @@ export const LoginView = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
 
   const explainerVideoSrc =
     theme === "dark"
@@ -460,25 +465,77 @@ export const LoginView = ({
   const activeScene =
     HERO_SCENES.find((item) => item.id === scene) ?? HERO_SCENES[0];
 
-  const handlePrimaryAction = () => {
+  const primaryCtaLabel = isAuthed ? "Open workspace" : "Start free with email";
+
+  const focusSignInSection = useCallback((behavior: ScrollBehavior) => {
+    const target = document.getElementById("sign-in");
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior, block: "center" });
+    }
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+    if (behavior === "auto") {
+      emailInputRef.current?.focus({ preventScroll: true });
+    } else {
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null;
+        emailInputRef.current?.focus({ preventScroll: true });
+      }, 350);
+    }
+  }, []);
+
+  const scrollToSignIn = useCallback(
+    (plan: SignInPlanIntent = "free") => {
+      setShowProSignInNote(plan === "pro");
+      focusSignInSection("smooth");
+    },
+    [focusSignInSection],
+  );
+
+  const handlePrimaryAction = (plan: SignInPlanIntent = "free") => {
     if (isAuthed && onOpenWorkspace) {
       onOpenWorkspace();
       return;
     }
-    scrollToSignIn();
+    scrollToSignIn(plan);
   };
 
-  const primaryCtaLabel = isAuthed ? "Open workspace" : "Start free with email";
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let rafId: number | null = null;
+    const syncFromUrl = (behavior: ScrollBehavior) => {
+      const intent = parseSignInIntent(
+        window.location.search,
+        window.location.hash,
+      );
+      if (intent.plan === "pro") {
+        setShowProSignInNote(true);
+      } else if (intent.plan === "free") {
+        setShowProSignInNote(false);
+      }
+      if (intent.focusSignIn && !isAuthed) {
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          focusSignInSection(behavior);
+        });
+      }
+    };
 
-  const scrollToSignIn = () => {
-    const target = document.getElementById("sign-in");
-    if (target) {
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-    window.setTimeout(() => {
-      emailInputRef.current?.focus({ preventScroll: true });
-    }, 350);
-  };
+    syncFromUrl("auto");
+    const onHashChange = () => syncFromUrl("smooth");
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, [focusSignInSection, isAuthed]);
 
   const handleExplainerPlay = () => {
     setVideoStarted(true);
@@ -675,7 +732,7 @@ export const LoginView = ({
             )}
             <button
               type="button"
-              onClick={handlePrimaryAction}
+              onClick={() => handlePrimaryAction("free")}
               className="px-4 h-9 rounded-full text-xs sm:text-sm font-medium border border-white/30 bg-black/25 text-white hover:bg-black/45 hover:border-white/55 transition-colors whitespace-nowrap cursor-pointer"
             >
               {isAuthed ? "Open workspace" : "Sign in"}
@@ -706,7 +763,7 @@ export const LoginView = ({
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={handlePrimaryAction}
+                onClick={() => handlePrimaryAction("free")}
                 className="lp-primary-pill"
               >
                 {primaryCtaLabel}
@@ -881,14 +938,30 @@ export const LoginView = ({
               ) : (
                 <>
               {!sentTo && (
-                <div className="space-y-1">
-                  <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
-                    Use the free hosted workspace
-                  </h3>
-                  <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
-                    Optional · $0 for 1 project, no card, magic-link sign-in ·
-                    or self-host free under MIT.
-                  </p>
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <h3 className="text-base font-semibold tracking-tight text-[var(--lp-ink)]">
+                      Use the free hosted workspace
+                    </h3>
+                    <p className="text-xs text-[var(--lp-ink-muted)] leading-relaxed">
+                      Optional · $0 for 1 project, no card, magic-link sign-in ·
+                      or self-host free under MIT.
+                    </p>
+                  </div>
+                  {showProSignInNote && (
+                    <p
+                      role="status"
+                      data-signin-plan-note="pro"
+                      className="rounded-xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-subtle)] px-3.5 py-2.5 text-xs text-[var(--lp-ink-muted)] leading-relaxed"
+                    >
+                      <span className="font-medium text-[var(--lp-ink)]">
+                        Pro ($5/mo):
+                      </span>{" "}
+                      Sign in with your email first — you can start free and
+                      upgrade to Pro for unlimited projects and collaborators
+                      right inside your workspace.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -997,7 +1070,11 @@ export const LoginView = ({
                     disabled={loading || !email.trim()}
                     className="lp-surface-pill w-full"
                   >
-                    {loading ? "Sending..." : "Continue free with email"}
+                    {loading
+                      ? "Sending..."
+                      : showProSignInNote
+                        ? "Continue with email"
+                        : "Continue free with email"}
                   </button>
                 </form>
               )}
@@ -1244,7 +1321,7 @@ export const LoginView = ({
               <div>
                 <button
                   type="button"
-                  onClick={handlePrimaryAction}
+                  onClick={() => handlePrimaryAction(plan.id)}
                   className="lp-surface-pill"
                 >
                   {isAuthed
@@ -1299,7 +1376,7 @@ export const LoginView = ({
               <div className="pt-1">
                 <button
                   type="button"
-                  onClick={handlePrimaryAction}
+                  onClick={() => handlePrimaryAction("free")}
                   className="lp-surface-pill"
                 >
                   {primaryCtaLabel}
@@ -1350,7 +1427,18 @@ export const LoginView = ({
                   </li>
                   <li>
                     <a
-                      href="#sign-in"
+                      href={SIGN_IN_HASH}
+                      onClick={(e) => {
+                        if (
+                          !e.metaKey &&
+                          !e.ctrlKey &&
+                          !e.shiftKey &&
+                          !e.altKey
+                        ) {
+                          e.preventDefault();
+                          handlePrimaryAction("free");
+                        }
+                      }}
                       className="hover:text-[var(--lp-ink)] transition-colors"
                     >
                       Sign in
