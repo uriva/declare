@@ -456,6 +456,17 @@ describe("per-user private project chat", () => {
     expect(barsHtml).toContain('aria-label="Breakdown"');
   });
 
+  it("omits live badge and header refresh button on Safescript MetricWidget while keeping inspect button", () => {
+    const safescriptCode = `// title: Daily visits\nmain = () => ({ value: "42", chart: "none" })`;
+    const html = renderToStaticMarkup(
+      <MetricWidget rawCode={safescriptCode} projectId="prj_1" />,
+    );
+    expect(html).toContain("Daily visits");
+    expect(html).not.toContain(">live<");
+    expect(html).not.toContain("Refresh live metric");
+    expect(html).toContain('aria-label="Inspect Safescript"');
+  });
+
   it("keeps all React hooks in App.tsx strictly above early returns (no React #310)", () => {
     const appSource = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
     const appBodyStart = appSource.indexOf("export const App = () => {");

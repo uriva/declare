@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Calendar, Code2, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Calendar, Code2 } from "lucide-react";
 import { api } from "../api";
 import { CodeBlock } from "./CodeBlock";
 import {
@@ -55,14 +55,6 @@ const widgetCacheKey = (
   code: string,
   range?: WidgetRangeInput | null,
 ): string => `${projectId ?? ""}::${code}::${serializeRangeKey(range)}`;
-
-const formatRelativeFetch = (ms: number): string => {
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return "just now";
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  return `${Math.floor(mins / 60)}h ago`;
-};
 
 const deltaToneClass = (
   delta: string,
@@ -1804,20 +1796,6 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
           <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-500 dark:text-neutral-400 truncate">
             {title}
           </span>
-          {parsed.kind === "safescript" && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-[10px] font-mono text-neutral-600 dark:text-neutral-300 shrink-0">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  error
-                    ? "bg-red-500"
-                    : loading
-                      ? "bg-amber-500 animate-pulse"
-                      : "bg-emerald-500"
-                }`}
-              />
-              live
-            </span>
-          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -1936,37 +1914,19 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
             </a>
           )}
           {parsed.kind === "safescript" && (
-            <>
-              <button
-                type="button"
-                onClick={() => void runLive(true, activeServerRange)}
-                disabled={loading}
-                title={
-                  data?.fetchedAt
-                    ? `Refresh (updated ${formatRelativeFetch(data.fetchedAt)})`
-                    : "Refresh live metric"
-                }
-                aria-label="Refresh live metric"
-                className="p-1 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:hover:text-white dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
-                />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCode((s) => !s)}
-                title={showCode ? "Hide Safescript" : "Inspect Safescript"}
-                aria-label="Inspect Safescript"
-                className={`p-1 rounded-full transition-colors cursor-pointer ${
-                  showCode
-                    ? "text-black bg-neutral-200/80 dark:text-white dark:bg-neutral-800"
-                    : "text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:hover:text-white dark:hover:bg-neutral-800"
-                }`}
-              >
-                <Code2 className="w-3.5 h-3.5" />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setShowCode((s) => !s)}
+              title={showCode ? "Hide Safescript" : "Inspect Safescript"}
+              aria-label="Inspect Safescript"
+              className={`p-1 rounded-full transition-colors cursor-pointer ${
+                showCode
+                  ? "text-black bg-neutral-200/80 dark:text-white dark:bg-neutral-800"
+                  : "text-neutral-400 hover:text-black hover:bg-neutral-200/70 dark:hover:text-white dark:hover:bg-neutral-800"
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
       </div>
