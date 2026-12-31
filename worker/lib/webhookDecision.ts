@@ -1,14 +1,6 @@
-import {
-  callDecisionModel,
-  genJson,
-  injectDecisionProvider,
-  injectDecisionToken,
-  injectGeminiToken,
-  isDecisionModelAvailable,
-  isDecisionModelInjected,
-  z,
-  type DecisionProvider,
-  type NoulDecisionQuestion,
+import type {
+  DecisionProvider,
+  NoulDecisionQuestion,
 } from "@uriv/chaff";
 import type { Env } from "../types";
 
@@ -16,15 +8,39 @@ export const DEFAULT_WEBHOOK_DECISION_THRESHOLD = 0.65;
 export const MAX_WEBHOOK_DECISION_PROMPT_CHARS = 4_000;
 export const MAX_SAFESCRIPT_DECISION_CALLS_PER_RUN = 5;
 
-const decisionFallbackSchema = z
-  .object({
-    decision: z
-      .boolean()
-      .describe(
-        "True only if the condition is clearly satisfied with confidence meeting the threshold; otherwise false.",
-      ),
-  })
-  .strict();
+type ChaffModule = typeof import("@uriv/chaff");
+
+const createDecisionFallbackSchema = (z: ChaffModule["z"]) =>
+  z
+    .object({
+      decision: z
+        .boolean()
+        .describe(
+          "True only if the condition is clearly satisfied with confidence meeting the threshold; otherwise false.",
+        ),
+    })
+    .strict();
+
+type ChaffRuntime = {
+  chaff: ChaffModule;
+  decisionFallbackSchema: ReturnType<typeof createDecisionFallbackSchema>;
+};
+
+let cachedChaffRuntime: ChaffRuntime | null = null;
+
+// Lazily import @uriv/chaff on first request-time decision evaluation instead of
+// at module top level: @uriv/chaff initializes throwerCatcher() via
+// crypto.randomUUID() at import time, which Cloudflare Workers forbids in
+// global scope (error 10021).
+const loadChaffRuntime = async (): Promise<ChaffRuntime> => {
+  if (cachedChaffRuntime) return cachedChaffRuntime;
+  const chaff = await import("@uriv/chaff");
+  cachedChaffRuntime = {
+    chaff,
+    decisionFallbackSchema: createDecisionFallbackSchema(chaff.z),
+  };
+  return cachedChaffRuntime;
+};
 
 export const sanitizeDecisionPrompt = (
   raw: unknown,
@@ -84,6 +100,7 @@ export interface WebhookDecisionResult {
 }
 
 const wrapWithDecisionEnv = <T>(
+  chaff: ChaffModule,
   apiKey: string | null | undefined,
   provider: DecisionProvider | null | undefined,
   fn: () => Promise<T>,
@@ -91,21 +108,23 @@ const wrapWithDecisionEnv = <T>(
   let wrapped = fn;
   const cleanKey = apiKey?.trim() || "";
   if (cleanKey) {
-    wrapped = injectDecisionToken(cleanKey)(wrapped);
-    wrapped = injectGeminiToken(cleanKey)(wrapped);
+    wrapped = chaff.injectDecisionToken(cleanKey)(wrapped);
+    wrapped = chaff.injectGeminiToken(cleanKey)(wrapped);
   }
   if (provider) {
-    wrapped = injectDecisionProvider(provider)(wrapped);
+    wrapped = chaff.injectDecisionProvider(provider)(wrapped);
   }
   return wrapped();
 };
 
 const runFallbackGenJson = async (
+  runtime: ChaffRuntime,
   state: Record<string, unknown>,
   questionText: string,
   instructions: string | null | undefined,
   threshold: number,
 ): Promise<WebhookDecisionResult> => {
+  const { chaff, decisionFallbackSchema } = runtime;
   const systemPrompt = [
     instructions?.trim() ||
       `Decide whether the condition or question is true: ${questionText}`,
@@ -113,7 +132,7 @@ const runFallbackGenJson = async (
     `Return {"decision": true} only if the condition is clearly true/satisfied (confidence >= ${threshold}); otherwise return {"decision": false}.`,
   ].join("\n\n");
 
-  const rawResult = await genJson(
+  const rawResult = await chaff.genJson(
     {
       provider: "google",
       tier: "lite",
@@ -153,67 +172,82 @@ export const evaluateWebhookDecision = async (
       ? (input.context as Record<string, unknown>)
       : { context: input.context ?? "" };
 
-  return await wrapWithDecisionEnv(input.apiKey, input.provider, async () => {
-    const cleanKey = input.apiKey?.trim() || "";
-    const hasModel = isDecisionModelAvailable();
-    if (!hasModel && !cleanKey) {
-      throw new Error(
-        "Decision model is not configured (missing DECISION_API_KEY / GEMINI_API_KEY).",
-      );
-    }
+  const runtime = await loadChaffRuntime();
+  const { chaff } = runtime;
 
-    if (!hasModel) {
-      return await runFallbackGenJson(state, questionText, instructions, threshold);
-    }
+  return await wrapWithDecisionEnv(
+    chaff,
+    input.apiKey,
+    input.provider,
+    async () => {
+      const cleanKey = input.apiKey?.trim() || "";
+      const hasModel = chaff.isDecisionModelAvailable();
+      if (!hasModel && !cleanKey) {
+        throw new Error(
+          "Decision model is not configured (missing DECISION_API_KEY / GEMINI_API_KEY).",
+        );
+      }
 
-    const decisionQuestion: NoulDecisionQuestion = {
-      type: "noul",
-      instructions:
-        instructions ??
-        `Decide whether the condition or question is true: ${questionText}`,
-      criteria: {
-        true: `The condition '${questionText}' is clearly true / satisfied.`,
-        false: `The condition '${questionText}' is false / not satisfied or negative.`,
-      },
-    };
+      if (!hasModel) {
+        return await runFallbackGenJson(
+          runtime,
+          state,
+          questionText,
+          instructions,
+          threshold,
+        );
+      }
 
-    try {
-      const answers = await callDecisionModel(state, {
-        decision: decisionQuestion,
-      });
-      const answer = answers.decision;
-      if (answer?.type === "noul" && Number.isFinite(answer.noul)) {
+      const decisionQuestion: NoulDecisionQuestion = {
+        type: "noul",
+        instructions:
+          instructions ??
+          `Decide whether the condition or question is true: ${questionText}`,
+        criteria: {
+          true: `The condition '${questionText}' is clearly true / satisfied.`,
+          false: `The condition '${questionText}' is false / not satisfied or negative.`,
+        },
+      };
+
+      try {
+        const answers = await chaff.callDecisionModel(state, {
+          decision: decisionQuestion,
+        });
+        const answer = answers.decision;
+        if (answer?.type === "noul" && Number.isFinite(answer.noul)) {
+          return {
+            trigger: answer.noul >= threshold,
+            score: answer.noul,
+            threshold,
+            source: "decision_model",
+          };
+        }
         return {
-          trigger: answer.noul >= threshold,
-          score: answer.noul,
+          trigger: false,
+          score: null,
           threshold,
           source: "decision_model",
         };
+      } catch (primaryErr) {
+        // If a test injected a failing mock without a Gemini key, fail closed immediately
+        if (chaff.isDecisionModelInjected() && !cleanKey) {
+          throw primaryErr;
+        }
+        if (!cleanKey) {
+          throw primaryErr;
+        }
+        console.warn(
+          "[webhook-decision] primary chaff callDecisionModel failed, falling back to genJson:",
+          primaryErr,
+        );
+        return await runFallbackGenJson(
+          runtime,
+          state,
+          questionText,
+          instructions,
+          threshold,
+        );
       }
-      return {
-        trigger: false,
-        score: null,
-        threshold,
-        source: "decision_model",
-      };
-    } catch (primaryErr) {
-      // If a test injected a failing mock without a Gemini key, fail closed immediately
-      if (isDecisionModelInjected() && !cleanKey) {
-        throw primaryErr;
-      }
-      if (!cleanKey) {
-        throw primaryErr;
-      }
-      console.warn(
-        "[webhook-decision] primary chaff callDecisionModel failed, falling back to genJson:",
-        primaryErr,
-      );
-      return await runFallbackGenJson(
-        state,
-        questionText,
-        instructions,
-        threshold,
-      );
-    }
-  });
+    },
+  );
 };
