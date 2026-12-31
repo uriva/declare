@@ -32,11 +32,11 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
   },
   {
     id: "highlights",
-    targets: ["side-highlights"],
+    targets: ["tab-feed", "side-highlights"],
     title: "Highlights feed",
     description:
       "Track dashboard edits, wins, lowlights, notable fixes, campaigns, and theses in one reverse-chronological project feed.",
-    preferredPlacement: "left",
+    preferredPlacement: "bottom",
   },
   {
     id: "knowledge",

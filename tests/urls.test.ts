@@ -50,9 +50,17 @@ describe("project, tab, and issue deep-link URLs", () => {
       eventId: null,
     });
 
+    expect(buildProjectPath("acme-app", "feed")).toBe("/projects/acme-app/feed");
+    expect(parseRoute("/projects/acme-app/feed")).toEqual({
+      projectRef: "acme-app",
+      tab: "feed",
+      issueNumber: null,
+      docPage: null,
+      eventId: null,
+    });
     expect(parseRoute("/projects/acme-app/highlights")).toEqual({
       projectRef: "acme-app",
-      tab: "doc",
+      tab: "feed",
       issueNumber: null,
       docPage: null,
       eventId: null,

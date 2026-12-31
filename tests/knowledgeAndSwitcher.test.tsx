@@ -152,6 +152,9 @@ describe("ProjectSwitcher", () => {
       />,
     );
 
+    const triggerMatch = html.match(/<button[^>]*aria-label="Select project"[^>]*>/);
+    expect(triggerMatch).not.toBeNull();
+    expect(triggerMatch?.[0]).not.toContain("-mx-");
     expect(html).toContain('aria-label="Select project"');
     expect(html).toContain('aria-haspopup="listbox"');
     expect(html).toContain('role="listbox"');

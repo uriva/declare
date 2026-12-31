@@ -1,4 +1,4 @@
-export type WorkspaceTab = "doc" | "knowledge" | "chat" | "issues" | "vault" | "events";
+export type WorkspaceTab = "doc" | "feed" | "knowledge" | "chat" | "issues" | "vault" | "events";
 
 export const HIGHLIGHTS_FEED_PATH = "/highlights";
 
@@ -142,7 +142,7 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
   }
 
   const tabMatch = cleanPath.match(
-    /^\/projects\/([^/]+)\/(dashboard|knowledge|chat|highlights|state|doc|issues|vault|log)$/,
+    /^\/projects\/([^/]+)\/(dashboard|feed|highlights|knowledge|chat|state|doc|issues|vault|log)$/,
   );
   if (tabMatch) {
     const seg = tabMatch[2];
@@ -152,13 +152,15 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
     const tab: WorkspaceTab =
       seg === "log"
         ? "events"
-        : seg === "knowledge"
-          ? "knowledge"
-          : isDocAlias && pageParam
+        : seg === "feed" || seg === "highlights"
+          ? "feed"
+          : seg === "knowledge"
             ? "knowledge"
-            : seg === "highlights" || isDocAlias
-              ? "doc"
-              : (seg as WorkspaceTab);
+            : isDocAlias && pageParam
+              ? "knowledge"
+              : isDocAlias
+                ? "doc"
+                : (seg as WorkspaceTab);
     const docPage = tab === "knowledge" ? pageParam : null;
     const rawEventId = tab === "events" ? params.get("event")?.trim() || null : null;
     return {

@@ -136,7 +136,7 @@ export const ProjectSwitcher = ({
   };
 
   return (
-    <div ref={containerRef} className="relative min-w-0 max-w-full sm:max-w-[240px]">
+    <div ref={containerRef} className="relative -mx-1 min-w-0 max-w-full sm:max-w-[240px]">
       <button
         ref={triggerRef}
         type="button"
@@ -146,7 +146,7 @@ export const ProjectSwitcher = ({
         title={triggerLabel}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleKeyNavigation}
-        className="inline-flex items-center gap-1.5 min-h-[36px] px-2 -mx-2 rounded-lg text-sm sm:text-[15px] font-medium text-neutral-900 dark:text-neutral-100 hover:bg-neutral-100/80 dark:hover:bg-neutral-900 transition-colors cursor-pointer min-w-0 max-w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:focus-visible:ring-neutral-600"
+        className="inline-flex items-center gap-1.5 min-h-[36px] px-2 rounded-lg text-sm sm:text-[15px] font-medium text-neutral-900 dark:text-neutral-100 hover:bg-neutral-100/80 dark:hover:bg-neutral-900 transition-colors cursor-pointer min-w-0 max-w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:focus-visible:ring-neutral-600"
       >
         {selectedProject && selectedProject.unreadIssuesCount > 0 && (
           <span

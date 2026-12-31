@@ -280,19 +280,6 @@ export const App = () => {
   const [seenHighlightMap, setSeenHighlightMap] = useState<
     Record<string, number>
   >({});
-  const [isDesktopSplit, setIsDesktopSplit] = useState<boolean>(() =>
-    typeof window !== "undefined"
-      ? window.matchMedia("(min-width: 1024px)").matches
-      : true,
-  );
-  const [mobileDashboardPane, setMobileDashboardPane] = useState<
-    "dashboard" | "feed"
-  >(() =>
-    typeof window !== "undefined" &&
-    /^\/projects\/[^/]+\/highlights\/?$/.test(window.location.pathname)
-      ? "feed"
-      : "dashboard",
-  );
   const pendingHighlightSeenRef = useRef<
     Map<string, { seen: boolean; seq: number; at: number }>
   >(new Map());
@@ -741,23 +728,6 @@ export const App = () => {
     },
     [],
   );
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const onChange = () => setIsDesktopSplit(mq.matches);
-    onChange();
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", onChange);
-      return () => mq.removeEventListener("change", onChange);
-    }
-    mq.addListener(onChange);
-    return () => mq.removeListener(onChange);
-  }, []);
-
-  useEffect(() => {
-    setMobileDashboardPane("dashboard");
-  }, [selectedId]);
 
   const loadUnifiedFeed = useCallback(
     async (
@@ -4500,48 +4470,28 @@ export const App = () => {
                       label: "Dashboard",
                       badge: null as string | null,
                       emphasizeBadge: false,
-                      hasNotificationDot:
-                        isDesktopSplit &&
-                        activeTab !== "doc" &&
-                        unseenProjectFeedCount > 0,
-                      title:
-                        isDesktopSplit && unseenProjectFeedCount > 0
-                          ? `Dashboard & Feed (${unseenProjectFeedCount} new in feed)`
-                          : undefined,
-                      active:
-                        activeTab === "doc" &&
-                        (isDesktopSplit || mobileDashboardPane === "dashboard"),
-                      onClick: () => {
-                        setMobileDashboardPane("dashboard");
-                        navigateTab("doc");
-                      },
+                      hasNotificationDot: false,
+                      title: undefined,
+                      active: activeTab === "doc",
+                      onClick: () => navigateTab("doc"),
                     },
-                    ...(!isDesktopSplit
-                      ? [
-                          {
-                            id: "doc" as const,
-                            key: "feed",
-                            label: "Feed",
-                            badge:
-                              unseenProjectFeedCount > 0
-                                ? String(unseenProjectFeedCount)
-                                : null,
-                            emphasizeBadge: false,
-                            hasNotificationDot: unseenProjectFeedCount > 0,
-                            title:
-                              unseenProjectFeedCount > 0
-                                ? `${unseenProjectFeedCount} new in project feed`
-                                : "Project highlights feed",
-                            active:
-                              activeTab === "doc" &&
-                              mobileDashboardPane === "feed",
-                            onClick: () => {
-                              setMobileDashboardPane("feed");
-                              navigateTab("doc");
-                            },
-                          },
-                        ]
-                      : []),
+                    {
+                      id: "feed" as const,
+                      key: "feed",
+                      label: "Feed",
+                      badge:
+                        unseenProjectFeedCount > 0
+                          ? String(unseenProjectFeedCount)
+                          : null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: unseenProjectFeedCount > 0,
+                      title:
+                        unseenProjectFeedCount > 0
+                          ? `${unseenProjectFeedCount} new in project feed`
+                          : "Project highlights feed",
+                      active: activeTab === "feed",
+                      onClick: () => navigateTab("feed"),
+                    },
                     {
                       id: "knowledge" as const,
                       key: "knowledge",
@@ -4736,85 +4686,80 @@ export const App = () => {
           {/* Single active view */}
           <main className="flex-1 min-h-0">
             {activeTab === "doc" && (
-              <div className="flex h-full min-h-0">
-                {(isDesktopSplit || mobileDashboardPane === "dashboard") && (
-                  <div className="flex-1 min-w-0 h-full">
-                    <DocumentPane
-                      projectId={project.id}
-                      projectSlug={project.slug}
-                      projectStatus={project.status}
-                      viewerEmail={userEmail}
-                      versions={activeDetail.versions}
-                      issues={activeDetail.issues}
-                      runs={liveActiveRuns}
-                      locks={liveActiveLocks}
-                      agents={liveActiveAgents}
-                      sharedFiles={activeDetail.sharedFiles}
-                      onOpenSharedFile={(sfId) =>
-                        openCrossProjectView("shared", { sharedFileId: sfId })
-                      }
-                      upcomingWakeups={upcomingWakeups}
-                      isClaireActive={hasRunningAgents}
-                      now={clockNow}
-                      isKilled={project.status === "killed"}
-                      isMac={isMac}
-                      onStartChat={handleStartStarterChat}
-                      onOpenIssueNumber={(num) => {
-                        setActiveTab("issues");
-                        setSelectedIssueNumber(num);
-                        syncUrl(project.slug, "issues", num, "push");
-                        refreshActiveProject(project.id);
-                      }}
-                      onWakeClaire={() => setShowCommandPalette(true)}
-                      activePageId={null}
-                      onSelectPageId={(pageId, push = true) => {
-                        const nextPage = pageId || null;
-                        if (nextPage) {
-                          setSelectedDocPage(nextPage);
-                          setActiveTab("knowledge");
-                          syncUrl(
-                            project.slug,
-                            "knowledge",
-                            null,
-                            push ? "push" : "replace",
-                            {
-                              docPage: nextPage,
-                            },
-                          );
-                        } else {
-                          setSelectedDocPage(null);
-                          syncUrl(
-                            project.slug,
-                            "doc",
-                            null,
-                            push ? "push" : "replace",
-                          );
-                        }
-                      }}
-                    />
-                  </div>
-                )}
-                {(isDesktopSplit || mobileDashboardPane === "feed") && (
-                  <DocumentSideHighlights
-                    projectId={project.id}
-                    variant={isDesktopSplit ? "split" : "full"}
-                    runs={liveActiveRuns}
-                    isClaireActive={hasRunningAgents}
-                    items={projectFeedItems}
-                    projectStatus={project.status}
-                    nextWakeup={upcomingWakeups[0] ?? null}
-                    onOpenItem={handleOpenHighlightItem}
-                    onMarkSeen={handleMarkHighlightsSeen}
-                    onFlushSeenKeepalive={handleFlushHighlightsSeenKeepalive}
-                    onOpenIssueNumber={(num) => {
-                      setActiveTab("issues");
-                      setSelectedIssueNumber(num);
-                      syncUrl(project.slug, "issues", num, "push");
-                      refreshActiveProject(project.id);
-                    }}
-                  />
-                )}
-              </div>
+              <DocumentPane
+                projectId={project.id}
+                projectSlug={project.slug}
+                projectStatus={project.status}
+                viewerEmail={userEmail}
+                versions={activeDetail.versions}
+                issues={activeDetail.issues}
+                runs={liveActiveRuns}
+                locks={liveActiveLocks}
+                agents={liveActiveAgents}
+                sharedFiles={activeDetail.sharedFiles}
+                onOpenSharedFile={(sfId) =>
+                  openCrossProjectView("shared", { sharedFileId: sfId })
+                }
+                upcomingWakeups={upcomingWakeups}
+                isClaireActive={hasRunningAgents}
+                now={clockNow}
+                isKilled={project.status === "killed"}
+                isMac={isMac}
+                onStartChat={handleStartStarterChat}
+                onOpenIssueNumber={(num) => {
+                  setActiveTab("issues");
+                  setSelectedIssueNumber(num);
+                  syncUrl(project.slug, "issues", num, "push");
+                  refreshActiveProject(project.id);
+                }}
+                onWakeClaire={() => setShowCommandPalette(true)}
+                activePageId={null}
+                onSelectPageId={(pageId, push = true) => {
+                  const nextPage = pageId || null;
+                  if (nextPage) {
+                    setSelectedDocPage(nextPage);
+                    setActiveTab("knowledge");
+                    syncUrl(
+                      project.slug,
+                      "knowledge",
+                      null,
+                      push ? "push" : "replace",
+                      {
+                        docPage: nextPage,
+                      },
+                    );
+                  } else {
+                    setSelectedDocPage(null);
+                    syncUrl(
+                      project.slug,
+                      "doc",
+                      null,
+                      push ? "push" : "replace",
+                    );
+                  }
+                }}
+              />
+            )}
+
+            {activeTab === "feed" && (
+              <DocumentSideHighlights
+                projectId={project.id}
+                variant="full"
+                runs={liveActiveRuns}
+                isClaireActive={hasRunningAgents}
+                items={projectFeedItems}
+                projectStatus={project.status}
+                nextWakeup={upcomingWakeups[0] ?? null}
+                onOpenItem={handleOpenHighlightItem}
+                onMarkSeen={handleMarkHighlightsSeen}
+                onFlushSeenKeepalive={handleFlushHighlightsSeenKeepalive}
+                onOpenIssueNumber={(num) => {
+                  setActiveTab("issues");
+                  setSelectedIssueNumber(num);
+                  syncUrl(project.slug, "issues", num, "push");
+                  refreshActiveProject(project.id);
+                }}
+              />
             )}
 
             {activeTab === "knowledge" && (
@@ -5260,16 +5205,11 @@ export const App = () => {
                       emphasizeBadge: false,
                       hasNotificationDot: false,
                       hasActiveDot: false,
-                      active:
-                        activeTab === "doc" &&
-                        mobileDashboardPane === "dashboard",
-                      onClick: () => {
-                        setMobileDashboardPane("dashboard");
-                        navigateTab("doc");
-                      },
+                      active: activeTab === "doc",
+                      onClick: () => navigateTab("doc"),
                     },
                     {
-                      id: "doc" as const,
+                      id: "feed" as const,
                       key: "feed",
                       label: "Feed",
                       Icon: Sparkles,
@@ -5280,12 +5220,8 @@ export const App = () => {
                       emphasizeBadge: false,
                       hasNotificationDot: unseenProjectFeedCount > 0,
                       hasActiveDot: false,
-                      active:
-                        activeTab === "doc" && mobileDashboardPane === "feed",
-                      onClick: () => {
-                        setMobileDashboardPane("feed");
-                        navigateTab("doc");
-                      },
+                      active: activeTab === "feed",
+                      onClick: () => navigateTab("feed"),
                     },
                     {
                       id: "knowledge" as const,
