@@ -12,10 +12,34 @@ interface QueuedAnalyticsEvent {
 
 export const MAX_PENDING_ANALYTICS_EVENTS = 50;
 
+export const VIDEO_PROGRESS_MILESTONES = [25, 50, 75, 100] as const;
+export type VideoProgressMilestone = (typeof VIDEO_PROGRESS_MILESTONES)[number];
+
+export type LandingCta =
+  | "nav_sign_in"
+  | "hero_start_free"
+  | "hero_watch_walkthrough"
+  | "pricing_free"
+  | "pricing_pro"
+  | "how_it_works_sign_in";
+
+export type LandingPage = "/" | "/how-it-works";
+
+export type LandingOutboundTarget =
+  | "github"
+  | "how_it_works"
+  | "blog"
+  | "essay"
+  | "skill_md"
+  | "self_host";
+
+export type LandingOutboundLocation = "nav" | "demo" | "pricing" | "footer";
+
 let initialized = false;
 let lastTrackedPath: string | null = null;
 let pendingEvents: QueuedAnalyticsEvent[] = [];
 let pendingIdentity: string | null = null;
+const firedOnceKeys = new Set<string>();
 
 const isLocalhost = (): boolean => {
   if (typeof window === "undefined") return true;
@@ -35,7 +59,7 @@ export const trackEvent = (
   event: string,
   properties?: Record<string, unknown>,
 ): void => {
-  if (!event) return;
+  if (!event || typeof window === "undefined") return;
   if (!initialized) {
     if (pendingEvents.length < MAX_PENDING_ANALYTICS_EVENTS) {
       pendingEvents.push({
@@ -46,6 +70,91 @@ export const trackEvent = (
     return;
   }
   posthog.capture(event, properties);
+};
+
+export const trackEventOnce = (
+  key: string,
+  event: string,
+  properties?: Record<string, unknown>,
+): boolean => {
+  if (!key || !event || typeof window === "undefined") return false;
+  if (firedOnceKeys.has(key)) return false;
+  firedOnceKeys.add(key);
+  trackEvent(event, properties);
+  return true;
+};
+
+export const trackLandingCtaClicked = (
+  cta: LandingCta,
+  page: LandingPage,
+): void => {
+  trackEvent("landing_cta_clicked", { cta, page });
+};
+
+export const trackLandingTabSelected = (tab: string): void => {
+  trackEvent("landing_tab_selected", { tab });
+};
+
+export const trackExplainerVideoProgress = (
+  currentTime: number,
+  duration: number,
+): VideoProgressMilestone[] => {
+  if (
+    !Number.isFinite(duration) ||
+    duration <= 0 ||
+    !Number.isFinite(currentTime) ||
+    currentTime < 0
+  ) {
+    return [];
+  }
+  const pct = (currentTime / duration) * 100;
+  const reached: VideoProgressMilestone[] = [];
+  for (const milestone of VIDEO_PROGRESS_MILESTONES) {
+    if (
+      pct >= milestone &&
+      trackEventOnce(
+        `explainer_video_progress:${milestone}`,
+        "explainer_video_progress",
+        { milestone },
+      )
+    ) {
+      reached.push(milestone);
+    }
+  }
+  return reached;
+};
+
+export const trackExplainerVideoEnded = (): boolean =>
+  trackEventOnce(
+    "explainer_video_progress:100",
+    "explainer_video_progress",
+    { milestone: 100 },
+  );
+
+export const trackSigninEmailFocused = (page: LandingPage): boolean =>
+  trackEventOnce(`signin_email_focused:${page}`, "signin_email_focused", {
+    page,
+  });
+
+export const trackSigninFormSubmitted = (
+  page: LandingPage,
+  status: "sent" | "error",
+): void => {
+  trackEvent("signin_form_submitted", { page, status });
+};
+
+export const trackAgentPromptCopied = (
+  source: string,
+  format?: string,
+): void => {
+  trackEvent("agent_prompt_copied", format ? { source, format } : { source });
+};
+
+export const trackLandingOutboundClicked = (
+  target: LandingOutboundTarget,
+  location: LandingOutboundLocation,
+): void => {
+  trackEvent("landing_outbound_clicked", { target, location });
 };
 
 export const initAnalytics = (
@@ -98,4 +207,5 @@ export const resetAnalyticsStateForTests = (): void => {
   lastTrackedPath = null;
   pendingEvents = [];
   pendingIdentity = null;
+  firedOnceKeys.clear();
 };

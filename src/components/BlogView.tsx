@@ -230,7 +230,7 @@ export const BlogView = ({
             </p>
           </div>
 
-          <AgentPromptBox />
+          <AgentPromptBox source="blog" />
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
             <a

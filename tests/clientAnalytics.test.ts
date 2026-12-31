@@ -17,7 +17,16 @@ import {
   MAX_PENDING_ANALYTICS_EVENTS,
   resetAnalyticsStateForTests,
   resetAnalyticsUser,
+  trackAgentPromptCopied,
   trackEvent,
+  trackEventOnce,
+  trackExplainerVideoEnded,
+  trackExplainerVideoProgress,
+  trackLandingCtaClicked,
+  trackLandingOutboundClicked,
+  trackLandingTabSelected,
+  trackSigninEmailFocused,
+  trackSigninFormSubmitted,
 } from "../src/lib/analytics";
 
 const setWindowLocation = (href: string) => {
@@ -161,6 +170,88 @@ describe("client analytics pre-init queue", () => {
     expect(posthogMock.capture.mock.calls).toEqual([
       ["$pageview", { $current_url: "https://declare.example.com/landing" }],
       ["explainer_video_played", undefined],
+    ]);
+  });
+
+  it("tracks landing funnel events and deduplicates per-milestone video progress and email focus", () => {
+    initAnalytics({
+      posthogToken: "phc_client_test",
+      posthogHost: "https://analytics.example.com",
+    });
+    posthogMock.capture.mockClear();
+
+    trackLandingCtaClicked("nav_sign_in", "/");
+    trackLandingCtaClicked("hero_start_free", "/");
+    trackLandingCtaClicked("hero_watch_walkthrough", "/");
+    trackLandingCtaClicked("pricing_free", "/");
+    trackLandingCtaClicked("pricing_pro", "/");
+    trackLandingCtaClicked("how_it_works_sign_in", "/how-it-works");
+    trackLandingTabSelected("issues");
+    expect(trackSigninEmailFocused("/")).toBe(true);
+    expect(trackSigninEmailFocused("/")).toBe(false);
+    trackSigninFormSubmitted("/", "sent");
+    trackSigninFormSubmitted("/", "error");
+    trackAgentPromptCopied("landing");
+    trackAgentPromptCopied("how_it_works", "prompt");
+    trackLandingOutboundClicked("github", "nav");
+    trackLandingOutboundClicked("self_host", "footer");
+
+    // Invalid durations/times are ignored
+    expect(trackExplainerVideoProgress(10, 0)).toEqual([]);
+    expect(trackExplainerVideoProgress(Number.NaN, 100)).toEqual([]);
+    expect(trackExplainerVideoProgress(-5, 100)).toEqual([]);
+
+    // Milestones fire at most once even when scrubbed or revisited
+    expect(trackExplainerVideoProgress(24, 100)).toEqual([]);
+    expect(trackExplainerVideoProgress(25, 100)).toEqual([25]);
+    expect(trackExplainerVideoProgress(30, 100)).toEqual([]);
+    expect(trackExplainerVideoProgress(80, 100)).toEqual([50, 75]);
+    expect(trackExplainerVideoProgress(50, 100)).toEqual([]);
+    expect(trackExplainerVideoEnded()).toBe(true);
+    expect(trackExplainerVideoEnded()).toBe(false);
+    expect(trackExplainerVideoProgress(100, 100)).toEqual([]);
+
+    // Generic trackEventOnce deduplicates by key
+    expect(trackEventOnce("once-key", "explainer_video_played")).toBe(true);
+    expect(trackEventOnce("once-key", "explainer_video_played")).toBe(false);
+
+    expect(posthogMock.capture.mock.calls).toEqual([
+      ["landing_cta_clicked", { cta: "nav_sign_in", page: "/" }],
+      ["landing_cta_clicked", { cta: "hero_start_free", page: "/" }],
+      ["landing_cta_clicked", { cta: "hero_watch_walkthrough", page: "/" }],
+      ["landing_cta_clicked", { cta: "pricing_free", page: "/" }],
+      ["landing_cta_clicked", { cta: "pricing_pro", page: "/" }],
+      ["landing_cta_clicked", { cta: "how_it_works_sign_in", page: "/how-it-works" }],
+      ["landing_tab_selected", { tab: "issues" }],
+      ["signin_email_focused", { page: "/" }],
+      ["signin_form_submitted", { page: "/", status: "sent" }],
+      ["signin_form_submitted", { page: "/", status: "error" }],
+      ["agent_prompt_copied", { source: "landing" }],
+      ["agent_prompt_copied", { source: "how_it_works", format: "prompt" }],
+      ["landing_outbound_clicked", { target: "github", location: "nav" }],
+      ["landing_outbound_clicked", { target: "self_host", location: "footer" }],
+      ["explainer_video_progress", { milestone: 25 }],
+      ["explainer_video_progress", { milestone: 50 }],
+      ["explainer_video_progress", { milestone: 75 }],
+      ["explainer_video_progress", { milestone: 100 }],
+      ["explainer_video_played", undefined],
+    ]);
+  });
+
+  it("safely no-ops without queueing when window is undefined (SSR)", () => {
+    vi.stubGlobal("window", undefined);
+    trackLandingCtaClicked("hero_start_free", "/");
+    expect(trackSigninEmailFocused("/")).toBe(false);
+    expect(trackExplainerVideoProgress(50, 100)).toEqual([]);
+
+    setWindowLocation("https://declare.example.com/");
+    initAnalytics({
+      posthogToken: "phc_client_test",
+      posthogHost: "https://analytics.example.com",
+    });
+
+    expect(posthogMock.capture.mock.calls).toEqual([
+      ["$pageview", { $current_url: "https://declare.example.com/" }],
     ]);
   });
 });

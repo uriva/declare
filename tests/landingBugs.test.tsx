@@ -323,4 +323,46 @@ describe("LoginView landing page bug fixes", () => {
     );
     expect(html).not.toContain('href="https://github.com/uriva/declare#self-hosting"');
   });
+
+  it("shows a compact mobile GitHub link in the header and an accurate 30-min laptop-handoff cue on #sign-in", () => {
+    const html = renderLanding();
+
+    // Compact mobile GitHub icon link in top nav without breaking desktop Open source · MIT pill
+    expect(html).toContain('aria-label="Open source on GitHub"');
+    expect(html).toContain("Open source · MIT");
+    const mobileGithubMatch = html.match(
+      /<a[^>]*href="https:\/\/github\.com\/uriva\/declare"[^>]*aria-label="Open source on GitHub"[^>]*>/,
+    );
+    expect(mobileGithubMatch).not.toBeNull();
+    expect(mobileGithubMatch?.[0]).toContain("sm:hidden");
+
+    // Accurate mobile laptop-handoff cue matching the 30-minute magic link/code TTL
+    const cueMatch = html.match(
+      /<p[^>]*data-mobile-handoff-cue[^>]*>([\s\S]*?)<\/p>/,
+    );
+    expect(cueMatch).not.toBeNull();
+    expect(cueMatch?.[0]).toContain("sm:hidden");
+    expect(cueMatch?.[1]).toContain("laptop");
+    expect(cueMatch?.[1]).toContain("30 min");
+  });
+
+  it("wires landing funnel analytics hooks in LoginView and AgentPromptBox", () => {
+    const loginSrc = readFileSync(
+      resolve(__dirname, "../src/components/LoginView.tsx"),
+      "utf8",
+    );
+    const promptSrc = readFileSync(
+      resolve(__dirname, "../src/components/AgentPromptBox.tsx"),
+      "utf8",
+    );
+
+    expect(loginSrc).toContain("trackLandingCtaClicked");
+    expect(loginSrc).toContain("trackLandingTabSelected");
+    expect(loginSrc).toContain("trackExplainerVideoProgress");
+    expect(loginSrc).toContain("trackExplainerVideoEnded");
+    expect(loginSrc).toContain("trackSigninEmailFocused");
+    expect(loginSrc).toContain("trackSigninFormSubmitted");
+    expect(loginSrc).toContain("trackLandingOutboundClicked");
+    expect(promptSrc).toContain("trackAgentPromptCopied");
+  });
 });
