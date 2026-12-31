@@ -1,4 +1,12 @@
-import { builtinUnaryFields, interpret, parse, tokenize } from "@uri/safescript";
+import {
+  builtinRegistry,
+  builtinUnaryFields,
+  interpret,
+  parse,
+  tokenize,
+  type OpEntry,
+} from "@uri/safescript";
+import type { DecisionProvider } from "@uriv/chaff";
 import type {
   AgentWatcher,
   ApiTokenInfo,
@@ -12,6 +20,7 @@ import type {
 } from "../../src/types";
 import { newId, randomToken, sha256Hex } from "./crypto";
 import {
+  containsAnyTrackedToken,
   createSecretGuardedRegistry,
   createSecretSentinelBindings,
   scrubUnknownDeep,
@@ -19,6 +28,12 @@ import {
   verifySafescriptSignatureStatic,
   type VaultSecretInput,
 } from "./safescriptVault";
+import {
+  evaluateWebhookDecision,
+  MAX_SAFESCRIPT_DECISION_CALLS_PER_RUN,
+  sanitizeDecisionPrompt,
+  sanitizeDecisionThreshold,
+} from "./webhookDecision";
 import { createGuardedWidgetFetch, scrubSecretsFromString } from "./widgets";
 
 type Row = Record<string, unknown>;
@@ -738,7 +753,42 @@ export const releaseProjectLock = async (
   return { released: true };
 };
 
-// --- Hosted Webhooks (with Vault + Safescript filtering) ---
+// --- Hosted Webhooks (with Vault + Safescript filtering + chaff decision models) ---
+
+const WEBHOOK_SAFESCRIPT_UNARY_FIELDS: ReadonlyMap<string, string> = new Map([
+  ...builtinUnaryFields.entries(),
+  ["decisionModel", "question"],
+  ["decision", "question"],
+]);
+
+const makeDecisionOpEntry = (
+  run: (params: unknown) => Promise<boolean>,
+): OpEntry => ({
+  staticFields: new Set<string>(),
+  unaryField: "question",
+  create: () =>
+    ({
+      _tag: "dag-op",
+      name: "decisionModel",
+      manifest: {
+        memoryBytes: 4096,
+        runtimeMs: 2000,
+        diskBytes: 0,
+        hosts: new Set<string>(),
+        tags: new Set(["network"]),
+        emits: new Set<string>(),
+      },
+      run,
+    }) as unknown as ReturnType<OpEntry["create"]>,
+});
+
+const WEBHOOK_STATIC_DECISION_ENTRY = makeDecisionOpEntry(async () => false);
+
+const WEBHOOK_STATIC_REGISTRY: ReadonlyMap<string, OpEntry> = new Map([
+  ...builtinRegistry.entries(),
+  ["decisionModel", WEBHOOK_STATIC_DECISION_ENTRY],
+  ["decision", WEBHOOK_STATIC_DECISION_ENTRY],
+]);
 
 const mapWebhook = (r: Row): ProjectWebhook => ({
   id: String(r.id),
@@ -746,6 +796,11 @@ const mapWebhook = (r: Row): ProjectWebhook => ({
   name: String(r.name),
   tokenPrefix: String(r.token_prefix),
   filterCode: r.filter_code ? String(r.filter_code) : null,
+  decisionPrompt: r.decision_prompt ? String(r.decision_prompt) : null,
+  decisionThreshold:
+    r.decision_threshold === null || r.decision_threshold === undefined
+      ? null
+      : Number(r.decision_threshold),
   secretName: r.secret_name ? String(r.secret_name) : null,
   signatureHeader: r.signature_header ? String(r.signature_header) : null,
   createdBy: String(r.created_by),
@@ -760,7 +815,7 @@ const validateWebhookFilterCode = (filterCode: string): void => {
   if (tokens.some((t) => t.kind === "import")) {
     throw new Error("Webhook filter scripts cannot use import statements.");
   }
-  const program = parse(tokens, builtinUnaryFields);
+  const program = parse(tokens, WEBHOOK_SAFESCRIPT_UNARY_FIELDS);
   if (!program.functions.some((f) => f.name === "main")) {
     throw new Error('Webhook filter script must define a "main" function.');
   }
@@ -768,6 +823,7 @@ const validateWebhookFilterCode = (filterCode: string): void => {
     program,
     entryName: "main",
     contextLabel: "webhook filter",
+    registry: WEBHOOK_STATIC_REGISTRY,
   });
 };
 
@@ -777,6 +833,8 @@ export const createProjectWebhook = async (
     projectId: string;
     name: string;
     filterCode?: string | null;
+    decisionPrompt?: string | null;
+    decisionThreshold?: number | null;
     secretName?: string | null;
     signatureHeader?: string | null;
     createdBy: string;
@@ -789,6 +847,8 @@ export const createProjectWebhook = async (
   if (filterCode) {
     validateWebhookFilterCode(filterCode);
   }
+  const decisionPrompt = sanitizeDecisionPrompt(input.decisionPrompt);
+  const decisionThreshold = sanitizeDecisionThreshold(input.decisionThreshold);
 
   const id = newId("whk");
   const rawToken = `whk_${randomToken(24)}`;
@@ -802,8 +862,8 @@ export const createProjectWebhook = async (
   await db
     .prepare(
       `INSERT INTO project_webhooks
-       (id, project_id, name, token_hash, token_prefix, filter_code, secret_name, signature_header, created_by, trigger_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+       (id, project_id, name, token_hash, token_prefix, filter_code, secret_name, signature_header, created_by, trigger_count, created_at, updated_at, decision_prompt, decision_threshold)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -817,6 +877,8 @@ export const createProjectWebhook = async (
       createdBy,
       now,
       now,
+      decisionPrompt,
+      decisionThreshold,
     )
     .run();
 
@@ -828,6 +890,8 @@ export const createProjectWebhook = async (
       name,
       tokenPrefix,
       filterCode,
+      decisionPrompt,
+      decisionThreshold,
       secretName,
       signatureHeader,
       createdBy,
@@ -861,6 +925,8 @@ export const updateProjectWebhook = async (
     webhookId: string;
     name?: string;
     filterCode?: string | null;
+    decisionPrompt?: string | null;
+    decisionThreshold?: number | null;
     secretName?: string | null;
     signatureHeader?: string | null;
   },
@@ -886,6 +952,15 @@ export const updateProjectWebhook = async (
     validateWebhookFilterCode(filterCode);
   }
 
+  const decisionPrompt =
+    input.decisionPrompt !== undefined
+      ? sanitizeDecisionPrompt(input.decisionPrompt)
+      : (existing.decisionPrompt ?? null);
+  const decisionThreshold =
+    input.decisionThreshold !== undefined
+      ? sanitizeDecisionThreshold(input.decisionThreshold)
+      : (existing.decisionThreshold ?? null);
+
   const secretName =
     input.secretName !== undefined
       ? input.secretName?.trim() || null
@@ -899,7 +974,7 @@ export const updateProjectWebhook = async (
   await db
     .prepare(
       `UPDATE project_webhooks
-       SET name = ?, filter_code = ?, secret_name = ?, signature_header = ?, updated_at = ?
+       SET name = ?, filter_code = ?, secret_name = ?, signature_header = ?, updated_at = ?, decision_prompt = ?, decision_threshold = ?
        WHERE id = ? AND project_id = ?`,
     )
     .bind(
@@ -908,6 +983,8 @@ export const updateProjectWebhook = async (
       secretName,
       signatureHeader,
       now,
+      decisionPrompt,
+      decisionThreshold,
       input.webhookId,
       input.projectId,
     )
@@ -917,6 +994,8 @@ export const updateProjectWebhook = async (
     ...existing,
     name,
     filterCode,
+    decisionPrompt,
+    decisionThreshold,
     secretName,
     signatureHeader,
     updatedAt: now,
@@ -1004,6 +1083,10 @@ export const executeWebhookSafescriptFilter = async (input: {
   };
   vaultSecrets: VaultSecretInput[];
   baseFetch?: typeof fetch;
+  decisionConfig?: {
+    apiKey?: string | null;
+    provider?: DecisionProvider | null;
+  };
 }): Promise<{
   notify: boolean;
   log: boolean;
@@ -1014,7 +1097,7 @@ export const executeWebhookSafescriptFilter = async (input: {
   if (tokens.some((t) => t.kind === "import")) {
     throw new Error("Webhook filter scripts cannot use import statements.");
   }
-  const program = parse(tokens, builtinUnaryFields);
+  const program = parse(tokens, WEBHOOK_SAFESCRIPT_UNARY_FIELDS);
   const entry = program.functions.find((f) => f.name === "main");
   if (!entry) {
     throw new Error('Webhook filter script must define a "main" function.');
@@ -1061,12 +1144,83 @@ export const executeWebhookSafescriptFilter = async (input: {
     entryName: "main",
     secretByParam: bindings.secretByParam,
     contextLabel: "webhook filter",
+    registry: WEBHOOK_STATIC_REGISTRY,
   });
+
+  let decisionCallsUsed = 0;
+  const runSafescriptDecisionModel = async (
+    rawParams: unknown,
+  ): Promise<boolean> => {
+    if (decisionCallsUsed >= MAX_SAFESCRIPT_DECISION_CALLS_PER_RUN) {
+      throw new Error(
+        `Decision model call limit (${MAX_SAFESCRIPT_DECISION_CALLS_PER_RUN}) exceeded for this webhook run.`,
+      );
+    }
+    if (containsAnyTrackedToken(rawParams, bindings.trackedSentinels)) {
+      throw new Error(
+        "Vault secrets are opaque handles and cannot be sent to 'decisionModel'.",
+      );
+    }
+    decisionCallsUsed += 1;
+
+    const normalized =
+      typeof rawParams === "string"
+        ? { question: rawParams }
+        : rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)
+          ? (rawParams as {
+              question?: unknown;
+              context?: unknown;
+              data?: unknown;
+              instructions?: unknown;
+              threshold?: unknown;
+            })
+          : {};
+
+    const patterns = bindings.getAllRedactionPatterns();
+    const rawQuestion =
+      typeof normalized.question === "string"
+        ? normalized.question
+        : normalized.question != null
+          ? JSON.stringify(normalized.question)
+          : "Should this webhook event trigger the agent?";
+    const question = scrubSecretsFromString(rawQuestion, patterns);
+    const instructions =
+      typeof normalized.instructions === "string"
+        ? scrubSecretsFromString(normalized.instructions, patterns)
+        : undefined;
+    const rawContext =
+      normalized.context !== undefined && normalized.data !== undefined
+        ? { context: normalized.context, data: normalized.data }
+        : normalized.context !== undefined
+          ? normalized.context
+          : normalized.data !== undefined
+            ? normalized.data
+            : input.request.body;
+    const context = scrubUnknownDeep(rawContext, patterns);
+    const threshold = sanitizeDecisionThreshold(normalized.threshold);
+
+    const res = await evaluateWebhookDecision({
+      question,
+      instructions,
+      context,
+      threshold,
+      apiKey: input.decisionConfig?.apiKey ?? null,
+      provider: input.decisionConfig?.provider ?? null,
+    });
+    return res.trigger;
+  };
+
+  const decisionEntry = makeDecisionOpEntry(runSafescriptDecisionModel);
+  const extraOps = new Map<string, OpEntry>([
+    ["decisionModel", decisionEntry],
+    ["decision", decisionEntry],
+  ]);
 
   const guardedRegistry = createSecretGuardedRegistry({
     trackedSentinels: bindings.trackedSentinels,
     extraSentinelRedactions: bindings.extraSentinelRedactions,
     secretsFlowingToHost,
+    extraOps,
   });
 
   const guardedFetch = createGuardedWidgetFetch({
@@ -2155,10 +2309,11 @@ export const buildIntegrationsLlmsTxt = (origin: string): string => {
     "```",
     "",
     "## 2. Hosted Webhooks (`POST /hooks/:token`)",
-    "- Create: `POST /api/projects/:id/webhooks` with `{\"name\":\"github\",\"secretName?\":\"GITHUB_WEBHOOK_SECRET\",\"signatureHeader?\":\"x-hub-signature-256\",\"filterCode?\":\"...\"}`.",
-    "- Update filter in-place (keeps webhook URL unchanged): `PATCH /api/projects/:id/webhooks/:webhookId`.",
+    "- Create: `POST /api/projects/:id/webhooks` with `{\"name\":\"github\",\"secretName?\":\"GITHUB_WEBHOOK_SECRET\",\"signatureHeader?\":\"x-hub-signature-256\",\"filterCode?\":\"...\",\"decisionPrompt?\":\"...\",\"decisionThreshold?\":0.65}`.",
+    "- Update filter or decision prompt in-place (keeps webhook URL unchanged): `PATCH /api/projects/:id/webhooks/:webhookId` (supports `name`, `filterCode`, `decisionPrompt`, `decisionThreshold`, `secretName`, `signatureHeader`).",
     "- List / Delete: `GET /api/projects/:id/webhooks`, `DELETE /api/projects/:id/webhooks/:webhookId`.",
-    "- Safescript filters can return `{ log: true, notify: false, summary: \"...\" }` to log events cleanly without waking the agent.",
+    "- Safescript filters can return `{ log: true, notify: false, summary: \"...\" }` to log events cleanly without waking the agent, and can also call builtin `decisionModel({ question, context?, data?, instructions?, threshold? })` (alias `decision`) to make fast boolean LLM decisions via `@uriv/chaff`.",
+    "- Post-filter decision model gate: when `decisionPrompt` is configured on a webhook, after HMAC verification and any deterministic `filterCode` pass, `declare` evaluates the final payload with `@uriv/chaff`'s decision model (`noul >= decisionThreshold`, default `0.65`) and only wakes the agent when the decision is true.",
     "",
     "## 3. Schedules (Recurring & One-Shot)",
     "- List / Delete: `GET /api/projects/:id/schedules`, `DELETE /api/projects/:id/schedules/:scheduleId`.",

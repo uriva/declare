@@ -24,3 +24,7 @@ ADMIN_EMAIL=you@example.com
 # Optional: LeanWarp hosted verification for ```model blocks (server-side only)
 # LEANWARP_API_KEY=
 # LEANWARP_BASE_URL=https://api.isagoge.in/v1/leanwarp
+
+# Optional: Decision model API key for hosted webhook decision gates (via @uriv/chaff)
+# DECISION_API_KEY=
+# GEMINI_API_KEY=

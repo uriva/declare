@@ -552,6 +552,8 @@ export interface ProjectWebhook {
   name: string;
   tokenPrefix: string;
   filterCode: string | null;
+  decisionPrompt?: string | null;
+  decisionThreshold?: number | null;
   secretName: string | null;
   signatureHeader: string | null;
   createdBy: string;

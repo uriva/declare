@@ -153,7 +153,19 @@ import {
   type VaultProxyRequestInput,
 } from "./vaultProxy";
 import { notifyUserAssignedPush } from "./webPush";
-import { validateDocumentWidgetsStatic } from "./widgets";
+import {
+  buildSafescriptRedactionPatterns,
+  scrubUnknownDeep,
+} from "./safescriptVault";
+import {
+  evaluateWebhookDecision,
+  resolveDecisionConfigFromEnv,
+  type WebhookDecisionResult,
+} from "./webhookDecision";
+import {
+  scrubSecretsFromString,
+  validateDocumentWidgetsStatic,
+} from "./widgets";
 
 export type WorkerVariables = {
   userEmail: string;
@@ -2638,6 +2650,8 @@ export const registerControlPlaneRoutes = (
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       filterCode?: string | null;
+      decisionPrompt?: string | null;
+      decisionThreshold?: number | null;
       secretName?: string | null;
       signatureHeader?: string | null;
       agentName?: string;
@@ -2652,6 +2666,8 @@ export const registerControlPlaneRoutes = (
         projectId: access.project.id,
         name: body.name ?? "",
         filterCode: body.filterCode ?? null,
+        decisionPrompt: body.decisionPrompt ?? null,
+        decisionThreshold: body.decisionThreshold ?? null,
         secretName: body.secretName ?? null,
         signatureHeader: body.signatureHeader ?? null,
         createdBy,
@@ -2682,6 +2698,8 @@ export const registerControlPlaneRoutes = (
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       filterCode?: string | null;
+      decisionPrompt?: string | null;
+      decisionThreshold?: number | null;
       secretName?: string | null;
       signatureHeader?: string | null;
       agentName?: string;
@@ -2697,6 +2715,12 @@ export const registerControlPlaneRoutes = (
         webhookId: c.req.param("webhookId"),
         ...(body.name !== undefined ? { name: body.name } : {}),
         ...(body.filterCode !== undefined ? { filterCode: body.filterCode } : {}),
+        ...(body.decisionPrompt !== undefined
+          ? { decisionPrompt: body.decisionPrompt }
+          : {}),
+        ...(body.decisionThreshold !== undefined
+          ? { decisionThreshold: body.decisionThreshold }
+          : {}),
         ...(body.secretName !== undefined ? { secretName: body.secretName } : {}),
         ...(body.signatureHeader !== undefined
           ? { signatureHeader: body.signatureHeader }
@@ -2799,6 +2823,8 @@ export const registerControlPlaneRoutes = (
           : { raw: String(parsedBody).slice(0, 4000) },
     };
 
+    const decisionConfig = resolveDecisionConfigFromEnv(c.env);
+
     if (webhook.filterCode) {
       try {
         const filtered = await executeWebhookSafescriptFilter({
@@ -2810,6 +2836,7 @@ export const registerControlPlaneRoutes = (
             rawBody,
           },
           vaultSecrets,
+          decisionConfig,
         });
         notify = filtered.notify;
         shouldLog = filtered.log;
@@ -2854,6 +2881,57 @@ export const registerControlPlaneRoutes = (
       });
     }
 
+    // Optional decision model gate at the end (via @uriv/chaff) to decide whether to trigger the agent
+    let decisionResult: WebhookDecisionResult | null = null;
+    if (webhook.decisionPrompt) {
+      const secretPatterns = buildSafescriptRedactionPatterns({
+        secrets: vaultSecrets,
+        sentinelValues: [],
+      });
+      const decisionContext = scrubUnknownDeep(
+        {
+          webhookName: webhook.name,
+          summary,
+          eventHeader:
+            headers["x-github-event"] ?? headers["x-event-type"] ?? null,
+          payload: wakePayload,
+        },
+        secretPatterns,
+      );
+      try {
+        decisionResult = await evaluateWebhookDecision({
+          question: webhook.decisionPrompt,
+          instructions: webhook.decisionPrompt,
+          context: decisionContext,
+          threshold: webhook.decisionThreshold ?? null,
+          apiKey: decisionConfig.apiKey,
+          provider: decisionConfig.provider,
+        });
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeMsg = scrubSecretsFromString(rawMsg, secretPatterns);
+        return c.json(
+          {
+            error: `Webhook decision model error: ${safeMsg}`,
+          },
+          502,
+        );
+      }
+      if (!decisionResult.trigger) {
+        return c.json({
+          ok: true,
+          ignored: true,
+          triggered: false,
+          reason: "decision_model_rejected",
+          decision: decisionResult,
+        });
+      }
+      wakePayload = {
+        ...wakePayload,
+        decision: decisionResult,
+      };
+    }
+
     // Protect token efficiency: throttle spammy webhooks and alert Claire to tighten or disable them
     const webhookActor = `webhook:${webhook.name}`;
     const storm = await checkExternalWakeStorm(c.env.DB, {
@@ -2863,7 +2941,7 @@ export const registerControlPlaneRoutes = (
     if (storm.throttled) {
       let alertWakeId: number | null = null;
       if (storm.shouldAlert) {
-        const alertSummary = `Spammy webhook "${webhook.name}" (${webhook.id}) triggered ${storm.recentCount} wakes in 10m and was throttled. Tighten its filter immediately with \`dcl webhook update ${webhook.id} --filter-file ...\` (using \`{ log: true, notify: false }\` for non-urgent events) or disable it with \`dcl webhook delete ${webhook.id}\` to protect token efficiency.`;
+        const alertSummary = `Spammy webhook "${webhook.name}" (${webhook.id}) triggered ${storm.recentCount} wakes in 10m and was throttled. Tighten its filter or decision prompt immediately with \`dcl webhook update ${webhook.id} --filter-file ...\` / \`--decision-prompt "..."\` (using \`{ log: true, notify: false }\` for non-urgent events) or disable it with \`dcl webhook delete ${webhook.id}\` to protect token efficiency.`;
         const alertEvt = await appendEvent(c.env.DB, {
           projectId: project.id,
           actor: "system",
@@ -2882,6 +2960,7 @@ export const registerControlPlaneRoutes = (
             webhookId: webhook.id,
             webhookName: webhook.name,
             hasFilter: Boolean(webhook.filterCode),
+            hasDecisionPrompt: Boolean(webhook.decisionPrompt),
             recentCount: storm.recentCount,
           },
           causeEventId: alertEvt.id,
@@ -2905,6 +2984,9 @@ export const registerControlPlaneRoutes = (
           summary,
           targetType: "webhook",
           targetId: webhook.id,
+          ...(decisionResult
+            ? { metadata: { decision: decisionResult } }
+            : {}),
         })
       : null;
 
@@ -2918,7 +3000,12 @@ export const registerControlPlaneRoutes = (
     });
     await markClaireStartingIfWatched(c.env.DB, project.id, summary);
 
-    return c.json({ ok: true, eventId: evt?.id ?? null, wakeEventId: wakeEvent.id });
+    return c.json({
+      ok: true,
+      eventId: evt?.id ?? null,
+      wakeEventId: wakeEvent.id,
+      ...(decisionResult ? { decision: decisionResult } : {}),
+    });
   });
 
   // --- Recurring D1 Schedules ---

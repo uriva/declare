@@ -1155,7 +1155,7 @@ export const buildWakePrompt = (
       : []),
     ...(hasStorm
       ? [
-          `PRIORITY (token efficiency): A noisy webhook or external event source was auto-throttled for waking too frequently. Immediately tighten its filter (\`dcl webhook update <id> --filter-file ...\`), switch informational events to \`{ log: true, notify: false }\`, or delete/block the noisy source (\`dcl webhook delete <id>\`) before doing other work.`,
+          `PRIORITY (token efficiency): A noisy webhook or external event source was auto-throttled for waking too frequently. Immediately tighten its filter or decision prompt (\`dcl webhook update <id> --filter-file ...\` / \`--decision-prompt "..."\`), switch informational events to \`{ log: true, notify: false }\`, or delete/block the noisy source (\`dcl webhook delete <id>\`) before doing other work.`,
           "",
         ]
       : []),
@@ -8302,8 +8302,8 @@ Usage:
   dcl lock release <scope> [--force]
   dcl lock run <scope> [--ttl <sec>] [--note "..."] [--force] -- <cmd...>
   dcl webhook list
-  dcl webhook create --name <name> [--secret <VAULT_NAME> --sig-header <header>] [--filter-file <file.ss|->]
-  dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter '...' | --filter-file <file.ss|-> | --clear-filter]
+  dcl webhook create --name <name> [--secret <VAULT_NAME> --sig-header <header>] [--filter '...' | --filter-file <file.ss|->] [--decision-prompt '...' | --decision-prompt-file <file|->] [--decision-threshold <0..1>]
+  dcl webhook update <webhookId> [--name <name>] [--secret <VAULT_NAME> --sig-header <header>] [--filter '...' | --filter-file <file.ss|-> | --clear-filter] [--decision-prompt '...' | --decision-prompt-file <file|-> | --clear-decision-prompt] [--decision-threshold <0..1> | --clear-decision-threshold]
   dcl webhook delete <webhookId>
   dcl chat read [--user <email>] [--pending] [--limit <N>]
   dcl chat reply --user <email> (--body-file <md|-> | --body '...') [--allow-raw-body]
@@ -10524,11 +10524,29 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
     }
     if (sub === "create") {
       const filterCode = readTextOption(flags, "filter", "filter-file");
+      const decisionPrompt = readTextOption(
+        flags,
+        "decision-prompt",
+        "decision-prompt-file",
+      );
+      const rawThreshold = strFlag(flags, "decision-threshold");
+      const decisionThreshold =
+        rawThreshold !== undefined ? Number(rawThreshold) : undefined;
+      if (
+        decisionThreshold !== undefined &&
+        (!Number.isFinite(decisionThreshold) ||
+          decisionThreshold < 0 ||
+          decisionThreshold > 1)
+      ) {
+        throw new Error("--decision-threshold must be a number between 0 and 1.");
+      }
       printJson(
         await apiCall(conn, `/api/projects/${p}/webhooks`, {
           body: {
             name: strFlag(flags, "name"),
             ...(filterCode ? { filterCode } : {}),
+            ...(decisionPrompt ? { decisionPrompt } : {}),
+            ...(decisionThreshold !== undefined ? { decisionThreshold } : {}),
             ...(strFlag(flags, "secret") ? { secretName: strFlag(flags, "secret") } : {}),
             ...(strFlag(flags, "sig-header")
               ? { signatureHeader: strFlag(flags, "sig-header") }
@@ -10542,12 +10560,30 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
       const webhookId = positional[2];
       if (!webhookId) {
         throw new Error(
-          "Usage: declare webhook update <webhookId> [--name <name>] [--filter-file <file.ss> | --clear-filter]",
+          "Usage: declare webhook update <webhookId> [--name <name>] [--filter-file <file.ss> | --clear-filter] [--decision-prompt '...' | --decision-prompt-file <file> | --clear-decision-prompt] [--decision-threshold <0..1> | --clear-decision-threshold]",
         );
       }
       const filterCode = boolFlag(flags, "clear-filter")
         ? null
         : readTextOption(flags, "filter", "filter-file");
+      const decisionPrompt = boolFlag(flags, "clear-decision-prompt")
+        ? null
+        : readTextOption(flags, "decision-prompt", "decision-prompt-file");
+      const rawThreshold = strFlag(flags, "decision-threshold");
+      const decisionThreshold = boolFlag(flags, "clear-decision-threshold")
+        ? null
+        : rawThreshold !== undefined
+          ? Number(rawThreshold)
+          : undefined;
+      if (
+        decisionThreshold !== undefined &&
+        decisionThreshold !== null &&
+        (!Number.isFinite(decisionThreshold) ||
+          decisionThreshold < 0 ||
+          decisionThreshold > 1)
+      ) {
+        throw new Error("--decision-threshold must be a number between 0 and 1.");
+      }
       const name = strFlag(flags, "name");
       const secretName = strFlag(flags, "secret");
       const signatureHeader = strFlag(flags, "sig-header");
@@ -10560,6 +10596,8 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
             body: {
               ...(name !== undefined ? { name } : {}),
               ...(filterCode !== undefined ? { filterCode } : {}),
+              ...(decisionPrompt !== undefined ? { decisionPrompt } : {}),
+              ...(decisionThreshold !== undefined ? { decisionThreshold } : {}),
               ...(secretName !== undefined ? { secretName } : {}),
               ...(signatureHeader !== undefined ? { signatureHeader } : {}),
             },

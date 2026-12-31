@@ -1175,6 +1175,14 @@ export const ConnectAgentModal = ({
                               <span className="font-medium text-neutral-900 dark:text-neutral-100 shrink-0">
                                 {wh.name}
                               </span>
+                              {wh.decisionPrompt && (
+                                <span
+                                  title={`Decision gate (${wh.decisionThreshold ?? 0.65}): ${wh.decisionPrompt}`}
+                                  className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 shrink-0"
+                                >
+                                  decision
+                                </span>
+                              )}
                               <span className="font-mono text-neutral-400 truncate">
                                 {wh.tokenPrefix}… · {wh.triggerCount} hits
                               </span>

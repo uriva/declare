@@ -124,6 +124,8 @@ export interface ExportedWebhook {
   id: string;
   name: string;
   filterCode: string | null;
+  decisionPrompt: string | null;
+  decisionThreshold: number | null;
   secretName: string | null;
   signatureHeader: string | null;
   createdBy: string;
@@ -423,7 +425,8 @@ const fetchWebhooksMetadata = async (
   try {
     const { results } = await db
       .prepare(
-        `SELECT id, name, filter_code, secret_name, signature_header, created_by,
+        `SELECT id, name, filter_code, decision_prompt, decision_threshold,
+                secret_name, signature_header, created_by,
                 last_triggered_at, trigger_count, created_at, updated_at
          FROM project_webhooks
          WHERE project_id = ?
@@ -436,6 +439,11 @@ const fetchWebhooksMetadata = async (
       id: String(r.id),
       name: String(r.name),
       filterCode: r.filter_code ? String(r.filter_code) : null,
+      decisionPrompt: r.decision_prompt ? String(r.decision_prompt) : null,
+      decisionThreshold:
+        r.decision_threshold === null || r.decision_threshold === undefined
+          ? null
+          : Number(r.decision_threshold),
       secretName: r.secret_name ? String(r.secret_name) : null,
       signatureHeader: r.signature_header ? String(r.signature_header) : null,
       createdBy: String(r.created_by ?? "owner"),

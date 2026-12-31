@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@uri/safescript": "npm:@jsr/uri__safescript",
+    "@uriv/chaff": "^0.4.77",
     "@uriv/vault": "^0.2.0",
     "hono": "^4.12.8",
     "lucide-react": "^0.511.0",

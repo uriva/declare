@@ -208,8 +208,13 @@ export const verifySafescriptSignatureStatic = (input: {
   program: Program;
   entryName: string;
   contextLabel: "widget" | "webhook filter";
+  registry?: ReadonlyMap<string, OpEntry>;
 }): Signature => {
-  const sig = computeSignature(input.program, input.entryName);
+  const sig = computeSignature(
+    input.program,
+    input.entryName,
+    input.registry ?? builtinRegistry,
+  );
   const degree = complexityMaxDegree(sig);
   if (degree > MAX_SAFESCRIPT_COMPLEXITY_DEGREE) {
     throw new Error(
@@ -236,6 +241,7 @@ export const verifySafescriptSecretPolicy = (input: {
   entryName: string;
   secretByParam: ReadonlyMap<string, VaultSecretInput>;
   contextLabel: "widget" | "webhook filter";
+  registry?: ReadonlyMap<string, OpEntry>;
 }): {
   readonly sig: Signature;
   readonly secretsFlowingToHost: ReadonlyMap<string, VaultSecretInput[]>;
@@ -244,6 +250,7 @@ export const verifySafescriptSecretPolicy = (input: {
     program: input.program,
     entryName: input.entryName,
     contextLabel: input.contextLabel,
+    registry: input.registry,
   });
 
   const secretsFlowingToHost = new Map<string, VaultSecretInput[]>();
@@ -297,7 +304,7 @@ export const verifySafescriptSecretPolicy = (input: {
   return { sig, secretsFlowingToHost };
 };
 
-const containsAnyTrackedToken = (
+export const containsAnyTrackedToken = (
   value: unknown,
   tokens: ReadonlySet<string>,
 ): boolean => {
@@ -326,6 +333,7 @@ export const createSecretGuardedRegistry = (input: {
   trackedSentinels: Set<string>;
   extraSentinelRedactions: Set<string>;
   secretsFlowingToHost: ReadonlyMap<string, VaultSecretInput[]>;
+  extraOps?: ReadonlyMap<string, OpEntry>;
 }): ReadonlyMap<string, OpEntry> => {
   const wrapped = new Map<string, OpEntry>();
 
@@ -432,6 +440,12 @@ export const createSecretGuardedRegistry = (input: {
     }
 
     wrapped.set(opName, baseEntry);
+  }
+
+  if (input.extraOps) {
+    for (const [opName, entry] of input.extraOps.entries()) {
+      wrapped.set(opName, entry);
+    }
   }
 
   return wrapped;

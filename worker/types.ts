@@ -14,6 +14,11 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET?: string;
   LEANWARP_API_KEY?: string;
   LEANWARP_BASE_URL?: string;
+  DECISION_API_KEY?: string;
+  GEMINI_API_KEY?: string;
+  DECISION_MODEL?: string;
+  GEMINI_DECISION_MODEL?: string;
+  DECISION_PROVIDER?: string;
   POSTHOG_PROJECT_TOKEN?: string;
   POSTHOG_HOST?: string;
 }

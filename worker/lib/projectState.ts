@@ -496,6 +496,13 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
               secretName: w.secretName,
               signatureHeader: w.signatureHeader,
               hasFilter: Boolean(w.filterCode),
+              hasDecisionPrompt: Boolean(w.decisionPrompt),
+              ...(w.decisionPrompt
+                ? {
+                    decisionPrompt: truncateText(w.decisionPrompt, 300).text,
+                    decisionThreshold: w.decisionThreshold ?? 0.65,
+                  }
+                : {}),
               lastTriggeredAt: w.lastTriggeredAt,
               triggerCount: w.triggerCount,
             })),

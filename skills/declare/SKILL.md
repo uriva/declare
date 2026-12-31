@@ -207,10 +207,14 @@ A project's single Markdown document is composed of pages separated by `---` on 
   - **PostHog:** Personal API Key (`phx_...`), region host (`us.posthog.com` or `eu.posthog.com`), exact scopes (Query read, Insight read, etc.).
   - **Cloudflare / other services:** exact minimal permissions and allowed host(s).
 - **Hosted external webhooks (`dcl webhook create`):**
-  - `declare` hosts per-project `/hooks/:token` endpoints with optional Vault HMAC-SHA256 signature verification and `@uri/safescript` filtering. All subscriptions live in `declare` itself.
+  - `declare` hosts per-project `/hooks/:token` endpoints with optional Vault HMAC-SHA256 signature verification, `@uri/safescript` filtering, and fast **decision model gates** (via `@uriv/chaff`) to decide whether an incoming event should wake the agent. All subscriptions live in `declare` itself.
+  - **Decision model gates on webhooks (zero-waste semantic filtering):**
+    - Attach `--decision-prompt "..."` (and optional `--decision-threshold <0..1>`, default `0.65`) on `dcl webhook create` or `dcl webhook update <webhookId>` to run a decision model **at the end** (after HMAC verification and any deterministic Safescript `filterCode` pass). When the decision model returns `false`, the webhook returns cleanly without waking the agent or spending coordinator tokens.
+    - Inside webhook Safescript `filterCode`, you can also call the builtin `decisionModel({ question, context?, data?, instructions?, threshold? })` (alias `decision`, returning a bare `boolean`; `data` is an alias for `context`, default threshold `0.65`, max 5 calls per run, Vault secrets blocked/scrubbed). Use deterministic Safescript checks first to discard obvious noise for free, and only call `decisionModel` / `--decision-prompt` for ambiguous natural-language judgments (e.g. inbound email/support triage, PR/comment relevance, customer intent).
+    - **Inspect and tweak webhook prompts & scripts in-place:** Run `dcl webhook list` (or check `webhooks` in `dcl state`) to see every webhook's current `filterCode`, `decisionPrompt`, and `decisionThreshold`. Whenever a webhook triggers on false positives or misses important events, refine its Safescript filter and/or decision prompt in-place via `dcl webhook update <webhookId> [--filter-file <file.ss>] [--decision-prompt "..."] [--decision-threshold 0.65]` (never rotates the webhook URL).
   - **Audit & migrate legacy webhooks on existing projects:** When woken on an existing project, inspect `webhooks` and `schedules` in `dcl state`. If the project's Constraints or Goals rely on external events (GitHub, Stripe, PostHog, etc.) whose webhooks were previously registered on an external relay or are missing from `declare`, create hosted `declare` webhooks (`dcl webhook create`) and repoint the external provider's webhook endpoints to `declare` (or open a human-assigned issue with the exact webhook URL and permissions if you lack write access).
   - When filtering shared external accounts (like a Stripe account covering multiple products), filter strictly to THIS project so sibling products never pollute alerts.
-  - **Always attach a Safescript filter to third-party webhooks (GitHub, Stripe, etc.):** Never leave `filterCode` empty on a noisy provider webhook (raw `check_run`, `workflow_job`, `status`, `ping` hits will flood the Event Log and burn wakes). Use `dcl webhook update <webhookId> --filter-file <file.ss>` to tighten an existing webhook in-place without changing its URL.
+  - **Always attach a Safescript filter (and/or decision prompt) to third-party webhooks (GitHub, Stripe, etc.):** Never leave `filterCode` and `decisionPrompt` both empty on a noisy provider webhook (raw `check_run`, `workflow_job`, `status`, `ping` hits will flood the Event Log and burn wakes). Use `dcl webhook update <webhookId> --filter-file <file.ss>` and/or `--decision-prompt "..."` to tighten an existing webhook in-place without changing its URL.
   - For GitHub webhooks, cover key lifecycle transitions (`issues`, `issue_comment`, `pull_request` including `closed`/`merged`, `pull_request_review`, `workflow_run` failures) and filter out your own signed agent comments and self-triggered pushes/PRs so you do not waste wakes reacting to your own commits. Return `{ log: true, notify: false, summary: "..." }` when an event should be recorded in the Event Log for visibility without waking the agent (e.g. routine `push` to default branch).
 - **Smart waiting (`--wait-hours`) & schedules (`dcl schedule create`):**
   - Use `--wait-hours <N>` on specific sub-issues when waiting on an external wall-clock event OR when intentionally deferring lower-priority work into the future to keep uncached token burn within budget (stating what you shipped, what is deferred, and how long you're waiting).
@@ -357,10 +361,10 @@ browse fill <ref> "text" --tab <id>
 browse screenshot --tab <id> --output shot.png
 browse tabs close --tab <id>
 
-# Hosted webhooks (Vault + Safescript) & recurring schedules
+# Hosted webhooks (Vault + Safescript + decision model) & recurring schedules
 dcl webhook list
-dcl webhook create --name "github" [--secret GITHUB_WEBHOOK_SECRET --sig-header x-hub-signature-256] [--filter-file filter.ss]
-dcl webhook update <webhookId> [--name "..."] [--filter-file filter.ss | --clear-filter]
+dcl webhook create --name "github" [--secret GITHUB_WEBHOOK_SECRET --sig-header x-hub-signature-256] [--filter-file filter.ss] [--decision-prompt "Does this require action on the project?" --decision-threshold 0.65]
+dcl webhook update <webhookId> [--name "..."] [--filter-file filter.ss | --clear-filter] [--decision-prompt "..." | --clear-decision-prompt] [--decision-threshold 0.65 | --clear-decision-threshold]
 dcl webhook delete <webhookId>
 
 dcl schedule list
