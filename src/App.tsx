@@ -857,6 +857,9 @@ export const App = () => {
   useEffect(() => {
     const onPopState = () => {
       trackPageview();
+      setShowNewModal(false);
+      setShowConnectAgentModal(false);
+      setShowMobileMenu(false);
       const nextMovieToken = parsePublicMovieToken(window.location.pathname);
       setPublicMovieToken(nextMovieToken);
       if (nextMovieToken) {
@@ -2958,6 +2961,22 @@ export const App = () => {
     }
   };
 
+  const openZeroProjectHome = () => {
+    setShowMobileMenu(false);
+    setShowCommandPalette(false);
+    setSelectedDocPage(null);
+    setSelectedEventId(null);
+    setIsCrossProjectView(false);
+    if (typeof window !== "undefined") {
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== "/") {
+        window.history.pushState(null, "", "/");
+        trackPageview("/");
+      }
+      window.scrollTo(0, 0);
+    }
+  };
+
   const openCrossProjectView = (
     tab: CrossProjectTab = "highlights",
     opts?: { sharedFileId?: string | null },
@@ -3423,7 +3442,7 @@ export const App = () => {
       >
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           <a
-            href={HIGHLIGHTS_FEED_PATH}
+            href={projects.length === 0 ? "/" : HIGHLIGHTS_FEED_PATH}
             onClick={(e) => {
               if (
                 !e.metaKey &&
@@ -3433,10 +3452,18 @@ export const App = () => {
                 e.button === 0
               ) {
                 e.preventDefault();
-                openCrossProjectView("highlights");
+                if (projects.length === 0) {
+                  openZeroProjectHome();
+                } else {
+                  openCrossProjectView("highlights");
+                }
               }
             }}
-            title="Highlights feed & all projects"
+            title={
+              projects.length === 0
+                ? "Home"
+                : "Highlights feed & all projects"
+            }
             className="text-[15px] sm:text-lg font-semibold tracking-tight shrink-0 min-h-[40px] inline-flex items-center hover:opacity-75 active:opacity-60 transition-opacity cursor-pointer"
           >
             declare
@@ -3451,6 +3478,7 @@ export const App = () => {
             isCrossProjectView={isCrossProjectView}
             onSelectProject={handleSelectProject}
             onSelectAllProjects={() => openCrossProjectView("highlights")}
+            onCreateProject={() => setShowNewModal(true)}
           />
 
           <div className="flex items-center gap-0.5 shrink-0">
@@ -5441,6 +5469,11 @@ export const App = () => {
         <ConnectAgentModal
           project={project}
           projects={projects}
+          projectCount={projects.length}
+          onCreateProject={() => {
+            setShowConnectAgentModal(false);
+            setShowNewModal(true);
+          }}
           members={project ? (detail?.members ?? []) : []}
           viewerEmail={userEmail}
           viewerRole={detail?.viewerRole ?? "admin"}
