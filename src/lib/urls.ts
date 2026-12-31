@@ -1,4 +1,4 @@
-export type WorkspaceTab = "doc" | "chat" | "issues" | "vault" | "events";
+export type WorkspaceTab = "doc" | "knowledge" | "chat" | "issues" | "vault" | "events";
 
 export const HIGHLIGHTS_FEED_PATH = "/highlights";
 
@@ -142,20 +142,24 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
   }
 
   const tabMatch = cleanPath.match(
-    /^\/projects\/([^/]+)\/(dashboard|chat|highlights|state|doc|issues|vault|log)$/,
+    /^\/projects\/([^/]+)\/(dashboard|knowledge|chat|highlights|state|doc|issues|vault|log)$/,
   );
   if (tabMatch) {
     const seg = tabMatch[2];
+    const pageParam = params.get("page")?.trim() || null;
+    const isDocAlias =
+      seg === "dashboard" || seg === "state" || seg === "doc";
     const tab: WorkspaceTab =
       seg === "log"
         ? "events"
-        : seg === "dashboard" ||
-            seg === "highlights" ||
-            seg === "state" ||
-            seg === "doc"
-          ? "doc"
-          : (seg as WorkspaceTab);
-    const docPage = tab === "doc" ? params.get("page")?.trim() || null : null;
+        : seg === "knowledge"
+          ? "knowledge"
+          : isDocAlias && pageParam
+            ? "knowledge"
+            : seg === "highlights" || isDocAlias
+              ? "doc"
+              : (seg as WorkspaceTab);
+    const docPage = tab === "knowledge" ? pageParam : null;
     const rawEventId = tab === "events" ? params.get("event")?.trim() || null : null;
     return {
       projectRef: decodeURIComponent(tabMatch[1]),
@@ -209,11 +213,14 @@ export const buildProjectPath = (
   },
 ): string => {
   const base = `/projects/${encodeURIComponent(projectSlug)}`;
-  if (tab === "doc") {
+  if (tab === "knowledge") {
     const qs = new URLSearchParams();
     if (opts?.docPage?.trim()) qs.set("page", opts.docPage.trim());
     const suffix = qs.toString();
-    return suffix ? `${base}/state?${suffix}` : `${base}/state`;
+    return suffix ? `${base}/knowledge?${suffix}` : `${base}/knowledge`;
+  }
+  if (tab === "doc") {
+    return `${base}/state`;
   }
   if (tab === "events") {
     return opts?.eventId

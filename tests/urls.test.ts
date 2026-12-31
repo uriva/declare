@@ -70,10 +70,30 @@ describe("project, tab, and issue deep-link URLs", () => {
     });
     expect(
       buildProjectPath("acme-app", "doc", { docPage: "goals" }),
-    ).toBe("/projects/acme-app/state?page=goals");
+    ).toBe("/projects/acme-app/state");
+    expect(buildProjectPath("acme-app", "knowledge")).toBe(
+      "/projects/acme-app/knowledge",
+    );
+    expect(
+      buildProjectPath("acme-app", "knowledge", { docPage: "goals" }),
+    ).toBe("/projects/acme-app/knowledge?page=goals");
+    expect(parseRoute("/projects/acme-app/knowledge")).toEqual({
+      projectRef: "acme-app",
+      tab: "knowledge",
+      issueNumber: null,
+      docPage: null,
+      eventId: null,
+    });
+    expect(parseRoute("/projects/acme-app/knowledge", "?page=goals")).toEqual({
+      projectRef: "acme-app",
+      tab: "knowledge",
+      issueNumber: null,
+      docPage: "goals",
+      eventId: null,
+    });
     expect(parseRoute("/projects/acme-app/state", "?page=goals")).toEqual({
       projectRef: "acme-app",
-      tab: "doc",
+      tab: "knowledge",
       issueNumber: null,
       docPage: "goals",
       eventId: null,
@@ -82,7 +102,7 @@ describe("project, tab, and issue deep-link URLs", () => {
       parseRoute("/projects/acme-app/state", "?page=goals&version=14"),
     ).toEqual({
       projectRef: "acme-app",
-      tab: "doc",
+      tab: "knowledge",
       issueNumber: null,
       docPage: "goals",
       eventId: null,

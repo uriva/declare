@@ -177,6 +177,11 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(prompt).toContain("short, easy to glance");
     expect(prompt).toContain("zero wiki links");
     expect(prompt).toContain("Remove any leftover `[[Page Name]]` wiki links");
+    expect(prompt).toContain("NEVER tell the user what the project is on the Dashboard");
+    expect(prompt).toContain('NEVER put a "Focus" / priorities prose section on the Dashboard');
+    expect(prompt).toContain('legacy "Important to know"');
+    expect(prompt).toContain("dcl highlight");
+    expect(prompt).toContain("Knowledge tab");
     expect(prompt).toContain("internal Knowledge Base");
     expect(prompt).toContain("NEVER ask the owner to approve knowledge-base diffs");
     expect(prompt).toContain("dcl doc update --base-version <N>");
@@ -196,6 +201,10 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(skillMd).toContain("Dashboard (Page 1)");
     expect(skillMd).toContain("glance at it in 10 seconds");
     expect(skillMd).toContain("Zero wiki links");
+    expect(skillMd).toContain("Do NOT explain what the project is on the Dashboard");
+    expect(skillMd).toContain('Do NOT put a "Focus" / priorities / strategy prose section on the Dashboard');
+    expect(skillMd).toContain('legacy "Important to know"');
+    expect(skillMd).toContain("Knowledge tab");
     expect(skillMd).toContain("internal Knowledge Base");
     expect(skillMd).toContain('chart: "table"');
     expect(skillMd).toContain("Instrument missing product metrics yourself");

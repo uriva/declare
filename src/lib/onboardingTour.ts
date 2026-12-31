@@ -39,6 +39,14 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
     preferredPlacement: "left",
   },
   {
+    id: "knowledge",
+    targets: ["tab-knowledge"],
+    title: "Knowledge",
+    description:
+      "Project overview, goals, focus, constraints, and strategy live here so your Dashboard stays focused on live metrics.",
+    preferredPlacement: "bottom",
+  },
+  {
     id: "chat",
     targets: ["tab-chat"],
     title: "Private Chat",

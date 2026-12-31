@@ -5,7 +5,7 @@ import {
   Bell,
   BellOff,
   BellRing,
-  ChevronDown,
+  BookOpen,
   CircleDot,
   CreditCard,
   Download,
@@ -125,6 +125,8 @@ import {
   type CrossProjectTab,
 } from "./components/AssignedIssuesPage";
 import { DocumentPane } from "./components/DocumentPane";
+import { KnowledgePane } from "./components/KnowledgePane";
+import { ProjectSwitcher } from "./components/ProjectSwitcher";
 import { DocumentSideHighlights } from "./components/DocumentSideHighlights";
 import { LiveActivityBadge } from "./components/LiveActivityBadge";
 import { NextWakeupBadge } from "./components/NextWakeupBadge";
@@ -184,15 +186,6 @@ const LoadingSpinner = ({ fullScreen = false }: { fullScreen?: boolean }) => (
 const isMacPlatform = (): boolean =>
   typeof navigator !== "undefined" &&
   /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-
-const formatProjectOptionLabel = (p: ProjectSummary): string =>
-  `${p.unreadIssuesCount > 0 ? "● " : ""}${p.name}${
-    p.status === "paused"
-      ? " (paused)"
-      : p.status === "killed"
-        ? " (killed)"
-        : ""
-  }`;
 
 type Theme = "light" | "dark";
 const THEME_KEY = "declare-theme";
@@ -693,7 +686,9 @@ export const App = () => {
       if (current === target) return;
       const preserveHash =
         mode === "replace" &&
-        ((tab === "issues" && issueNumber != null) || tab === "doc")
+        ((tab === "issues" && issueNumber != null) ||
+          tab === "doc" ||
+          tab === "knowledge")
           ? window.location.hash
           : "";
       const nextUrl = `${target}${preserveHash}`;
@@ -979,7 +974,7 @@ export const App = () => {
       return;
     }
     syncUrl(detail.project.slug, activeTab, selectedIssueNumber, "replace", {
-      docPage: activeTab === "doc" ? selectedDocPage : null,
+      docPage: activeTab === "knowledge" ? selectedDocPage : null,
       eventId: activeTab === "events" ? selectedEventId : null,
     });
   }, [
@@ -2372,7 +2367,7 @@ export const App = () => {
       return activeTab === "issues" && selectedIssueNumber != null
         ? buildIssuePath(detail.project.slug, selectedIssueNumber)
         : buildProjectPath(detail.project.slug, activeTab, {
-            docPage: activeTab === "doc" ? selectedDocPage : null,
+            docPage: activeTab === "knowledge" ? selectedDocPage : null,
             eventId: activeTab === "events" ? selectedEventId : null,
           });
     }
@@ -2660,16 +2655,6 @@ export const App = () => {
   }
 
   const project = activeDetail?.project ?? null;
-  const selectedProjectOption =
-    !isCrossProjectView && selectedId
-      ? (projects.find((p) => p.id === selectedId) ?? null)
-      : null;
-  const selectedProjectLabel =
-    projects.length === 0
-      ? "no projects"
-      : selectedProjectOption
-        ? formatProjectOptionLabel(selectedProjectOption)
-        : "all projects";
   const latestDoc = activeDetail?.versions[0]?.content ?? "";
   const openIssues = activeDetail?.issues.filter((i) => i.status === "open") ?? [];
   const myOpenIssuesCount = openIssues.filter((i) =>
@@ -3490,50 +3475,13 @@ export const App = () => {
             /
           </span>
 
-          <div className="relative inline-flex items-center gap-1 min-h-[40px] px-1 -mx-1 min-w-0 max-w-full sm:max-w-[240px] rounded-lg group has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-neutral-400/60 dark:has-[:focus-visible]:ring-neutral-600">
-            <span
-              aria-hidden="true"
-              className="text-sm sm:text-[15px] font-medium text-neutral-900 dark:text-neutral-100 min-w-0 truncate pointer-events-none select-none"
-            >
-              {selectedProjectLabel}
-            </span>
-            <ChevronDown
-              aria-hidden="true"
-              className="w-3.5 h-3.5 text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 transition-colors shrink-0 pointer-events-none"
-            />
-            <select
-              aria-label="Select project"
-              title={selectedProjectLabel}
-              value={isCrossProjectView ? "" : (selectedId ?? "")}
-              onChange={(e) => {
-                if (!e.target.value) {
-                  if (projects.length > 0) openCrossProjectView("highlights");
-                } else {
-                  handleSelectProject(e.target.value);
-                }
-              }}
-              className="absolute inset-0 w-full h-full opacity-0 appearance-none cursor-pointer text-neutral-900 dark:text-neutral-100 focus:outline-none"
-            >
-              {projects.length === 0 ? (
-                <option value="" className="bg-white dark:bg-[#111111]">
-                  no projects
-                </option>
-              ) : (
-                <option value="" className="bg-white dark:bg-[#111111]">
-                  all projects
-                </option>
-              )}
-              {projects.map((p) => (
-                <option
-                  key={p.id}
-                  value={p.id}
-                  className="bg-white dark:bg-[#111111]"
-                >
-                  {formatProjectOptionLabel(p)}
-                </option>
-              ))}
-            </select>
-          </div>
+          <ProjectSwitcher
+            projects={projects}
+            selectedId={selectedId}
+            isCrossProjectView={isCrossProjectView}
+            onSelectProject={handleSelectProject}
+            onSelectAllProjects={() => openCrossProjectView("highlights")}
+          />
 
           <div className="flex items-center gap-0.5 shrink-0">
             {project && isProjectAdmin && (
@@ -4595,6 +4543,17 @@ export const App = () => {
                         ]
                       : []),
                     {
+                      id: "knowledge" as const,
+                      key: "knowledge",
+                      label: "Knowledge",
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      title: "Project overview, goals, constraints, and strategy",
+                      active: activeTab === "knowledge",
+                      onClick: () => navigateTab("knowledge"),
+                    },
+                    {
                       id: "chat" as const,
                       key: "chat",
                       label: "Chat",
@@ -4807,19 +4766,30 @@ export const App = () => {
                         refreshActiveProject(project.id);
                       }}
                       onWakeClaire={() => setShowCommandPalette(true)}
-                      activePageId={selectedDocPage}
+                      activePageId={null}
                       onSelectPageId={(pageId, push = true) => {
                         const nextPage = pageId || null;
-                        setSelectedDocPage(nextPage);
-                        syncUrl(
-                          project.slug,
-                          "doc",
-                          null,
-                          push ? "push" : "replace",
-                          {
-                            docPage: nextPage,
-                          },
-                        );
+                        if (nextPage) {
+                          setSelectedDocPage(nextPage);
+                          setActiveTab("knowledge");
+                          syncUrl(
+                            project.slug,
+                            "knowledge",
+                            null,
+                            push ? "push" : "replace",
+                            {
+                              docPage: nextPage,
+                            },
+                          );
+                        } else {
+                          setSelectedDocPage(null);
+                          syncUrl(
+                            project.slug,
+                            "doc",
+                            null,
+                            push ? "push" : "replace",
+                          );
+                        }
                       }}
                     />
                   </div>
@@ -4845,6 +4815,41 @@ export const App = () => {
                   />
                 )}
               </div>
+            )}
+
+            {activeTab === "knowledge" && (
+              <KnowledgePane
+                projectId={project.id}
+                projectSlug={project.slug}
+                viewerEmail={userEmail}
+                versions={activeDetail.versions}
+                issues={activeDetail.issues}
+                activePageId={selectedDocPage}
+                onSelectPageId={(pageId, push = true) => {
+                  const nextPage = pageId || null;
+                  setSelectedDocPage(nextPage);
+                  syncUrl(
+                    project.slug,
+                    "knowledge",
+                    null,
+                    push ? "push" : "replace",
+                    {
+                      docPage: nextPage,
+                    },
+                  );
+                }}
+                onOpenDashboard={() => navigateTab("doc")}
+                onOpenIssueNumber={(num) => {
+                  setActiveTab("issues");
+                  setSelectedIssueNumber(num);
+                  syncUrl(project.slug, "issues", num, "push");
+                  refreshActiveProject(project.id);
+                }}
+                sharedFiles={activeDetail.sharedFiles}
+                onOpenSharedFile={(sfId) =>
+                  openCrossProjectView("shared", { sharedFileId: sfId })
+                }
+              />
             )}
 
             {activeTab === "chat" && (
@@ -5243,7 +5248,7 @@ export const App = () => {
               aria-label="Project sections"
               className="sm:hidden shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] select-none"
             >
-              <div className="grid grid-cols-5">
+              <div className="grid grid-cols-6">
                 {(
                   [
                     {
@@ -5281,6 +5286,18 @@ export const App = () => {
                         setMobileDashboardPane("feed");
                         navigateTab("doc");
                       },
+                    },
+                    {
+                      id: "knowledge" as const,
+                      key: "knowledge",
+                      label: "Knowledge",
+                      Icon: BookOpen,
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: false,
+                      active: activeTab === "knowledge",
+                      onClick: () => navigateTab("knowledge"),
                     },
                     {
                       id: "chat" as const,
@@ -5372,7 +5389,7 @@ export const App = () => {
                         )}
                       </span>
                       <span
-                        className={`text-[11px] leading-tight ${
+                        className={`text-[10px] leading-tight truncate max-w-full px-0.5 ${
                           active ? "font-semibold" : "font-medium"
                         }`}
                       >
