@@ -115,6 +115,7 @@ import {
 } from "./lib/orchestrator";
 import {
   listBoardMessages,
+  listCrossProjectLiveActivity,
   listProjectAgents,
 } from "./lib/swarm";
 import {
@@ -227,6 +228,8 @@ import {
   listUnifiedHighlightsFeed,
   listVaultSecrets,
   markAllIssuesRead,
+  markHighlightsSeen,
+  markHighlightsUnseen,
   markIssueRead,
   markIssueUnread,
   normalizeSecretHosts,
@@ -1220,6 +1223,62 @@ app.get("/api/highlights", async (c) => {
   return c.json(feed);
 });
 
+app.post("/api/highlights/seen", async (c) => {
+  const viewerEmail = c.get("userEmail");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    items?: Array<{ id?: unknown; projectId?: unknown }>;
+    ids?: unknown[];
+    id?: unknown;
+    projectId?: unknown;
+  };
+  const normalized: Array<{ id: string; projectId?: string | null }> = [];
+  if (Array.isArray(body.items)) {
+    for (const entry of body.items) {
+      if (entry && typeof entry.id === "string" && entry.id.trim()) {
+        normalized.push({
+          id: entry.id.trim(),
+          projectId:
+            typeof entry.projectId === "string" ? entry.projectId.trim() : "",
+        });
+      }
+    }
+  } else if (Array.isArray(body.ids)) {
+    for (const rawId of body.ids) {
+      if (typeof rawId === "string" && rawId.trim()) {
+        normalized.push({ id: rawId.trim(), projectId: "" });
+      }
+    }
+  } else if (typeof body.id === "string" && body.id.trim()) {
+    normalized.push({
+      id: body.id.trim(),
+      projectId:
+        typeof body.projectId === "string" ? body.projectId.trim() : "",
+    });
+  }
+  const res = await markHighlightsSeen(c.env.DB, viewerEmail, normalized);
+  return c.json({ ok: true, ...res });
+});
+
+app.post("/api/highlights/unseen", async (c) => {
+  const viewerEmail = c.get("userEmail");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    ids?: unknown[];
+    id?: unknown;
+  };
+  const ids: string[] = [];
+  if (Array.isArray(body.ids)) {
+    for (const rawId of body.ids) {
+      if (typeof rawId === "string" && rawId.trim()) {
+        ids.push(rawId.trim());
+      }
+    }
+  } else if (typeof body.id === "string" && body.id.trim()) {
+    ids.push(body.id.trim());
+  }
+  const res = await markHighlightsUnseen(c.env.DB, viewerEmail, ids);
+  return c.json({ ok: true, ...res });
+});
+
 // --- Shared Files (cross-project practices / docs) ---
 
 app.get("/api/shared-files", async (c) => {
@@ -1662,6 +1721,11 @@ app.get("/api/projects", async (c) => {
     getUsageByProjectIds(c.env.DB, projectIds),
     listConnectedAgentWatchersByProjectIds(c.env.DB, projectIds),
   ]);
+  const liveActivity = await listCrossProjectLiveActivity(
+    c.env.DB,
+    rawProjects,
+    watcherByProject,
+  );
   const projects = rawProjects.map((p) => {
     const u = usageByProject.get(p.id);
     const activeWatcher = watcherByProject.get(p.id) ?? null;
@@ -1683,7 +1747,7 @@ app.get("/api/projects", async (c) => {
   const assignedIssues = tokenProjectId
     ? allAssignedIssues.filter((i) => i.projectId === tokenProjectId)
     : allAssignedIssues;
-  return c.json({ projects, assignedIssues });
+  return c.json({ projects, assignedIssues, liveActivity });
 });
 
 app.post("/api/projects", async (c) => {

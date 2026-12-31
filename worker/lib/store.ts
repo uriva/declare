@@ -3408,6 +3408,85 @@ export const listAgentRuns = async (
   return (results as Row[]).map(mapAgentRun);
 };
 
+export const listRunningAgentRunsByProjectIds = async (
+  db: D1Database,
+  projectIds: string[],
+): Promise<Map<string, AgentRun[]>> => {
+  const result = new Map<string, AgentRun[]>();
+  if (projectIds.length === 0) return result;
+  const uniqueIds = Array.from(new Set(projectIds));
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM agent_runs
+         WHERE project_id IN (${placeholders}) AND status = 'running'
+         ORDER BY updated_at DESC`,
+      )
+      .bind(...uniqueIds)
+      .all();
+    for (const row of (results ?? []) as Row[]) {
+      const run = mapAgentRun(row);
+      if (run.status !== "running") continue;
+      const list = result.get(run.projectId) ?? [];
+      list.push(run);
+      result.set(run.projectId, list);
+    }
+  } catch {
+    // Gracefully handle pre-migration DBs/mocks
+  }
+  return result;
+};
+
+export type LiveStatusIssueSummary = Pick<
+  Issue,
+  "id" | "projectId" | "number" | "title" | "status" | "assigneeType" | "nextWakeAt"
+>;
+
+export const listLiveStatusIssuesByProjectIds = async (
+  db: D1Database,
+  projectIds: string[],
+  now = Date.now(),
+): Promise<Map<string, LiveStatusIssueSummary[]>> => {
+  const result = new Map<string, LiveStatusIssueSummary[]>();
+  if (projectIds.length === 0) return result;
+  const uniqueIds = Array.from(new Set(projectIds));
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  const recentCutoff = now - WORKER_RUN_STALE_MS;
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT id, project_id, number, title, status, assignee_type, next_wake_at
+         FROM issues
+         WHERE project_id IN (${placeholders})
+           AND (status = 'open' OR updated_at >= ?)`,
+      )
+      .bind(...uniqueIds, recentCutoff)
+      .all();
+    for (const row of (results ?? []) as Row[]) {
+      const projectId = String(row.project_id ?? "");
+      if (!projectId) continue;
+      const list = result.get(projectId) ?? [];
+      list.push({
+        id: String(row.id),
+        projectId,
+        number: Number(row.number),
+        title: String(row.title ?? ""),
+        status: String(row.status) as IssueStatus,
+        assigneeType: String(row.assignee_type) as AssigneeType,
+        nextWakeAt:
+          row.next_wake_at === null || row.next_wake_at === undefined
+            ? null
+            : Number(row.next_wake_at),
+      });
+      result.set(projectId, list);
+    }
+  } catch {
+    // Gracefully handle pre-migration DBs/mocks
+  }
+  return result;
+};
+
 export const startAgentRun = async (
   db: D1Database,
   input: {
@@ -5080,6 +5159,111 @@ export const deleteProjectHighlight = async (
   return { deleted: true };
 };
 
+export const listHighlightReadMap = async (
+  db: D1Database,
+  viewerEmail: string,
+): Promise<Map<string, number>> => {
+  const map = new Map<string, number>();
+  const normalizedViewer = viewerEmail.trim().toLowerCase();
+  if (!normalizedViewer) return map;
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT highlight_key, seen_at
+         FROM highlight_reads
+         WHERE user_email = ?`,
+      )
+      .bind(normalizedViewer)
+      .all();
+    for (const row of (results ?? []) as Row[]) {
+      const key = String(row.highlight_key ?? "").trim();
+      const seenAt = Number(row.seen_at ?? 0);
+      if (key && Number.isFinite(seenAt) && seenAt > 0) {
+        map.set(key, seenAt);
+      }
+    }
+  } catch {
+    // Gracefully degrade on pre-migration DBs/mocks without highlight_reads
+  }
+  return map;
+};
+
+export const markHighlightsSeen = async (
+  db: D1Database,
+  viewerEmail: string,
+  items: ReadonlyArray<{ id: string; projectId?: string | null }>,
+  now = Date.now(),
+): Promise<{ seenAt: number; count: number }> => {
+  const normalizedViewer = viewerEmail.trim().toLowerCase();
+  if (!normalizedViewer || items.length === 0) {
+    return { seenAt: now, count: 0 };
+  }
+  const deduped = new Map<string, string>();
+  for (const raw of items) {
+    const key = typeof raw.id === "string" ? raw.id.trim().slice(0, 160) : "";
+    if (!key) continue;
+    const pid =
+      typeof raw.projectId === "string" ? raw.projectId.trim().slice(0, 80) : "";
+    deduped.set(key, pid);
+    if (deduped.size >= 250) break;
+  }
+  if (deduped.size === 0) return { seenAt: now, count: 0 };
+
+  try {
+    const statements = Array.from(deduped.entries()).map(([key, projectId]) =>
+      db
+        .prepare(
+          `INSERT INTO highlight_reads (user_email, highlight_key, project_id, seen_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_email, highlight_key)
+           DO UPDATE SET seen_at = MAX(highlight_reads.seen_at, excluded.seen_at)`,
+        )
+        .bind(normalizedViewer, key, projectId, now),
+    );
+    if (typeof db.batch === "function") {
+      await db.batch(statements);
+    } else {
+      for (const stmt of statements) {
+        await stmt.run();
+      }
+    }
+  } catch {
+    // Gracefully handle pre-migration DBs/mocks without highlight_reads
+  }
+  return { seenAt: now, count: deduped.size };
+};
+
+export const markHighlightsUnseen = async (
+  db: D1Database,
+  viewerEmail: string,
+  ids: readonly string[],
+): Promise<{ count: number }> => {
+  const normalizedViewer = viewerEmail.trim().toLowerCase();
+  if (!normalizedViewer || ids.length === 0) return { count: 0 };
+  const uniqueIds = Array.from(
+    new Set(
+      ids
+        .map((id) => (typeof id === "string" ? id.trim().slice(0, 160) : ""))
+        .filter(Boolean),
+    ),
+  ).slice(0, 250);
+  if (uniqueIds.length === 0) return { count: 0 };
+
+  try {
+    const placeholders = uniqueIds.map(() => "?").join(", ");
+    await db
+      .prepare(
+        `DELETE FROM highlight_reads
+         WHERE user_email = ? AND highlight_key IN (${placeholders})`,
+      )
+      .bind(normalizedViewer, ...uniqueIds)
+      .run();
+  } catch {
+    // Gracefully handle pre-migration DBs/mocks without highlight_reads
+  }
+  return { count: uniqueIds.length };
+};
+
 export const listUnifiedHighlightsFeed = async (
   db: D1Database,
   viewerEmail: string,
@@ -5105,7 +5289,7 @@ export const listUnifiedHighlightsFeed = async (
     ...(projectId ? [projectId] : []),
   ];
 
-  const [highlightRes, movieCutRes] = await Promise.all([
+  const [highlightRes, movieCutRes, readMap] = await Promise.all([
     db
       .prepare(
         `SELECT h.*,
@@ -5161,6 +5345,8 @@ export const listUnifiedHighlightsFeed = async (
       .bind(...accessBind, fetchLimit)
       .all()
       .catch(() => ({ results: [] as Row[] })),
+
+    listHighlightReadMap(db, normalizedViewer),
   ]);
 
   const rawItems: HighlightFeedItem[] = [];
@@ -5205,7 +5391,14 @@ export const listUnifiedHighlightsFeed = async (
     }
   }
 
-  const sorted = dedupeAndSortHighlightFeedItems(rawItems);
+  const sorted = dedupeAndSortHighlightFeedItems(rawItems).map((item) => {
+    const seenAt = readMap.get(item.id) ?? null;
+    return {
+      ...item,
+      seenAt,
+      isSeen: seenAt != null,
+    };
+  });
   return {
     items: sorted.slice(0, limit),
     hasMore: sorted.length > limit,

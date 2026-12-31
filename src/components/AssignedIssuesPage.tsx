@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowUpRight, Check, CircleDot, Clock, Files, Layers, Link2, MessageSquare, Pause, Play, Sparkles } from "lucide-react";
 import type {
   AssignedIssueSummary,
+  CrossProjectLiveLine,
   HighlightFeedItem,
   ProjectSummary,
   SharedFile,
@@ -23,6 +24,7 @@ import {
   buildProjectPath,
   type WorkspaceTab,
 } from "../lib/urls";
+import { HappeningNowCard } from "./HappeningNowCard";
 import { HighlightsFeed } from "./HighlightsFeed";
 import { SharedFilesView } from "./SharedFilesView";
 import { SnoozeIssueModal } from "./SnoozeIssueModal";
@@ -42,6 +44,20 @@ interface AssignedIssuesPageProps {
   onOpenFeedProject?: (projectId: string, tab?: WorkspaceTab) => void;
   onOpenFeedItem?: (item: HighlightFeedItem) => void;
   onPrefetchFeedItem?: (item: HighlightFeedItem) => void;
+  onMarkHighlightsSeen?: (
+    items: Array<{ id: string; projectId: string }>,
+  ) => void;
+  onFlushHighlightsSeenKeepalive?: (
+    items: Array<{ id: string; projectId: string }>,
+  ) => void;
+  onMarkHighlightsUnseen?: (ids: string[]) => void;
+  liveActivity?: CrossProjectLiveLine[];
+  onOpenLiveIssue?: (
+    projectId: string,
+    projectSlug: string,
+    issueNumber: number,
+  ) => void;
+  onPrefetchLiveLine?: (line: CrossProjectLiveLine) => void;
   issues: AssignedIssueSummary[];
   projects?: ProjectSummary[];
   projectsCount: number;
@@ -131,6 +147,12 @@ export const AssignedIssuesPage = ({
   onOpenFeedProject,
   onOpenFeedItem,
   onPrefetchFeedItem,
+  onMarkHighlightsSeen,
+  onFlushHighlightsSeenKeepalive,
+  onMarkHighlightsUnseen,
+  liveActivity = [],
+  onOpenLiveIssue,
+  onPrefetchLiveLine,
   issues,
   projects = [],
   projectsCount,
@@ -170,6 +192,45 @@ export const AssignedIssuesPage = ({
     () => sorted.filter((issue) => issue.isUnread),
     [sorted],
   );
+  const unseenHighlightsCount = useMemo(
+    () => feedItems.filter((item) => !item.isSeen).length,
+    [feedItems],
+  );
+  const liveCountByProject = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of liveActivity) {
+      map.set(line.projectId, (map.get(line.projectId) ?? 0) + 1);
+    }
+    return map;
+  }, [liveActivity]);
+
+  const happeningNowSection =
+    liveActivity.length > 0 ? (
+      <HappeningNowCard
+        lines={liveActivity}
+        showProject
+        onOpenIssue={(line) => {
+          if (line.projectId && line.issueNumber != null) {
+            if (onOpenLiveIssue) {
+              onOpenLiveIssue(
+                line.projectId,
+                line.projectSlug,
+                line.issueNumber,
+              );
+            } else {
+              onOpenProject(line.projectId);
+            }
+          }
+        }}
+        onOpenProject={(line) => {
+          if (line.projectId) onOpenProject(line.projectId);
+        }}
+        onPrefetchLine={(line) => {
+          const matched = liveActivity.find((l) => l.id === line.id);
+          if (matched) onPrefetchLiveLine?.(matched);
+        }}
+      />
+    ) : null;
 
   const getWindowTokens = (p: ProjectSummary) => {
     if (usageWindow === "24h") {
@@ -265,7 +326,18 @@ export const AssignedIssuesPage = ({
                   : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:hover:text-white dark:hover:bg-neutral-900"
               }`}
             >
+              {unseenHighlightsCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"
+                />
+              )}
               <span>Highlights</span>
+              {unseenHighlightsCount > 0 && (
+                <span className="font-mono text-xs opacity-70 tabular-nums">
+                  {unseenHighlightsCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -421,12 +493,16 @@ export const AssignedIssuesPage = ({
             error={feedError}
             hasMore={feedHasMore}
             loadingMore={feedLoadingMore}
+            headerSlot={happeningNowSection}
             onRetry={onRetryFeed}
             onLoadMore={onLoadMoreFeed}
             onOpenItem={onOpenFeedItem}
             onOpenProject={onOpenFeedProject}
             onPrefetchItem={onPrefetchFeedItem}
             onNewProject={onNewProject}
+            onMarkSeen={onMarkHighlightsSeen}
+            onFlushSeenKeepalive={onFlushHighlightsSeenKeepalive}
+            onMarkUnseen={onMarkHighlightsUnseen}
           />
         </main>
       ) : view === "shared" &&
@@ -452,6 +528,7 @@ export const AssignedIssuesPage = ({
       ) : (
         <main className="flex-1 overflow-y-auto">
           <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-6 space-y-3">
+            {happeningNowSection}
             {view === "projects" ? (
             <>
               <div className="flex items-center justify-between gap-2 text-xs font-mono text-neutral-400 dark:text-neutral-500 pb-1">
@@ -521,6 +598,17 @@ export const AssignedIssuesPage = ({
                         {isKilled && (
                           <span className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-neutral-200 dark:bg-neutral-800 text-neutral-500 shrink-0">
                             killed
+                          </span>
+                        )}
+                        {(liveCountByProject.get(proj.id) ?? 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 shrink-0">
+                            <span
+                              aria-hidden="true"
+                              className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"
+                            />
+                            {(liveCountByProject.get(proj.id) ?? 0) > 1
+                              ? `${liveCountByProject.get(proj.id)} live`
+                              : "live"}
                           </span>
                         )}
                       </div>
@@ -787,8 +875,11 @@ export const AssignedIssuesPage = ({
                 id: "highlights" as const,
                 label: "Highlights",
                 Icon: Sparkles,
-                badge: null as string | null,
-                hasDot: false,
+                badge:
+                  unseenHighlightsCount > 0
+                    ? String(unseenHighlightsCount)
+                    : null,
+                hasDot: unseenHighlightsCount > 0,
                 visible: true,
               },
               {

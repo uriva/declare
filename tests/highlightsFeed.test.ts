@@ -16,13 +16,16 @@ import {
   buildMovieHighlightsFromFeed,
   buildProjectHighlightsFeed,
   formatHighlightTargetLabel,
+  getProjectMonogram,
   groupBucketItemsByProject,
   groupHighlightsByTimeBucket,
   HIGHLIGHT_KINDS,
+  partitionHighlightsFeed,
   resolveHighlightClickTarget,
   sanitizeHighlightInput,
   stripMarkdownToPlainTweet,
 } from "../src/lib/highlightsFeed";
+import { listCrossProjectLiveActivity } from "../worker/lib/swarm";
 import { mapEventsToHighlights } from "../src/lib/logHighlights";
 import { buildHighlightMovieTimeline } from "../src/lib/movieTimeline";
 
@@ -528,6 +531,72 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     expect(olderClusters[0].items.map((i) => i.id)).toEqual(["o1", "o2"]);
     expect(olderClusters[1].items.map((i) => i.id)).toEqual(["o3"]);
   });
+
+  it("partitions feed into fresh and seen sections, pins session-seen items, and derives project monograms", () => {
+    const makeItem = (id: string, isSeen: boolean): HighlightFeedItem => ({
+      id,
+      type: "highlight",
+      source: "explicit",
+      kind: "update",
+      badge: "Update",
+      projectId: "prj_alpha",
+      projectSlug: "alpha",
+      projectName: "Alpha App",
+      timestamp: 1_700_000_000_000,
+      author: "claire",
+      title: `Title ${id}`,
+      tldr: `TL;DR ${id}`,
+      isSeen,
+      seenAt: isSeen ? 1_700_000_100_000 : null,
+    });
+
+    const items = [
+      makeItem("hl:1", false),
+      makeItem("hl:2", true),
+      makeItem("hl:3", false),
+      makeItem("hl:4", true),
+    ];
+
+    // Default split: unseen in fresh, previously seen in seen
+    const base = partitionHighlightsFeed(items);
+    expect(base.fresh.map((i) => i.id)).toEqual(["hl:1", "hl:3"]);
+    expect(base.seen.map((i) => i.id)).toEqual(["hl:2", "hl:4"]);
+    expect(base.unseenCount).toBe(2);
+    expect(base.sessionSeenCount).toBe(0);
+
+    // Auto-seen in current reading session stays pinned in fresh until moved or revisited
+    const duringRead = partitionHighlightsFeed(items, {
+      seenOverrides: new Map([["hl:1", true]]),
+      sessionPinnedIds: new Set(["hl:1"]),
+    });
+    expect(duringRead.fresh.map((i) => i.id)).toEqual(["hl:1", "hl:3"]);
+    expect(duringRead.seen.map((i) => i.id)).toEqual(["hl:2", "hl:4"]);
+    expect(duringRead.unseenCount).toBe(1);
+    expect(duringRead.sessionSeenCount).toBe(1);
+
+    // Clearing session pins (or revisiting) moves hl:1 down into seen
+    const afterMove = partitionHighlightsFeed(items, {
+      seenOverrides: new Map([["hl:1", true]]),
+      sessionPinnedIds: new Set(),
+    });
+    expect(afterMove.fresh.map((i) => i.id)).toEqual(["hl:3"]);
+    expect(afterMove.seen.map((i) => i.id)).toEqual(["hl:1", "hl:2", "hl:4"]);
+    expect(afterMove.unseenCount).toBe(1);
+    expect(afterMove.sessionSeenCount).toBe(0);
+
+    // Marking a seen item back as unseen moves it up into fresh
+    const markedUnseen = partitionHighlightsFeed(items, {
+      seenOverrides: new Map([["hl:4", false]]),
+    });
+    expect(markedUnseen.fresh.map((i) => i.id)).toEqual(["hl:1", "hl:3", "hl:4"]);
+    expect(markedUnseen.seen.map((i) => i.id)).toEqual(["hl:2"]);
+
+    // Project monograms
+    expect(getProjectMonogram("Alpha App")).toBe("AA");
+    expect(getProjectMonogram("find-scene")).toBe("FS");
+    expect(getProjectMonogram("declare")).toBe("DE");
+    expect(getProjectMonogram("")).toBe("?");
+  });
 });
 
 // --- Worker HTTP Integration Tests for Highlights & Unified Cross-Project Feed ---
@@ -687,6 +756,7 @@ const createHighlightsMockEnv = async () => {
   ];
   const events: Array<Record<string, unknown>> = [];
   const highlights: Array<Record<string, unknown>> = [];
+  const highlightReads = new Map<string, { user_email: string; highlight_key: string; project_id: string; seen_at: number }>();
   const movieCuts: Array<Record<string, unknown>> = [
     {
       id: "cut_beta",
@@ -829,6 +899,30 @@ const createHighlightsMockEnv = async () => {
               (h) => h.id === id && h.project_id === pid,
             );
             if (idx >= 0) highlights.splice(idx, 1);
+          } else if (sql.includes("INSERT INTO highlight_reads")) {
+            if (simulateMissingHighlightsTable) {
+              throw new Error("no such table: highlight_reads");
+            }
+            const userEmail = String(args[0]).toLowerCase();
+            const key = String(args[1]);
+            const projectId = String(args[2]);
+            const seenAt = Number(args[3]);
+            const mapKey = `${userEmail}::${key}`;
+            const prev = highlightReads.get(mapKey);
+            highlightReads.set(mapKey, {
+              user_email: userEmail,
+              highlight_key: key,
+              project_id: projectId,
+              seen_at: prev ? Math.max(prev.seen_at, seenAt) : seenAt,
+            });
+          } else if (sql.includes("DELETE FROM highlight_reads")) {
+            if (simulateMissingHighlightsTable) {
+              throw new Error("no such table: highlight_reads");
+            }
+            const userEmail = String(args[0]).toLowerCase();
+            for (const key of args.slice(1)) {
+              highlightReads.delete(`${userEmail}::${String(key)}`);
+            }
           } else if (sql.includes("INSERT INTO events")) {
             events.push({
               id: args[0],
@@ -846,6 +940,18 @@ const createHighlightsMockEnv = async () => {
           return { success: true, meta: { changes: 1 } };
         },
         async all() {
+          if (sql.includes("FROM highlight_reads")) {
+            if (simulateMissingHighlightsTable) {
+              throw new Error("no such table: highlight_reads");
+            }
+            const viewer = String(args[0]).toLowerCase();
+            return {
+              results: Array.from(highlightReads.values()).filter(
+                (r) => r.user_email === viewer,
+              ),
+            };
+          }
+
           // Single-project queries
           if (sql.includes("FROM project_highlights") && !sql.includes("INNER JOIN projects")) {
             if (simulateMissingHighlightsTable) {
@@ -1396,5 +1502,346 @@ describe("Highlights HTTP API & Unified Feed", () => {
       env,
     );
     expect(fallbackRes.status).toBe(200);
+  });
+
+  it("persists per-user highlight seen/unseen state via POST /api/highlights/seen and /unseen", async () => {
+    const { env, ownerSession, collabSession } = await createHighlightsMockEnv();
+
+    const postRes = await worker.fetch(
+      new Request("https://declare.test/api/projects/prj_alpha/highlights", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `declare_session=${ownerSession}`,
+        },
+        body: JSON.stringify({
+          kind: "highlight",
+          tldr: "Shipped instant feed seen tracking across projects.",
+        }),
+      }),
+      env,
+    );
+    expect(postRes.status).toBe(201);
+    const { highlight } = (await postRes.json()) as {
+      highlight: ProjectHighlight;
+    };
+    const itemId = `hl:${highlight.id}`;
+
+    // Initially unseen for both owner and collaborator
+    const beforeOwner = (await (
+      await worker.fetch(
+        new Request("https://declare.test/api/highlights", {
+          headers: { Cookie: `declare_session=${ownerSession}` },
+        }),
+        env,
+      )
+    ).json()) as { items: HighlightFeedItem[] };
+    const beforeItem = beforeOwner.items.find((i) => i.id === itemId)!;
+    expect(beforeItem.isSeen).toBe(false);
+    expect(beforeItem.seenAt).toBeNull();
+
+    // Owner marks the highlight and a movie beat as seen
+    const seenRes = await worker.fetch(
+      new Request("https://declare.test/api/highlights/seen", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `declare_session=${ownerSession}`,
+        },
+        body: JSON.stringify({
+          items: [
+            { id: itemId, projectId: "prj_alpha" },
+            { id: "beat:prj_beta:beat_beta_1", projectId: "prj_beta" },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(seenRes.status).toBe(200);
+    const seenJson = (await seenRes.json()) as { ok: boolean; count: number };
+    expect(seenJson.ok).toBe(true);
+    expect(seenJson.count).toBe(2);
+
+    // Owner sees both marked as seen
+    const afterOwner = (await (
+      await worker.fetch(
+        new Request("https://declare.test/api/highlights", {
+          headers: { Cookie: `declare_session=${ownerSession}` },
+        }),
+        env,
+      )
+    ).json()) as { items: HighlightFeedItem[] };
+    expect(afterOwner.items.find((i) => i.id === itemId)?.isSeen).toBe(true);
+    expect(afterOwner.items.find((i) => i.id === itemId)?.seenAt).toBeTypeOf(
+      "number",
+    );
+    expect(
+      afterOwner.items.find((i) => i.id === "beat:prj_beta:beat_beta_1")
+        ?.isSeen,
+    ).toBe(true);
+
+    // Collaborator still sees the Alpha highlight as unseen (strictly per-user)
+    const afterCollab = (await (
+      await worker.fetch(
+        new Request("https://declare.test/api/highlights", {
+          headers: { Cookie: `declare_session=${collabSession}` },
+        }),
+        env,
+      )
+    ).json()) as { items: HighlightFeedItem[] };
+    expect(afterCollab.items.find((i) => i.id === itemId)?.isSeen).toBe(false);
+
+    // Owner marks the highlight back as unseen
+    const unseenRes = await worker.fetch(
+      new Request("https://declare.test/api/highlights/unseen", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `declare_session=${ownerSession}`,
+        },
+        body: JSON.stringify({ ids: [itemId] }),
+      }),
+      env,
+    );
+    expect(unseenRes.status).toBe(200);
+
+    const finalOwner = (await (
+      await worker.fetch(
+        new Request("https://declare.test/api/highlights", {
+          headers: { Cookie: `declare_session=${ownerSession}` },
+        }),
+        env,
+      )
+    ).json()) as { items: HighlightFeedItem[] };
+    expect(finalOwner.items.find((i) => i.id === itemId)?.isSeen).toBe(false);
+    expect(
+      finalOwner.items.find((i) => i.id === "beat:prj_beta:beat_beta_1")
+        ?.isSeen,
+    ).toBe(true);
+  });
+
+  it("aggregates cross-project live activity only for online active projects", async () => {
+    const now = 1_750_000_000_000;
+    const agentsRows = [
+      {
+        project_id: "prj_alpha",
+        name: "claire",
+        role: "coordinator",
+        parent_name: null,
+        brief: null,
+        harness: "claude",
+        model: "claude-sonnet-4-6",
+        state: "working",
+        wake_mode: "mentions",
+        last_read_seq: 0,
+        last_post_seq: 0,
+        last_wake_id: 0,
+        channels_json: '["main"]',
+        workspace_mode: "inherit",
+        workspace_branch: null,
+        workspace_path: null,
+        activity_text: "Editing checkout.ts",
+        activity_updated_at: now - 3_000,
+        issue_number: 12,
+        last_error_kind: null,
+        last_error_detail: null,
+        quota_json: null,
+        desired_action: "none",
+        desired_model: null,
+        control_id: 0,
+        acked_control_id: 0,
+        created_at: now - 60_000,
+        updated_at: now - 3_000,
+      },
+      {
+        project_id: "prj_gamma",
+        name: "worker-1",
+        role: "worker",
+        parent_name: "claire",
+        brief: "Audit funnel",
+        harness: "codex",
+        model: "gpt-5",
+        state: "working",
+        wake_mode: "mentions",
+        last_read_seq: 0,
+        last_post_seq: 0,
+        last_wake_id: 0,
+        channels_json: '["main"]',
+        workspace_mode: "inherit",
+        workspace_branch: null,
+        workspace_path: null,
+        activity_text: "Running funnel query",
+        activity_updated_at: now - 5_000,
+        issue_number: 7,
+        last_error_kind: null,
+        last_error_detail: null,
+        quota_json: null,
+        desired_action: "none",
+        desired_model: null,
+        control_id: 0,
+        acked_control_id: 0,
+        created_at: now - 40_000,
+        updated_at: now - 5_000,
+      },
+      // Offline project agent should be excluded
+      {
+        project_id: "prj_offline",
+        name: "claire",
+        role: "coordinator",
+        parent_name: null,
+        brief: null,
+        harness: "claude",
+        model: null,
+        state: "working",
+        wake_mode: "mentions",
+        last_read_seq: 0,
+        last_post_seq: 0,
+        last_wake_id: 0,
+        channels_json: '["main"]',
+        workspace_mode: "inherit",
+        workspace_branch: null,
+        workspace_path: null,
+        activity_text: "Stale offline work",
+        activity_updated_at: now - 2_000,
+        issue_number: 1,
+        last_error_kind: null,
+        last_error_detail: null,
+        quota_json: null,
+        desired_action: "none",
+        desired_model: null,
+        control_id: 0,
+        acked_control_id: 0,
+        created_at: now - 10_000,
+        updated_at: now - 2_000,
+      },
+    ];
+    const locksRows = [
+      {
+        project_id: "prj_alpha",
+        scope: "issue:12",
+        owner: "claire",
+        note: "Verifying Stripe retry",
+        acquired_at: now - 30_000,
+        updated_at: now - 10_000,
+        expires_at: now + 300_000,
+      },
+    ];
+    const issuesRows = [
+      {
+        id: "iss_12",
+        project_id: "prj_alpha",
+        number: 12,
+        title: "Fix Stripe webhook retry",
+        status: "open",
+        assignee_type: "bot",
+        next_wake_at: null,
+      },
+      {
+        id: "iss_7",
+        project_id: "prj_gamma",
+        number: 7,
+        title: "Audit signup funnel",
+        status: "open",
+        assignee_type: "bot",
+        next_wake_at: null,
+      },
+    ];
+
+    const mockDb = {
+      prepare(sql: string) {
+        return {
+          bind(...args: unknown[]) {
+            return {
+              async all() {
+                if (sql.includes("FROM project_agents")) {
+                  const ids = new Set(args.map(String));
+                  return {
+                    results: agentsRows.filter((r) => ids.has(r.project_id)),
+                  };
+                }
+                if (sql.includes("FROM project_locks")) {
+                  const ids = new Set(args.slice(0, -1).map(String));
+                  return {
+                    results: locksRows.filter((r) => ids.has(r.project_id)),
+                  };
+                }
+                if (sql.includes("FROM agent_runs")) {
+                  return { results: [] };
+                }
+                if (sql.includes("FROM issues")) {
+                  const ids = new Set(args.slice(0, -1).map(String));
+                  return {
+                    results: issuesRows.filter((r) => ids.has(r.project_id)),
+                  };
+                }
+                return { results: [] };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const watchers = new Map([
+      [
+        "prj_alpha",
+        {
+          projectId: "prj_alpha",
+          watcherId: "w1",
+          label: "claire",
+          connectedAt: now - 100_000,
+          lastSeenAt: now - 1_000,
+        },
+      ],
+      [
+        "prj_gamma",
+        {
+          projectId: "prj_gamma",
+          watcherId: "w2",
+          label: "claire",
+          connectedAt: now - 100_000,
+          lastSeenAt: now - 1_000,
+        },
+      ],
+      [
+        "prj_paused",
+        {
+          projectId: "prj_paused",
+          watcherId: "w3",
+          label: "claire",
+          connectedAt: now - 100_000,
+          lastSeenAt: now - 1_000,
+        },
+      ],
+    ]);
+
+    const lines = await listCrossProjectLiveActivity(
+      mockDb,
+      [
+        { id: "prj_alpha", slug: "alpha", name: "Alpha", status: "active" },
+        { id: "prj_gamma", slug: "gamma", name: "Gamma", status: "active" },
+        { id: "prj_offline", slug: "offline", name: "Offline", status: "active" },
+        { id: "prj_paused", slug: "paused", name: "Paused", status: "paused" },
+      ],
+      watchers,
+      now,
+    );
+
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({
+      projectId: "prj_alpha",
+      projectName: "Alpha",
+      issueNumber: 12,
+      issueTitle: "Fix Stripe webhook retry",
+      doingLine: "Verifying Stripe retry · Editing checkout.ts",
+    });
+    expect(lines[1]).toMatchObject({
+      projectId: "prj_gamma",
+      projectName: "Gamma",
+      issueNumber: 7,
+      issueTitle: "Audit signup funnel",
+      agentName: "worker-1",
+      doingLine: "Running funnel query",
+    });
   });
 });

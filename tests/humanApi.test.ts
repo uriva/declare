@@ -103,6 +103,8 @@ describe("human-scoped API tokens & route allow-list", () => {
     expect(isAllowedForHumanToken("GET", "/api/auth/me")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/tokens")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/highlights")).toBe(true);
+    expect(isAllowedForHumanToken("POST", "/api/highlights/seen")).toBe(true);
+    expect(isAllowedForHumanToken("POST", "/api/highlights/unseen")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/projects")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1")).toBe(true);
     expect(isAllowedForHumanToken("GET", "/api/projects/prj_1/state")).toBe(true);

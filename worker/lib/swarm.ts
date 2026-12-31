@@ -4,19 +4,28 @@ import type {
   AgentRole,
   AgentState,
   AgentWakeMode,
+  AgentWatcher,
   AgentWorkspaceMode,
   BoardMessage,
+  CrossProjectLiveLine,
+  Project,
   ProjectAgent,
   ProjectLiveDelta,
   WakeEvent,
 } from "../../src/types";
+import { buildLiveStatusLines } from "../../src/lib/runs";
 import { getUserChatLiveSummary } from "./chat";
 import {
   enqueueWakeEvent,
   listActiveProjectLocks,
+  listActiveProjectLocksByProjectIds,
   listConnectedAgentWatchers,
 } from "./controlPlane";
-import { listAgentRuns } from "./store";
+import {
+  listAgentRuns,
+  listLiveStatusIssuesByProjectIds,
+  listRunningAgentRunsByProjectIds,
+} from "./store";
 
 type Row = Record<string, unknown>;
 
@@ -439,6 +448,117 @@ export const listProjectAgents = async (
   } catch {
     return [];
   }
+};
+
+export const listWorkingProjectAgentsByProjectIds = async (
+  db: D1Database,
+  projectIds: string[],
+): Promise<Map<string, ProjectAgent[]>> => {
+  const result = new Map<string, ProjectAgent[]>();
+  if (projectIds.length === 0) return result;
+  const uniqueIds = Array.from(new Set(projectIds));
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM project_agents
+         WHERE project_id IN (${placeholders}) AND state = 'working'
+         ORDER BY updated_at DESC`,
+      )
+      .bind(...uniqueIds)
+      .all();
+    const coordByProject = new Map<string, ProjectAgent>();
+    const othersByProject = new Map<string, ProjectAgent[]>();
+    for (const row of (results ?? []) as Row[]) {
+      const agent = mapProjectAgent(row);
+      if (agent.name === "claire" || agent.name === "coordinator") {
+        const normalized: ProjectAgent = {
+          ...agent,
+          name: "claire",
+          role: "coordinator",
+        };
+        const existing = coordByProject.get(agent.projectId);
+        coordByProject.set(
+          agent.projectId,
+          existing ? mergeCoordinatorPair(existing, normalized) : normalized,
+        );
+      } else {
+        const list = othersByProject.get(agent.projectId) ?? [];
+        list.push(agent);
+        othersByProject.set(agent.projectId, list);
+      }
+    }
+    for (const pid of uniqueIds) {
+      const coord = coordByProject.get(pid);
+      const others = othersByProject.get(pid) ?? [];
+      if (coord || others.length > 0) {
+        result.set(pid, coord ? [coord, ...others] : others);
+      }
+    }
+  } catch {
+    // Gracefully handle pre-migration DBs/mocks without project_agents
+  }
+  return result;
+};
+
+export const listCrossProjectLiveActivity = async (
+  db: D1Database,
+  projects: readonly Pick<Project, "id" | "slug" | "name" | "status">[],
+  watcherByProject: ReadonlyMap<string, AgentWatcher>,
+  now = Date.now(),
+): Promise<CrossProjectLiveLine[]> => {
+  const onlineActive = projects.filter(
+    (p) => p.status === "active" && watcherByProject.has(p.id),
+  );
+  if (onlineActive.length === 0) return [];
+  const onlineIds = onlineActive.map((p) => p.id);
+
+  const [agentsByProject, locksByProject, runsByProject, issuesByProject] =
+    await Promise.all([
+      listWorkingProjectAgentsByProjectIds(db, onlineIds),
+      listActiveProjectLocksByProjectIds(db, onlineIds, now),
+      listRunningAgentRunsByProjectIds(db, onlineIds),
+      listLiveStatusIssuesByProjectIds(db, onlineIds, now),
+    ]);
+
+  const lines: CrossProjectLiveLine[] = [];
+  for (const project of onlineActive) {
+    const agents = agentsByProject.get(project.id) ?? [];
+    const locks = locksByProject.get(project.id) ?? [];
+    const runs = runsByProject.get(project.id) ?? [];
+    if (agents.length === 0 && locks.length === 0 && runs.length === 0) {
+      continue;
+    }
+    const issues = issuesByProject.get(project.id) ?? [];
+    const projectLines = buildLiveStatusLines({
+      issues,
+      runs,
+      locks,
+      agents,
+      now,
+    });
+    for (const line of projectLines) {
+      lines.push({
+        ...line,
+        id: `${project.id}:${line.id}`,
+        projectId: project.id,
+        projectSlug: project.slug,
+        projectName: project.name,
+      });
+    }
+  }
+
+  lines.sort((a, b) => {
+    const aHasIssue = a.issueNumber != null ? 0 : 1;
+    const bHasIssue = b.issueNumber != null ? 0 : 1;
+    if (aHasIssue !== bHasIssue) return aHasIssue - bHasIssue;
+    if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+    const nameCmp = a.projectName.localeCompare(b.projectName);
+    if (nameCmp !== 0) return nameCmp;
+    return a.id.localeCompare(b.id);
+  });
+
+  return lines;
 };
 
 export const getProjectAgent = async (

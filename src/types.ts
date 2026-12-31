@@ -394,6 +394,19 @@ export interface VaultAccessLog {
   metadata: Record<string, unknown> | null;
 }
 
+export interface CrossProjectLiveLine {
+  id: string;
+  projectId: string;
+  projectSlug: string;
+  projectName: string;
+  issueNumber: number | null;
+  issueTitle: string | null;
+  agentName: string;
+  doingLine: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
 export interface AgentRun {
   id: string;
   projectId: string;
@@ -664,6 +677,8 @@ export interface HighlightFeedItem {
   source: "explicit" | "movie";
   canDelete?: boolean;
   highlightId?: string | null;
+  seenAt?: number | null;
+  isSeen?: boolean;
 }
 
 export interface SharedFile {

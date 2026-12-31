@@ -1093,3 +1093,90 @@ export const groupBucketItemsByProject = (
 
   return clusters;
 };
+
+export interface PartitionedHighlightsFeed {
+  /** Unseen items plus items auto-seen during the current reading session (held in place to avoid scroll jumps). */
+  fresh: HighlightFeedItem[];
+  /** Previously seen or explicitly dismissed items moved below the caught-up divider. */
+  seen: HighlightFeedItem[];
+  /** Count of genuinely unseen items (neither persisted as seen nor auto-seen in this session). */
+  unseenCount: number;
+  /** Count of items in `fresh` that were auto-seen in this session and are ready to move to `seen`. */
+  sessionSeenCount: number;
+}
+
+/**
+ * Splits a reverse-chronological highlights feed into the active top stream (`fresh`)
+ * and the `seen` section below, like a social feed that tracks viewed posts without
+ * yanking them out from under the reader mid-scroll.
+ */
+export const partitionHighlightsFeed = (
+  items: readonly HighlightFeedItem[],
+  opts?: {
+    /** Items auto-seen during the active reading session that stay in `fresh` until cleared or revisited. */
+    sessionPinnedIds?: ReadonlySet<string>;
+    /** Local overrides for seen state (optimistic updates before the next server poll). */
+    seenOverrides?: ReadonlyMap<string, boolean>;
+  },
+): PartitionedHighlightsFeed => {
+  const sessionPinned = opts?.sessionPinnedIds;
+  const overrides = opts?.seenOverrides;
+
+  const fresh: HighlightFeedItem[] = [];
+  const seen: HighlightFeedItem[] = [];
+  let unseenCount = 0;
+  let sessionSeenCount = 0;
+
+  for (const item of items) {
+    const override = overrides?.get(item.id);
+    const isSeen = override !== undefined ? override : Boolean(item.isSeen);
+    if (!isSeen) {
+      fresh.push(item);
+      unseenCount += 1;
+    } else if (sessionPinned?.has(item.id)) {
+      fresh.push(item);
+      sessionSeenCount += 1;
+    } else {
+      seen.push(item);
+    }
+  }
+
+  return {
+    fresh,
+    seen,
+    unseenCount,
+    sessionSeenCount,
+  };
+};
+
+/** Derives a 1–2 character monogram for a project avatar in the highlights feed. */
+export const getProjectMonogram = (projectName: string): string => {
+  const clean = projectName.trim();
+  if (!clean) return "?";
+  const words = clean.split(/[\s\-_/]+/).filter(Boolean);
+  if (words.length >= 2) {
+    const a = Array.from(words[0])[0] ?? "";
+    const b = Array.from(words[1])[0] ?? "";
+    return `${a}${b}`.toUpperCase();
+  }
+  const chars = Array.from(clean.replace(/[^a-zA-Z0-9\p{L}\p{N}]/gu, ""));
+  if (chars.length === 0) return Array.from(clean)[0]?.toUpperCase() || "?";
+  return chars.slice(0, 2).join("").toUpperCase();
+};
+
+const AVATAR_TONES = [
+  "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950",
+  "bg-zinc-800 text-zinc-50 dark:bg-zinc-200 dark:text-zinc-950",
+  "bg-stone-800 text-stone-50 dark:bg-stone-200 dark:text-stone-950",
+  "bg-slate-800 text-slate-50 dark:bg-slate-200 dark:text-slate-950",
+  "bg-neutral-700 text-white dark:bg-neutral-300 dark:text-neutral-950",
+  "bg-zinc-700 text-white dark:bg-zinc-300 dark:text-zinc-950",
+] as const;
+
+export const getProjectAvatarTone = (projectId: string): string => {
+  let hash = 0;
+  for (let i = 0; i < projectId.length; i++) {
+    hash = (hash * 31 + projectId.charCodeAt(i)) | 0;
+  }
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
+};

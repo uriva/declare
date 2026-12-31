@@ -6,6 +6,7 @@ import type {
   BillingStatus,
   BoardMessage,
   ChatMessage,
+  CrossProjectLiveLine,
   DocVersion,
   HighlightFeedItem,
   Issue,
@@ -210,6 +211,7 @@ export const api = {
     request<{
       projects: ProjectSummary[];
       assignedIssues?: AssignedIssueSummary[];
+      liveActivity?: CrossProjectLiveLine[];
     }>("/api/projects"),
   listHighlightsFeed: (opts?: { limit?: number; project?: string }) => {
     const qs = new URLSearchParams();
@@ -220,6 +222,36 @@ export const api = {
       `/api/highlights${suffix}`,
     );
   },
+  markHighlightsSeen: (items: Array<{ id: string; projectId: string }>) =>
+    request<{ ok: boolean; seenAt: number; count: number }>(
+      "/api/highlights/seen",
+      {
+        method: "POST",
+        body: JSON.stringify({ items }),
+      },
+    ),
+  markHighlightsSeenKeepalive: (
+    items: Array<{ id: string; projectId: string }>,
+  ) => {
+    if (items.length === 0) return;
+    try {
+      void fetch("/api/highlights/seen", {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+      }).catch(() => {});
+    } catch {
+      // ignore unload network errors
+    }
+  },
+  markHighlightsUnseen: (ids: string[]) =>
+    request<{ ok: boolean; count: number }>("/api/highlights/unseen", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
   createProject: (input: { name: string; initialContent?: string }) =>
     request<{ project: Project }>("/api/projects", {
       method: "POST",

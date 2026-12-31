@@ -43,6 +43,7 @@ import type {
   AssignedIssueSummary,
   BillingStatus,
   BoardMessage,
+  CrossProjectLiveLine,
   ChatMessage,
   HighlightFeedItem,
   Issue,
@@ -283,6 +284,13 @@ export const App = () => {
   unifiedFeedLoadedRef.current = unifiedFeedLoaded;
   const [unifiedFeedLoadingMore, setUnifiedFeedLoadingMore] = useState(false);
   const [unifiedFeedError, setUnifiedFeedError] = useState<string | null>(null);
+  const pendingHighlightSeenRef = useRef<
+    Map<string, { seen: boolean; seq: number; at: number }>
+  >(new Map());
+  const highlightSeenSeqRef = useRef(0);
+  const [crossProjectLiveActivity, setCrossProjectLiveActivity] = useState<
+    CrossProjectLiveLine[]
+  >([]);
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -640,6 +648,7 @@ export const App = () => {
     }
     setProjects(nextProjects);
     setAssignedIssues(nextAssignedIssues);
+    setCrossProjectLiveActivity(res.liveActivity ?? []);
     setProjectsLoaded(true);
     setProjectsError(null);
     setSelectedId((prev) => {
@@ -709,7 +718,28 @@ export const App = () => {
       if (opts?.loadingMore) setUnifiedFeedLoadingMore(true);
       try {
         const res = await api.listHighlightsFeed({ limit });
-        setUnifiedFeedItems(res.items);
+        const pending = pendingHighlightSeenRef.current;
+        const now = Date.now();
+        const reconciled =
+          pending.size > 0
+            ? res.items.map((item) => {
+                const entry = pending.get(item.id);
+                if (!entry) return item;
+                if (
+                  Boolean(item.isSeen) === entry.seen ||
+                  now - entry.at > 15_000
+                ) {
+                  pending.delete(item.id);
+                  return item;
+                }
+                return {
+                  ...item,
+                  isSeen: entry.seen,
+                  seenAt: entry.seen ? (item.seenAt ?? now) : null,
+                };
+              })
+            : res.items;
+        setUnifiedFeedItems(reconciled);
         setUnifiedFeedHasMore(res.hasMore);
         setUnifiedFeedError(null);
         setUnifiedFeedLoaded(true);
@@ -725,6 +755,98 @@ export const App = () => {
     },
     [],
   );
+
+  const handleMarkHighlightsSeen = useCallback(
+    (items: Array<{ id: string; projectId: string }>) => {
+      if (items.length === 0) return;
+      const now = Date.now();
+      const seq = ++highlightSeenSeqRef.current;
+      const idSet = new Set<string>();
+      for (const entry of items) {
+        idSet.add(entry.id);
+        pendingHighlightSeenRef.current.set(entry.id, {
+          seen: true,
+          seq,
+          at: now,
+        });
+      }
+      setUnifiedFeedItems((prev) =>
+        prev.map((item) =>
+          idSet.has(item.id)
+            ? { ...item, isSeen: true, seenAt: item.seenAt ?? now }
+            : item,
+        ),
+      );
+      void api
+        .markHighlightsSeen(items)
+        .then(() => {
+          for (const id of idSet) {
+            const cur = pendingHighlightSeenRef.current.get(id);
+            if (cur && cur.seq === seq) {
+              pendingHighlightSeenRef.current.delete(id);
+            }
+          }
+        })
+        .catch(() => {
+          // keep optimistic seen state; next explicit interaction or poll reconciles
+        });
+    },
+    [],
+  );
+
+  const handleFlushHighlightsSeenKeepalive = useCallback(
+    (items: Array<{ id: string; projectId: string }>) => {
+      if (items.length === 0) return;
+      const now = Date.now();
+      const seq = ++highlightSeenSeqRef.current;
+      const idSet = new Set<string>();
+      for (const entry of items) {
+        idSet.add(entry.id);
+        pendingHighlightSeenRef.current.set(entry.id, {
+          seen: true,
+          seq,
+          at: now,
+        });
+      }
+      setUnifiedFeedItems((prev) =>
+        prev.map((item) =>
+          idSet.has(item.id)
+            ? { ...item, isSeen: true, seenAt: item.seenAt ?? now }
+            : item,
+        ),
+      );
+      api.markHighlightsSeenKeepalive(items);
+    },
+    [],
+  );
+
+  const handleMarkHighlightsUnseen = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const now = Date.now();
+    const seq = ++highlightSeenSeqRef.current;
+    const idSet = new Set(ids);
+    for (const id of idSet) {
+      pendingHighlightSeenRef.current.set(id, { seen: false, seq, at: now });
+    }
+    setUnifiedFeedItems((prev) =>
+      prev.map((item) =>
+        idSet.has(item.id) ? { ...item, isSeen: false, seenAt: null } : item,
+      ),
+    );
+    void api
+      .markHighlightsUnseen(Array.from(idSet))
+      .then(() => {
+        for (const id of idSet) {
+          const cur = pendingHighlightSeenRef.current.get(id);
+          if (cur && cur.seq === seq) {
+            pendingHighlightSeenRef.current.delete(id);
+          }
+        }
+      })
+      .catch(() => {
+        // ignore transient errors
+      });
+  }, []);
 
   // Support browser back/forward navigation across tabs, projects, issues, /highlights, /issues, /m/:token, and /how-it-works
   useEffect(() => {
@@ -1497,10 +1619,13 @@ export const App = () => {
             refreshInFlightRef.current = false;
           });
       };
-      const timer = setInterval(() => {
-        if (document.visibilityState === "hidden") return;
-        refreshCrossProject();
-      }, 4000);
+      const timer = setInterval(
+        () => {
+          if (document.visibilityState === "hidden") return;
+          refreshCrossProject();
+        },
+        crossProjectLiveActivity.length > 0 ? 2500 : 4000,
+      );
       const onVisibilityOrFocus = () => {
         if (document.visibilityState === "visible") {
           refreshCrossProject();
@@ -1549,6 +1674,7 @@ export const App = () => {
     refreshActiveProject,
     loadProjects,
     loadUnifiedFeed,
+    crossProjectLiveActivity.length > 0,
   ]);
 
   // Register PWA service worker and capture install prompt if available
@@ -3069,6 +3195,9 @@ export const App = () => {
   };
 
   const handleOpenHighlightItem = (item: HighlightFeedItem) => {
+    if (!item.isSeen) {
+      handleMarkHighlightsSeen([{ id: item.id, projectId: item.projectId }]);
+    }
     const target = resolveHighlightClickTarget(item);
     if (target.kind === "issue") {
       handleOpenProjectIssue(
@@ -4312,6 +4441,16 @@ export const App = () => {
               item.projectId,
               item.issueNumber ?? item.issueNumbers?.[0] ?? null,
             )
+          }
+          onMarkHighlightsSeen={handleMarkHighlightsSeen}
+          onFlushHighlightsSeenKeepalive={handleFlushHighlightsSeenKeepalive}
+          onMarkHighlightsUnseen={handleMarkHighlightsUnseen}
+          liveActivity={crossProjectLiveActivity}
+          onOpenLiveIssue={(projectId, projectSlug, issueNumber) =>
+            handleOpenProjectIssue(projectId, projectSlug, issueNumber)
+          }
+          onPrefetchLiveLine={(line) =>
+            prefetchProjectDetail(line.projectId, line.issueNumber)
           }
           issues={mergedAssignedIssues}
           projects={projects}

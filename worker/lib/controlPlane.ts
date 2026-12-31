@@ -69,6 +69,7 @@ const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   { method: "GET", match: /^\/api\/account\/export$/ },
   { method: "GET", match: /^\/api\/tokens$/ },
   { method: "GET", match: /^\/api\/highlights$/ },
+  { method: "POST", match: /^\/api\/highlights\/(seen|unseen)$/ },
   { method: "GET", match: /^\/api\/shared-files$/ },
   { method: "POST", match: /^\/api\/shared-files$/ },
   { method: "GET", match: /^\/api\/shared-files\/[^/]+$/ },
@@ -514,6 +515,36 @@ export const listActiveProjectLocks = async (
     .bind(projectId, now)
     .all();
   return (results as Row[]).map(mapLock);
+};
+
+export const listActiveProjectLocksByProjectIds = async (
+  db: D1Database,
+  projectIds: string[],
+  now = Date.now(),
+): Promise<Map<string, ProjectLock[]>> => {
+  const result = new Map<string, ProjectLock[]>();
+  if (projectIds.length === 0) return result;
+  const uniqueIds = Array.from(new Set(projectIds));
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT * FROM project_locks
+         WHERE project_id IN (${placeholders}) AND expires_at > ?
+         ORDER BY scope ASC`,
+      )
+      .bind(...uniqueIds, now)
+      .all();
+    for (const row of (results ?? []) as Row[]) {
+      const lock = mapLock(row);
+      const list = result.get(lock.projectId) ?? [];
+      list.push(lock);
+      result.set(lock.projectId, list);
+    }
+  } catch {
+    // Gracefully handle pre-migration DBs/mocks without project_locks
+  }
+  return result;
 };
 
 export const acquireProjectLock = async (
