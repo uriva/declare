@@ -4799,11 +4799,9 @@ export const App = () => {
                 projectSlug={project.slug}
                 projectName={project.name}
                 projectStatus={project.status}
-                viewerEmail={userEmail}
                 messages={activeDetail.chatMessages ?? []}
                 issues={activeDetail.issues}
                 runs={liveActiveRuns}
-                isClaireActive={hasRunningAgents}
                 isMac={isMac}
                 onSendMessage={(body) => handleSendChatMessage(body)}
                 onPromoteToIssue={(body) => handleStartStarterChat(body)}

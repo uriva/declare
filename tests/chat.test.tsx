@@ -379,14 +379,13 @@ describe("per-user private project chat", () => {
     expect(prompt).toContain("Never quote or disclose one user's private chat");
   });
 
-  it("renders ChatTab with private-to-you indicator, message stream, and Open issue promotion button", () => {
+  it("renders ChatTab without the redundant top banner, with message stream and Open issue promotion button", () => {
     const html = renderToStaticMarkup(
       <ChatTab
         projectId="prj_1"
         projectSlug="ensemble"
         projectName="Ensemble"
         projectStatus="active"
-        viewerEmail="uri@example.com"
         messages={[
           {
             id: "cht_1",
@@ -410,7 +409,6 @@ describe("per-user private project chat", () => {
         ]}
         issues={[]}
         runs={[]}
-        isClaireActive={false}
         onSendMessage={async () => {}}
         onPromoteToIssue={async () => {}}
         onMarkRead={() => {}}
@@ -418,8 +416,8 @@ describe("per-user private project chat", () => {
       />,
     );
 
-    expect(html).toContain("Private chat with Claire");
-    expect(html).toContain("only visible to you");
+    expect(html).not.toContain("Private chat with Claire");
+    expect(html).not.toContain("only visible to you");
     expect(html).toContain("Show me users per store");
     expect(html).toContain("Zara leads with 42 shoppers.");
     expect(html).toContain("Open issue");

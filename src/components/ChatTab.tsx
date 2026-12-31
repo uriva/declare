@@ -4,7 +4,6 @@ import {
   FileAudio,
   Film,
   Loader2,
-  Lock,
   MessageSquare,
   Send,
   X,
@@ -30,11 +29,9 @@ interface ChatTabProps {
   projectSlug: string;
   projectName: string;
   projectStatus: ProjectStatus;
-  viewerEmail: string | null;
   messages: ChatMessage[];
   issues: Issue[];
   runs: AgentRun[];
-  isClaireActive: boolean;
   isMac?: boolean;
   onSendMessage: (body: string) => Promise<void>;
   onPromoteToIssue: (body: string) => Promise<void>;
@@ -47,11 +44,9 @@ export const ChatTab = ({
   projectSlug,
   projectName,
   projectStatus,
-  viewerEmail,
   messages,
   issues,
   runs,
-  isClaireActive,
   isMac = false,
   onSendMessage,
   onPromoteToIssue,
@@ -212,28 +207,6 @@ export const ChatTab = ({
         }
       }}
     >
-      {/* Subtle privacy strip */}
-      <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
-        <div className="max-w-3xl mx-auto px-4 sm:px-6 min-h-[46px] py-2 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 min-w-0">
-            <Lock className="w-3.5 h-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
-            <span className="truncate">
-              Private chat with Claire
-              {viewerEmail ? ` · only visible to you` : ""}
-            </span>
-          </div>
-          {isClaireActive && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-neutral-500 dark:text-neutral-400 shrink-0">
-              <span
-                aria-hidden="true"
-                className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"
-              />
-              {activeChatRun ? activeChatRun.currentStep : "Claire is active"}
-            </span>
-          )}
-        </div>
-      </div>
-
       {/* Message stream */}
       <div
         ref={scrollRef}
