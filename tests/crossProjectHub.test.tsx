@@ -67,61 +67,56 @@ const makeProjectSummary = (
   ...overrides,
 });
 
-describe("HighlightsFeed social feed layout & seen partitioning", () => {
-  it("renders unseen posts above the caught-up divider and seen posts below with social post details", () => {
-    const items: HighlightFeedItem[] = [
-      makeFeedItem({
-        id: "hl:1",
-        projectId: "prj_alpha",
-        projectName: "Alpha App",
-        kind: "highlight",
-        badge: "Highlight",
-        author: "claire",
-        tldr: "Proved referral thesis: 38% of upgrades came from shared links.",
-        issueNumber: 3,
-        metric: {
-          label: "Paid conversion",
-          before: "2.1%",
-          after: "4.8%",
-          delta: "+2.7pp",
-          goodDirection: "up",
-        },
-        linkUrl: "https://example.com/report",
-        linkLabel: "Full report",
-        isSeen: false,
-      }),
-      makeFeedItem({
-        id: "hl:2",
-        projectId: "prj_beta",
-        projectSlug: "beta",
-        projectName: "Beta Engine",
-        kind: "change",
-        badge: "Major change",
-        author: "owner@example.com",
-        tldr: "Switched billing cadence to monthly.",
-        docVersion: 4,
-        isSeen: true,
-        seenAt: NOW - 60_000,
-      }),
-    ];
+describe("HighlightsFeed clean feed layout & seen archive", () => {
+  const sampleItems: HighlightFeedItem[] = [
+    makeFeedItem({
+      id: "hl:1",
+      projectId: "prj_alpha",
+      projectName: "Alpha App",
+      kind: "highlight",
+      badge: "Highlight",
+      author: "claire",
+      tldr: "Proved referral thesis: 38% of upgrades came from shared links.",
+      issueNumber: 3,
+      metric: {
+        label: "Paid conversion",
+        before: "2.1%",
+        after: "4.8%",
+        delta: "+2.7pp",
+        goodDirection: "up",
+      },
+      linkUrl: "https://example.com/report",
+      linkLabel: "Full report",
+      isSeen: false,
+    }),
+    makeFeedItem({
+      id: "hl:2",
+      projectId: "prj_beta",
+      projectSlug: "beta",
+      projectName: "Beta Engine",
+      kind: "change",
+      badge: "Major change",
+      author: "owner@example.com",
+      tldr: "Switched billing cadence to monthly.",
+      docVersion: 4,
+      isSeen: true,
+      seenAt: NOW - 60_000,
+    }),
+  ];
 
+  it("shows only unseen posts in the main feed with project name pill, no avatar, no seen buttons, and a link to the seen archive", () => {
     const html = renderToStaticMarkup(
       <HighlightsFeed
         mode="unified"
-        items={items}
+        items={sampleItems}
         onMarkSeen={() => {}}
-        onMarkUnseen={() => {}}
       />,
     );
 
-    // Status bar shows unseen count & Mark all seen action
-    expect(html).toContain("1 new");
-    expect(html).toContain("Mark all seen");
-
-    // Social feed post elements: monogram, project name, author handle, metric card, link, deep link
-    expect(html).toContain(">AA<");
+    // Unseen item rendered with project name, badge, metric, external link, and deep link
+    expect(html).toContain('data-feed-section="fresh"');
     expect(html).toContain("Alpha App");
-    expect(html).toContain("@claire");
+    expect(html).toContain("Proved referral thesis");
     expect(html).toContain("Paid conversion");
     expect(html).toContain("2.1%");
     expect(html).toContain("4.8%");
@@ -129,24 +124,20 @@ describe("HighlightsFeed social feed layout & seen partitioning", () => {
     expect(html).toContain("Full report");
     expect(html).toContain("#3");
 
-    // Partitioned into fresh and seen sections with caught-up divider
-    const freshIdx = html.indexOf('data-feed-section="fresh"');
-    const dividerIdx = html.indexOf("Caught up · Seen");
-    const seenIdx = html.indexOf('data-feed-section="seen"');
-    const unseenPostIdx = html.indexOf("Proved referral thesis");
-    const seenPostIdx = html.indexOf("Switched billing cadence");
+    // No circular monogram avatar, no @claire noise, no seen/unseen button clutter
+    expect(html).not.toContain(">AA<");
+    expect(html).not.toContain("@claire");
+    expect(html).not.toContain("Mark seen");
+    expect(html).not.toContain("Mark all seen");
+    expect(html).not.toContain("Move seen below");
+    expect(html).not.toContain("Mark unseen");
 
-    expect(freshIdx).toBeGreaterThan(-1);
-    expect(dividerIdx).toBeGreaterThan(freshIdx);
-    expect(seenIdx).toBeGreaterThan(freshIdx);
-    expect(unseenPostIdx).toBeGreaterThan(freshIdx);
-    expect(unseenPostIdx).toBeLessThan(dividerIdx);
-    expect(seenPostIdx).toBeGreaterThan(dividerIdx);
-    expect(html).toContain("Mark seen");
-    expect(html).toContain("Mark unseen");
+    // Seen items are removed from the main feed, accessible via Seen archive link
+    expect(html).not.toContain("Switched billing cadence");
+    expect(html).toContain("Seen archive (1)");
   });
 
-  it("shows all-caught-up state when every highlight has been seen", () => {
+  it("shows calm all-caught-up state with seen archive link when every highlight has been seen", () => {
     const html = renderToStaticMarkup(
       <HighlightsFeed
         mode="unified"
@@ -159,13 +150,37 @@ describe("HighlightsFeed social feed layout & seen partitioning", () => {
           }),
         ]}
         onMarkSeen={() => {}}
-        onMarkUnseen={() => {}}
       />,
     );
 
-    expect(html).toContain("You’re all caught up · Seen");
-    expect(html).not.toContain('data-feed-section="fresh"');
-    expect(html).toContain('data-feed-section="seen"');
+    expect(html).toContain('data-feed-section="caught-up"');
+    expect(html).toContain("All caught up.");
+    expect(html).toContain("Seen archive (1)");
+    expect(html).not.toContain("Already read update.");
+    expect(html).not.toContain("Mark unseen");
+  });
+
+  it("renders seen highlights inside the seen archive view without seen/unseen buttons", () => {
+    const html = renderToStaticMarkup(
+      <HighlightsFeed
+        mode="unified"
+        items={sampleItems}
+        initialShowArchive
+        onMarkSeen={() => {}}
+      />,
+    );
+
+    expect(html).toContain('data-feed-section="archive"');
+    expect(html).toContain("Back to feed (1 new)");
+    expect(html).toContain("Seen archive · 1");
+    expect(html).toContain("Beta Engine");
+    expect(html).toContain("Switched billing cadence");
+    expect(html).toContain("@owner");
+    expect(html).toContain("v4");
+    expect(html).not.toContain("Proved referral thesis");
+    expect(html).not.toContain("Mark unseen");
+    expect(html).not.toContain("Mark seen");
+    expect(html).not.toContain(">BE<");
   });
 });
 

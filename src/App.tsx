@@ -820,34 +820,6 @@ export const App = () => {
     [],
   );
 
-  const handleMarkHighlightsUnseen = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
-    const now = Date.now();
-    const seq = ++highlightSeenSeqRef.current;
-    const idSet = new Set(ids);
-    for (const id of idSet) {
-      pendingHighlightSeenRef.current.set(id, { seen: false, seq, at: now });
-    }
-    setUnifiedFeedItems((prev) =>
-      prev.map((item) =>
-        idSet.has(item.id) ? { ...item, isSeen: false, seenAt: null } : item,
-      ),
-    );
-    void api
-      .markHighlightsUnseen(Array.from(idSet))
-      .then(() => {
-        for (const id of idSet) {
-          const cur = pendingHighlightSeenRef.current.get(id);
-          if (cur && cur.seq === seq) {
-            pendingHighlightSeenRef.current.delete(id);
-          }
-        }
-      })
-      .catch(() => {
-        // ignore transient errors
-      });
-  }, []);
-
   // Support browser back/forward navigation across tabs, projects, issues, /highlights, /issues, /m/:token, and /how-it-works
   useEffect(() => {
     const onPopState = () => {
@@ -4444,7 +4416,6 @@ export const App = () => {
           }
           onMarkHighlightsSeen={handleMarkHighlightsSeen}
           onFlushHighlightsSeenKeepalive={handleFlushHighlightsSeenKeepalive}
-          onMarkHighlightsUnseen={handleMarkHighlightsUnseen}
           liveActivity={crossProjectLiveActivity}
           onOpenLiveIssue={(projectId, projectSlug, issueNumber) =>
             handleOpenProjectIssue(projectId, projectSlug, issueNumber)

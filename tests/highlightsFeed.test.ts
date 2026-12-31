@@ -16,7 +16,6 @@ import {
   buildMovieHighlightsFromFeed,
   buildProjectHighlightsFeed,
   formatHighlightTargetLabel,
-  getProjectMonogram,
   groupBucketItemsByProject,
   groupHighlightsByTimeBucket,
   HIGHLIGHT_KINDS,
@@ -532,7 +531,7 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     expect(olderClusters[1].items.map((i) => i.id)).toEqual(["o3"]);
   });
 
-  it("partitions feed into fresh and seen sections, pins session-seen items, and derives project monograms", () => {
+  it("partitions feed into fresh and seen sections and pins session-seen items", () => {
     const makeItem = (id: string, isSeen: boolean): HighlightFeedItem => ({
       id,
       type: "highlight",
@@ -590,12 +589,6 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     });
     expect(markedUnseen.fresh.map((i) => i.id)).toEqual(["hl:1", "hl:3", "hl:4"]);
     expect(markedUnseen.seen.map((i) => i.id)).toEqual(["hl:2"]);
-
-    // Project monograms
-    expect(getProjectMonogram("Alpha App")).toBe("AA");
-    expect(getProjectMonogram("find-scene")).toBe("FS");
-    expect(getProjectMonogram("declare")).toBe("DE");
-    expect(getProjectMonogram("")).toBe("?");
   });
 });
 

@@ -50,7 +50,6 @@ interface AssignedIssuesPageProps {
   onFlushHighlightsSeenKeepalive?: (
     items: Array<{ id: string; projectId: string }>,
   ) => void;
-  onMarkHighlightsUnseen?: (ids: string[]) => void;
   liveActivity?: CrossProjectLiveLine[];
   onOpenLiveIssue?: (
     projectId: string,
@@ -149,7 +148,6 @@ export const AssignedIssuesPage = ({
   onPrefetchFeedItem,
   onMarkHighlightsSeen,
   onFlushHighlightsSeenKeepalive,
-  onMarkHighlightsUnseen,
   liveActivity = [],
   onOpenLiveIssue,
   onPrefetchLiveLine,
@@ -502,7 +500,6 @@ export const AssignedIssuesPage = ({
             onNewProject={onNewProject}
             onMarkSeen={onMarkHighlightsSeen}
             onFlushSeenKeepalive={onFlushHighlightsSeenKeepalive}
-            onMarkUnseen={onMarkHighlightsUnseen}
           />
         </main>
       ) : view === "shared" &&

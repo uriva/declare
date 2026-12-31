@@ -1148,35 +1148,3 @@ export const partitionHighlightsFeed = (
     sessionSeenCount,
   };
 };
-
-/** Derives a 1–2 character monogram for a project avatar in the highlights feed. */
-export const getProjectMonogram = (projectName: string): string => {
-  const clean = projectName.trim();
-  if (!clean) return "?";
-  const words = clean.split(/[\s\-_/]+/).filter(Boolean);
-  if (words.length >= 2) {
-    const a = Array.from(words[0])[0] ?? "";
-    const b = Array.from(words[1])[0] ?? "";
-    return `${a}${b}`.toUpperCase();
-  }
-  const chars = Array.from(clean.replace(/[^a-zA-Z0-9\p{L}\p{N}]/gu, ""));
-  if (chars.length === 0) return Array.from(clean)[0]?.toUpperCase() || "?";
-  return chars.slice(0, 2).join("").toUpperCase();
-};
-
-const AVATAR_TONES = [
-  "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950",
-  "bg-zinc-800 text-zinc-50 dark:bg-zinc-200 dark:text-zinc-950",
-  "bg-stone-800 text-stone-50 dark:bg-stone-200 dark:text-stone-950",
-  "bg-slate-800 text-slate-50 dark:bg-slate-200 dark:text-slate-950",
-  "bg-neutral-700 text-white dark:bg-neutral-300 dark:text-neutral-950",
-  "bg-zinc-700 text-white dark:bg-zinc-300 dark:text-zinc-950",
-] as const;
-
-export const getProjectAvatarTone = (projectId: string): string => {
-  let hash = 0;
-  for (let i = 0; i < projectId.length; i++) {
-    hash = (hash * 31 + projectId.charCodeAt(i)) | 0;
-  }
-  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
-};
