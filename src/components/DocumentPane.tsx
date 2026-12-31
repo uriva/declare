@@ -19,6 +19,10 @@ import type {
   ScheduledWakeup,
 } from "../types";
 import {
+  getDashboardGridClass,
+  parseDashboardLayout,
+} from "../lib/dashboardLayout";
+import {
   isStarterDocContent,
   parseDocGraph,
   resolveDocPage,
@@ -33,10 +37,13 @@ import { buildLiveStatusLines } from "../lib/runs";
 import { buildIssuePath } from "../lib/urls";
 import { extractMediaFilesFromDataTransfer } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
+import { DiagramBlock } from "./DiagramBlock";
 import { HappeningNowCard } from "./HappeningNowCard";
 import { Markdown } from "./Markdown";
 import { MediaGalleryProvider } from "./MediaBlock";
 import { MediaAttachButton } from "./MediaAttachButton";
+import { MetricWidget } from "./MetricWidget";
+import { ModelBlock } from "./ModelBlock";
 import { NextWakeupBadge } from "./NextWakeupBadge";
 import { VoiceInputButton } from "./VoiceInputButton";
 
@@ -227,6 +234,15 @@ export const DocumentPane = ({
       : activePage.bodyMarkdown;
   }, [activePage?.bodyMarkdown, activePage?.isHome]);
 
+  const dashboardLayout = useMemo(() => {
+    if (!activePage?.isHome || !renderedBodyMarkdown) return null;
+    return parseDashboardLayout(renderedBodyMarkdown);
+  }, [activePage?.isHome, renderedBodyMarkdown]);
+
+  const isWideDashboard = Boolean(
+    activePage?.isHome && !isStarterOnly && dashboardLayout?.isWide,
+  );
+
   const modEnterLabel = isMac ? "⌘↵" : "Ctrl+Enter";
 
   return (
@@ -238,7 +254,12 @@ export const DocumentPane = ({
       >
         <div
           data-tour="doc-canvas"
-          className="max-w-3xl mx-auto px-4 sm:px-6 py-5 sm:py-6 min-w-0"
+          data-dashboard-layout={isWideDashboard ? "wide" : "standard"}
+          className={
+            isWideDashboard
+              ? "max-w-3xl lg:max-w-6xl xl:max-w-7xl 2xl:max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 min-w-0"
+              : "max-w-3xl mx-auto px-4 sm:px-6 py-5 sm:py-6 min-w-0"
+          }
         >
           {projectStatus === "active" && !isClaireActive && (
             <div className="md:hidden mb-4 -ml-2">
@@ -355,22 +376,106 @@ export const DocumentPane = ({
 
                 {renderedBodyMarkdown && (
                   <MediaGalleryProvider resetKey={activePage.id}>
-                    <Markdown
-                      content={renderedBodyMarkdown}
-                      size="doc"
-                      projectId={projectId}
-                      projectSlug={projectSlug}
-                      issues={issues}
-                      onOpenIssueNumber={onOpenIssueNumber}
-                      onDocLinkClick={
-                        activePage.isHome ? undefined : handleDocLinkJump
-                      }
-                      canResolveDocLink={
-                        activePage.isHome
-                          ? undefined
-                          : (target) => Boolean(resolveDocPage(graph, target))
-                      }
-                    />
+                    {isWideDashboard && dashboardLayout ? (
+                      <div className="space-y-6">
+                        {dashboardLayout.sections.map((section, sectionIdx) => {
+                          if (section.kind === "prose") {
+                            return (
+                              <div
+                                key={`prose-${sectionIdx}`}
+                                className="max-w-3xl min-w-0"
+                              >
+                                <Markdown
+                                  content={section.markdown}
+                                  size="doc"
+                                  projectId={projectId}
+                                  projectSlug={projectSlug}
+                                  issues={issues}
+                                  onOpenIssueNumber={onOpenIssueNumber}
+                                />
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div
+                              key={`grid-${section.layout}-${sectionIdx}`}
+                              data-dashboard-grid={section.layout}
+                              className={getDashboardGridClass(section)}
+                            >
+                              {section.items.map((item, itemIdx) => {
+                                const spanClass =
+                                  item.size === "wide" ? "col-span-full" : "";
+                                const cardNode =
+                                  item.cardKind === "widget" ? (
+                                    <MetricWidget
+                                      rawCode={item.rawCode}
+                                      projectId={projectId}
+                                      inGrid
+                                    />
+                                  ) : item.cardKind === "diagram" ? (
+                                    <DiagramBlock
+                                      rawCode={item.rawCode}
+                                      projectId={projectId}
+                                      inGrid
+                                    />
+                                  ) : (
+                                    <ModelBlock
+                                      rawCode={item.rawCode}
+                                      projectId={projectId}
+                                      projectSlug={projectSlug}
+                                      onOpenIssueNumber={onOpenIssueNumber}
+                                      inGrid
+                                    />
+                                  );
+
+                                return (
+                                  <div
+                                    key={`${item.cardKind}-${sectionIdx}-${itemIdx}`}
+                                    className={`min-w-0 flex flex-col ${spanClass}`.trim()}
+                                  >
+                                    {item.headingMarkdown ? (
+                                      <div className="flex-1 flex flex-col gap-2.5 min-w-0">
+                                        <Markdown
+                                          content={item.headingMarkdown}
+                                          size="doc"
+                                          projectId={projectId}
+                                          projectSlug={projectSlug}
+                                          issues={issues}
+                                          onOpenIssueNumber={onOpenIssueNumber}
+                                        />
+                                        <div className="flex-1 min-w-0">
+                                          {cardNode}
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      cardNode
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <Markdown
+                        content={renderedBodyMarkdown}
+                        size="doc"
+                        projectId={projectId}
+                        projectSlug={projectSlug}
+                        issues={issues}
+                        onOpenIssueNumber={onOpenIssueNumber}
+                        onDocLinkClick={
+                          activePage.isHome ? undefined : handleDocLinkJump
+                        }
+                        canResolveDocLink={
+                          activePage.isHome
+                            ? undefined
+                            : (target) => Boolean(resolveDocPage(graph, target))
+                        }
+                      />
+                    )}
                   </MediaGalleryProvider>
                 )}
               </article>

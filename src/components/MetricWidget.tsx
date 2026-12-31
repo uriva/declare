@@ -30,6 +30,7 @@ import {
 interface MetricWidgetProps {
   rawCode: string;
   projectId?: string;
+  inGrid?: boolean;
 }
 
 interface CachedWidgetEntry {
@@ -310,7 +311,7 @@ const MonochromeTableWidget = ({
                         alignRight
                           ? "text-right pl-3 font-mono tabular-nums text-neutral-900 dark:text-neutral-100"
                           : colIdx === 0
-                            ? "text-left pr-3 font-medium text-neutral-900 dark:text-neutral-100 max-w-[200px] truncate"
+                            ? "text-left pr-3 font-medium text-neutral-900 dark:text-neutral-100 max-w-[200px] lg:max-w-[320px] truncate"
                             : "text-left pr-3 text-neutral-600 dark:text-neutral-300"
                       }`}
                     >
@@ -688,7 +689,7 @@ const MonochromeSvgChart = ({
         {hoverIdx != null && renderHoverPill(barCenterX(hoverIdx))}
         <svg
           viewBox={`0 0 ${width} ${barHeight}`}
-          className={`w-full ${hasTwoLineLabels ? "h-36" : "h-32"} overflow-visible select-none`}
+          className={`w-full ${hasTwoLineLabels ? "h-36 xl:h-40" : "h-32 xl:h-36"} overflow-visible select-none`}
           role="img"
           aria-label="Metric bar chart"
         >
@@ -850,7 +851,7 @@ const MonochromeSvgChart = ({
       {hoverIdx != null && renderHoverPill(xFor(hoverIdx))}
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-32 overflow-visible select-none"
+        className="w-full h-32 xl:h-36 overflow-visible select-none"
         role="img"
         aria-label="Metric line chart"
       >
@@ -1254,7 +1255,7 @@ const MultiLineSvgChart = ({
 
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-36 overflow-visible select-none"
+          className="w-full h-36 xl:h-40 overflow-visible select-none"
           role="img"
           aria-label="Multi-series metric line chart"
         >
@@ -1522,7 +1523,7 @@ const MultiLineSvgChart = ({
   );
 };
 
-export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => {
+export const MetricWidget = memo(({ rawCode, projectId, inGrid = false }: MetricWidgetProps) => {
   const parsed = useMemo(() => parseWidgetBlock(rawCode), [rawCode]);
   const [selectedRange, setSelectedRange] = useState<WidgetRangeInput | null>(
     null,
@@ -1789,7 +1790,11 @@ export const MetricWidget = memo(({ rawCode, projectId }: MetricWidgetProps) => 
     (link ? inferLinkLabel(link) : null);
 
   return (
-    <div className="my-1 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] p-4 sm:p-5 space-y-3.5">
+    <div
+      className={`${
+        inGrid ? "h-full flex flex-col" : "my-1"
+      } rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] p-4 sm:p-5 space-y-3.5 min-w-0`}
+    >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">

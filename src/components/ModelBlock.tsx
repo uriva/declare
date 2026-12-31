@@ -15,6 +15,7 @@ interface ModelBlockProps {
   projectId?: string;
   projectSlug?: string;
   onOpenIssueNumber?: (issueNumber: number) => void;
+  inGrid?: boolean;
 }
 
 interface CachedModelEntry {
@@ -121,7 +122,13 @@ const IssueChip = ({
 };
 
 export const ModelBlock = memo(
-  ({ rawCode, projectId, projectSlug, onOpenIssueNumber }: ModelBlockProps) => {
+  ({
+    rawCode,
+    projectId,
+    projectSlug,
+    onOpenIssueNumber,
+    inGrid = false,
+  }: ModelBlockProps) => {
     const normalized = useMemo(
       () => rawCode.replace(/\r\n/g, "\n").trim(),
       [rawCode],
@@ -234,7 +241,11 @@ export const ModelBlock = memo(
 
     if (loading) {
       return (
-        <div className="my-4 rounded-2xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-[#111] p-4 sm:p-5">
+        <div
+          className={`${
+            inGrid ? "h-full flex flex-col min-w-0" : "my-4"
+          } rounded-2xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-[#111] p-4 sm:p-5`}
+        >
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
               {title}
@@ -248,7 +259,11 @@ export const ModelBlock = memo(
 
     if (error || !model) {
       return (
-        <div className="my-4 rounded-2xl border border-amber-200/90 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 p-4 sm:p-5">
+        <div
+          className={`${
+            inGrid ? "h-full flex flex-col min-w-0" : "my-4"
+          } rounded-2xl border border-amber-200/90 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 p-4 sm:p-5`}
+        >
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
               {title}
@@ -374,7 +389,11 @@ export const ModelBlock = memo(
     const simPasses = sandbox ? simSteadyMrr >= sandbox.targetMrr : false;
 
     return (
-      <div className="my-4 rounded-2xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-[#111] p-4 sm:p-5 space-y-4 not-prose">
+      <div
+        className={`${
+          inGrid ? "h-full flex flex-col min-w-0" : "my-4"
+        } rounded-2xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-[#111] p-4 sm:p-5 space-y-4 not-prose`}
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">

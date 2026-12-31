@@ -4469,7 +4469,6 @@ export const App = () => {
                       key: "doc",
                       label: "Dashboard",
                       badge: null as string | null,
-                      emphasizeBadge: false,
                       hasNotificationDot: false,
                       title: undefined,
                       active: activeTab === "doc",
@@ -4483,7 +4482,6 @@ export const App = () => {
                         unseenProjectFeedCount > 0
                           ? String(unseenProjectFeedCount)
                           : null,
-                      emphasizeBadge: false,
                       hasNotificationDot: unseenProjectFeedCount > 0,
                       title:
                         unseenProjectFeedCount > 0
@@ -4497,7 +4495,6 @@ export const App = () => {
                       key: "chat",
                       label: "Chat",
                       badge: null as string | null,
-                      emphasizeBadge: false,
                       hasNotificationDot:
                         activeTab !== "chat" &&
                         (activeDetail.chatUnreadCount ?? 0) > 0,
@@ -4512,11 +4509,7 @@ export const App = () => {
                       id: "issues" as const,
                       key: "issues",
                       label: "Issues",
-                      badge:
-                        myOpenIssuesCount > 0
-                          ? String(myOpenIssuesCount)
-                          : String(openIssues.length),
-                      emphasizeBadge: myOpenIssuesCount > 0,
+                      badge: null as string | null,
                       hasNotificationDot: unreadOpenIssuesCount > 0,
                       title:
                         unreadOpenIssuesCount > 0
@@ -4532,7 +4525,6 @@ export const App = () => {
                       key: "knowledge",
                       label: "Knowledge",
                       badge: null as string | null,
-                      emphasizeBadge: false,
                       hasNotificationDot: false,
                       title: "Project overview, goals, constraints, and strategy",
                       active: activeTab === "knowledge",
@@ -4542,8 +4534,7 @@ export const App = () => {
                       id: "events" as const,
                       key: "events",
                       label: "Log",
-                      badge: String(activeDetail.events.length),
-                      emphasizeBadge: false,
+                      badge: null as string | null,
                       hasNotificationDot: !hasRunningAgents && hasNewLogEvents,
                       title:
                         !hasRunningAgents && hasNewLogEvents && latestLogEvent
@@ -4575,17 +4566,7 @@ export const App = () => {
                       )}
                       {t.label}
                       {t.badge && (
-                        <span
-                          className={
-                            t.emphasizeBadge
-                              ? `font-mono text-[11px] px-1.5 py-0.5 rounded-full leading-none ${
-                                  active
-                                    ? "bg-white/20 text-white dark:bg-black/15 dark:text-[#0a0a0a]"
-                                    : "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                                }`
-                              : "font-mono text-xs opacity-70"
-                          }
-                        >
+                        <span className="font-mono text-xs opacity-70">
                           {t.badge}
                         </span>
                       )}
@@ -5196,7 +5177,6 @@ export const App = () => {
                       label: "Dashboard",
                       Icon: LayoutDashboard,
                       badge: null as string | null,
-                      emphasizeBadge: false,
                       hasNotificationDot: false,
                       hasActiveDot: false,
                       active: activeTab === "doc",
@@ -5211,7 +5191,6 @@ export const App = () => {
                         unseenProjectFeedCount > 0
                           ? String(unseenProjectFeedCount)
                           : null,
-                      emphasizeBadge: false,
                       hasNotificationDot: unseenProjectFeedCount > 0,
                       hasActiveDot: false,
                       active: activeTab === "feed",
@@ -5223,7 +5202,6 @@ export const App = () => {
                       label: "Chat",
                       Icon: MessageSquare,
                       badge: null as string | null,
-                      emphasizeBadge: false,
                       hasNotificationDot:
                         activeTab !== "chat" &&
                         (activeDetail.chatUnreadCount ?? 0) > 0,
@@ -5236,13 +5214,7 @@ export const App = () => {
                       key: "issues",
                       label: "Issues",
                       Icon: CircleDot,
-                      badge:
-                        myOpenIssuesCount > 0
-                          ? String(myOpenIssuesCount)
-                          : openIssues.length > 0
-                            ? String(openIssues.length)
-                            : null,
-                      emphasizeBadge: myOpenIssuesCount > 0,
+                      badge: null as string | null,
                       hasNotificationDot: unreadOpenIssuesCount > 0,
                       hasActiveDot: false,
                       active: activeTab === "issues",
@@ -5254,7 +5226,6 @@ export const App = () => {
                       label: "Knowledge",
                       Icon: BookOpen,
                       badge: null as string | null,
-                      emphasizeBadge: false,
                       hasNotificationDot: false,
                       hasActiveDot: false,
                       active: activeTab === "knowledge",
@@ -5266,7 +5237,6 @@ export const App = () => {
                       label: "Log",
                       Icon: Activity,
                       badge: null as string | null,
-                      emphasizeBadge: false,
                       hasNotificationDot: !hasRunningAgents && hasNewLogEvents,
                       hasActiveDot: hasRunningAgents,
                       active: activeTab === "events",
@@ -5307,13 +5277,7 @@ export const App = () => {
                           />
                         )}
                         {t.badge && (
-                          <span
-                            className={`absolute -top-1.5 -right-3.5 min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[10px] leading-none inline-flex items-center justify-center tabular-nums ${
-                              t.emphasizeBadge
-                                ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a] font-medium"
-                                : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
-                            }`}
-                          >
+                          <span className="absolute -top-1.5 -right-3.5 min-w-[16px] h-[16px] px-1 rounded-full font-mono text-[10px] leading-none inline-flex items-center justify-center tabular-nums bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
                             {t.badge}
                           </span>
                         )}

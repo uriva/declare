@@ -384,4 +384,62 @@ Checkout conversion is up 12%.
     });
     expect(subPageHtml).not.toContain("Happening now");
   });
+
+  it("expands multi-widget dashboards into a responsive wide grid while keeping prose-only dashboards and sub-pages at standard reading width", () => {
+    const dashboardDoc = `# Acme
+
+\`\`\`widget
+{"title":"MRR","value":"$2,400","delta":"+14%","chart":"none"}
+\`\`\`
+
+\`\`\`widget
+{"title":"Active Teams","value":"38","delta":"+6%","chart":"none"}
+\`\`\`
+
+\`\`\`widget
+{"title":"Daily Active Users","value":"142","chart":"line","series":[{"label":"Dec 1","value":100},{"label":"Dec 2","value":142}]}
+\`\`\`
+
+\`\`\`widget
+{"title":"Conversion Funnel","value":"12%","chart":"funnel","series":[{"label":"Visit","value":1000},{"label":"Paid","value":120}]}
+\`\`\`
+
+\`\`\`widget
+{"title":"Store Breakdown","value":"2 stores","chart":"table","columns":[{"key":"store","label":"Store"},{"key":"users","label":"Users"},{"key":"previews","label":"Previews"},{"key":"clicks","label":"Clicks"}],"rows":[{"store":"Alpha","users":40,"previews":80,"clicks":12}]}
+\`\`\`
+
+---
+
+# Strategy
+
+- Keep iterating on conversion
+`;
+
+    const wideHtml = renderPane({
+      versions: [makeVersion(dashboardDoc)],
+    });
+
+    expect(wideHtml).toContain('data-dashboard-layout="wide"');
+    expect(wideHtml).toContain("lg:max-w-6xl xl:max-w-7xl 2xl:max-w-[1600px]");
+    expect(wideHtml).toContain('data-dashboard-grid="kpi"');
+    expect(wideHtml).toContain('data-dashboard-grid="cards"');
+    expect(wideHtml).toContain("lg:grid-cols-2");
+    expect(wideHtml).toContain("col-span-full");
+    expect(wideHtml).toContain("Daily Active Users");
+    expect(wideHtml).toContain("Conversion Funnel");
+    expect(wideHtml).toContain("Store Breakdown");
+
+    // Prose-only dashboards stay at standard reading width
+    const proseHtml = renderPane();
+    expect(proseHtml).toContain('data-dashboard-layout="standard"');
+    expect(proseHtml).not.toContain("lg:max-w-6xl");
+
+    // Knowledge sub-pages always stay at standard reading width
+    const subPageHtml = renderPane({
+      versions: [makeVersion(dashboardDoc)],
+      activePageId: "strategy",
+    });
+    expect(subPageHtml).toContain('data-dashboard-layout="standard"');
+    expect(subPageHtml).not.toContain("lg:max-w-6xl");
+  });
 });

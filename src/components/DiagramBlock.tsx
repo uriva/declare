@@ -6,6 +6,7 @@ import { parseDiagramBlock } from "../lib/diagramSpec";
 interface DiagramBlockProps {
   rawCode: string;
   projectId?: string;
+  inGrid?: boolean;
 }
 
 type ThemeMode = "light" | "dark";
@@ -122,7 +123,7 @@ const renderMermaidSvg = (code: string, theme: ThemeMode): Promise<string> => {
   return task;
 };
 
-export const DiagramBlock = memo(({ rawCode, projectId }: DiagramBlockProps) => {
+export const DiagramBlock = memo(({ rawCode, projectId, inGrid = false }: DiagramBlockProps) => {
   const parsed = useMemo(() => parseDiagramBlock(rawCode), [rawCode]);
   const [theme, setTheme] = useState<ThemeMode>(getCurrentTheme);
   const cacheKey = `${theme}::${parsed.code}`;
@@ -191,7 +192,11 @@ export const DiagramBlock = memo(({ rawCode, projectId }: DiagramBlockProps) => 
   }, [cacheKey, parsed.code, projectId, rawCode, theme]);
 
   return (
-    <div className="my-1 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] p-4 sm:p-5 space-y-3">
+    <div
+      className={`${
+        inGrid ? "h-full flex flex-col" : "my-1"
+      } rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] p-4 sm:p-5 space-y-3 min-w-0`}
+    >
       <div className="flex items-center justify-between gap-3">
         <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-500 dark:text-neutral-400 truncate">
           {parsed.title ?? "Diagram"}
