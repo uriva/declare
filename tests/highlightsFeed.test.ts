@@ -361,16 +361,16 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     expect(thesisItem?.metric?.after).toBe("4.8%");
     expect(feed.some((i) => i.highlightId === "hl_followup")).toBe(true);
 
-    // Click target resolution
+    // Click target resolution (no doc-history modal target; falls through to issue -> event -> project)
     const docBeat = feed.find((i) => i.docVersion === 2)!;
     const docTarget = resolveHighlightClickTarget(docBeat);
     expect(docTarget).toEqual({
-      kind: "doc_version",
+      kind: "event",
       projectId: project.id,
       projectSlug: project.slug,
-      docVersion: 2,
+      eventId: "evt_doc2",
     });
-    expect(formatHighlightTargetLabel(docTarget)).toBe("v2");
+    expect(formatHighlightTargetLabel(docTarget)).toBe("Log");
 
     const thesisTarget = resolveHighlightClickTarget(thesisItem!);
     expect(thesisTarget).toEqual({
@@ -407,7 +407,7 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     });
     expect(formatHighlightTargetLabel(projectTarget)).toBe("State");
 
-    // Change highlight with both docVersion and issueNumber prefers docVersion
+    // Change highlight with both docVersion and issueNumber resolves to the issue
     const changeItem: HighlightFeedItem = {
       ...thesisItem!,
       kind: "change",
@@ -416,10 +416,10 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
       issueNumbers: [5],
     };
     expect(resolveHighlightClickTarget(changeItem)).toEqual({
-      kind: "doc_version",
+      kind: "issue",
       projectId: project.id,
       projectSlug: project.slug,
-      docVersion: 14,
+      issueNumber: 5,
     });
 
     // Movie timeline mirrors feed 1:1 chronologically
@@ -1555,7 +1555,7 @@ describe("Highlights HTTP API & Unified Feed", () => {
     expect(seenJson.ok).toBe(true);
     expect(seenJson.count).toBe(2);
 
-    // Owner sees both marked as seen
+    // Owner sees both marked as seen in cross-project feed AND in GET /api/projects/:id highlightReads
     const afterOwner = (await (
       await worker.fetch(
         new Request("https://declare.test/api/highlights", {
@@ -1572,6 +1572,28 @@ describe("Highlights HTTP API & Unified Feed", () => {
       afterOwner.items.find((i) => i.id === "beat:prj_beta:beat_beta_1")
         ?.isSeen,
     ).toBe(true);
+
+    const alphaDetail = (await (
+      await worker.fetch(
+        new Request("https://declare.test/api/projects/prj_alpha", {
+          headers: { Cookie: `declare_session=${ownerSession}` },
+        }),
+        env,
+      )
+    ).json()) as {
+      project: Project;
+      highlights: ProjectHighlight[];
+      movieHighlights: ProjectMovieHighlights[];
+      highlightReads?: Record<string, number>;
+    };
+    expect(alphaDetail.highlightReads?.[itemId]).toBeTypeOf("number");
+    const projectFeed = buildProjectHighlightsFeed({
+      project: alphaDetail.project,
+      highlights: alphaDetail.highlights,
+      movieHighlights: alphaDetail.movieHighlights,
+      highlightReads: alphaDetail.highlightReads,
+    });
+    expect(projectFeed.find((i) => i.id === itemId)?.isSeen).toBe(true);
 
     // Collaborator still sees the Alpha highlight as unseen (strictly per-user)
     const afterCollab = (await (

@@ -245,4 +245,46 @@ describe("IssuesTab issue view project name", () => {
 
     expect(listHtml).not.toContain("Find Scene");
   });
+
+  it("omits any separate Experiments tab and renders experiment issues as regular issues with optional tags", () => {
+    const now = Date.now();
+    const expIssue = makeIssue({
+      number: 14,
+      kind: "experiment",
+      tagLabel: "experiment",
+      tagColor: "violet",
+      title: "Test new pricing headline",
+      experiment: {
+        hypothesis: "Clearer pricing lifts upgrades",
+        lever: "pricing",
+        blastRadius: "auto",
+        cheapestTest: "Swap headline for 3 days",
+        winCriteria: "+10% upgrades",
+        killCriteria: "flat after 3 days",
+        evalAt: now + 86_400_000,
+        verdict: "running",
+      },
+    });
+
+    const listHtml = renderIssues({
+      issues: [expIssue],
+      selectedIssueNumber: null,
+    });
+    expect(listHtml).not.toContain(">Experiments<");
+    expect(listHtml).toContain("Assigned to you");
+    expect(listHtml).toContain("All open");
+    expect(listHtml).toContain("Closed");
+    expect(listHtml).toContain("Test new pricing headline");
+    expect(listHtml).toContain(">experiment<");
+    expect(listHtml).not.toContain("Eval in");
+
+    const detailHtml = renderIssues({
+      issues: [expIssue],
+      selectedIssueNumber: 14,
+    });
+    expect(detailHtml).toContain("Test new pricing headline");
+    expect(detailHtml).toContain(">experiment<");
+    expect(detailHtml).not.toContain("Win criteria");
+    expect(detailHtml).not.toContain("Kill criteria");
+  });
 });

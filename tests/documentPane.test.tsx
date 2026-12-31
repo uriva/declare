@@ -141,9 +141,12 @@ describe("DocumentPane Status Page rendering", () => {
     // Zero Knowledge base / wiki links section at the bottom of Status Home
     expect(html).not.toContain("Knowledge base");
     expect(html).not.toContain("Reach 100 paid customers");
-    // Quiet Shared Files footer remains accessible when shared files exist
+    // Quiet Shared Files footer remains accessible when shared files exist (without version noise)
     expect(html).toContain("Shared");
     expect(html).toContain("Brand Voice");
+    expect(html).not.toContain("v2");
+    // No document version history button or version number noise in the toolbar
+    expect(html).not.toContain("Version history");
   });
 
   it("strips trailing wiki-link rows/sections and disables clickable wiki links on Status Home while preserving them on sub-pages", () => {

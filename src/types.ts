@@ -737,6 +737,7 @@ export interface ProjectDetail {
   connectedWatchers?: AgentWatcher[];
   events: LedgerEvent[];
   highlights?: ProjectHighlight[];
+  highlightReads?: Record<string, number>;
   sharedFiles?: SharedFile[];
   movieHighlights: ProjectMovieHighlights[];
   scheduledWakeups?: ScheduledWakeup[];

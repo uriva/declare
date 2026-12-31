@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AssignedIssuesPage } from "../src/components/AssignedIssuesPage";
+import { DocumentSideHighlights } from "../src/components/DocumentSideHighlights";
 import { HighlightsFeed } from "../src/components/HighlightsFeed";
 import type {
   CrossProjectLiveLine,
@@ -176,7 +177,8 @@ describe("HighlightsFeed clean feed layout & seen archive", () => {
     expect(html).toContain("Beta Engine");
     expect(html).toContain("Switched billing cadence");
     expect(html).toContain("@owner");
-    expect(html).toContain("v4");
+    expect(html).toContain("State");
+    expect(html).not.toContain("v4");
     expect(html).not.toContain("Proved referral thesis");
     expect(html).not.toContain("Mark unseen");
     expect(html).not.toContain("Mark seen");
@@ -268,5 +270,69 @@ describe("AssignedIssuesPage cross-project Happening now", () => {
     );
 
     expect(html).not.toContain("Happening now");
+  });
+});
+
+describe("Per-project Feed (DocumentSideHighlights split & mobile full variants)", () => {
+  it("renders per-project unseen feed items, moves seen items to archive, and omits redundant project pill", () => {
+    const items: HighlightFeedItem[] = [
+      makeFeedItem({
+        id: "hl:proj_new",
+        projectId: "prj_alpha",
+        projectName: "Alpha App",
+        tldr: "Shipped faster checkout retry logic.",
+        issueNumber: 19,
+        isSeen: false,
+      }),
+      makeFeedItem({
+        id: "hl:proj_seen",
+        projectId: "prj_alpha",
+        projectName: "Alpha App",
+        tldr: "Seen in cross-project view earlier.",
+        docVersion: 5,
+        isSeen: true,
+        seenAt: NOW - 30_000,
+      }),
+    ];
+
+    const splitHtml = renderToStaticMarkup(
+      <DocumentSideHighlights
+        projectId="prj_alpha"
+        variant="split"
+        runs={[]}
+        items={items}
+        projectStatus="active"
+        nextWakeup={null}
+        onOpenItem={() => {}}
+        onOpenIssueNumber={() => {}}
+        onMarkSeen={() => {}}
+      />,
+    );
+
+    expect(splitHtml).toContain("Feed");
+    expect(splitHtml).toContain("1 new");
+    expect(splitHtml).toContain("Shipped faster checkout retry logic.");
+    expect(splitHtml).toContain("#19");
+    expect(splitHtml).not.toContain("Seen in cross-project view earlier.");
+    expect(splitHtml).toContain("Seen archive (1)");
+    expect(splitHtml).not.toContain("Alpha App");
+
+    const fullHtml = renderToStaticMarkup(
+      <DocumentSideHighlights
+        projectId="prj_alpha"
+        variant="full"
+        runs={[]}
+        items={[items[1]]}
+        projectStatus="active"
+        nextWakeup={null}
+        onOpenItem={() => {}}
+        onOpenIssueNumber={() => {}}
+        onMarkSeen={() => {}}
+      />,
+    );
+
+    expect(fullHtml).toContain('data-feed-section="caught-up"');
+    expect(fullHtml).toContain("All caught up.");
+    expect(fullHtml).toContain("Seen archive (1)");
   });
 });

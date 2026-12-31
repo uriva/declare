@@ -37,6 +37,7 @@ const AUTO_SEEN_FLUSH_MS = 400;
 export interface HighlightsFeedProps {
   mode: "project" | "unified";
   items: HighlightFeedItem[];
+  compact?: boolean;
   loading?: boolean;
   error?: string | null;
   hasMore?: boolean;
@@ -58,6 +59,7 @@ export interface HighlightsFeedProps {
 export const HighlightsFeed = ({
   mode,
   items,
+  compact = false,
   loading = false,
   error = null,
   hasMore = false,
@@ -73,6 +75,7 @@ export const HighlightsFeed = ({
   onMarkSeen,
   onFlushSeenKeepalive,
 }: HighlightsFeedProps) => {
+  const trackSeen = mode === "unified" || Boolean(onMarkSeen);
   const [now, setNow] = useState(Date.now);
   const [showArchive, setShowArchive] = useState(initialShowArchive);
   // IDs auto-seen during this visit stay calmly in place so nothing disappears
@@ -267,7 +270,7 @@ export const HighlightsFeed = ({
         flushPendingSeen(true);
       } else if (
         document.visibilityState === "visible" &&
-        mode === "unified" &&
+        trackSeen &&
         !showArchiveRef.current
       ) {
         for (const id of currentlyVisibleIdsRef.current) {
@@ -295,13 +298,13 @@ export const HighlightsFeed = ({
       dwellTimersRef.current.clear();
       flushPendingSeen(true);
     };
-  }, [flushPendingSeen, mode, startDwellTimer]);
+  }, [flushPendingSeen, trackSeen, startDwellTimer]);
 
   // Create a single long-lived IntersectionObserver while viewing the main feed
   // so completing one card's dwell never resets other visible cards' timers.
   useEffect(() => {
     if (
-      mode !== "unified" ||
+      !trackSeen ||
       showArchive ||
       typeof IntersectionObserver === "undefined"
     ) {
@@ -388,12 +391,12 @@ export const HighlightsFeed = ({
       }
       dwellTimersRef.current.clear();
     };
-  }, [mode, showArchive, queueAutoSeen, startDwellTimer]);
+  }, [trackSeen, showArchive, queueAutoSeen, startDwellTimer]);
 
   // Incrementally observe newly rendered unseen cards without resetting active timers
   useEffect(() => {
     const observer = observerRef.current;
-    if (!observer || mode !== "unified" || showArchive) return;
+    if (!observer || !trackSeen || showArchive) return;
 
     for (const [id, node] of observedNodesRef.current) {
       if (!unseenById.has(id) || queuedSeenIdsRef.current.has(id)) {
@@ -413,7 +416,7 @@ export const HighlightsFeed = ({
         observedNodesRef.current.set(id, node);
       }
     }
-  }, [mode, showArchive, unseenById]);
+  }, [trackSeen, showArchive, unseenById]);
 
   const handleOpenArchive = () => {
     flushPendingSeen(false);
@@ -429,7 +432,7 @@ export const HighlightsFeed = ({
   };
 
   const handleOpenPost = (item: HighlightFeedItem) => {
-    if (mode === "unified") {
+    if (trackSeen) {
       const override = localSeenMap.get(item.id);
       const isAlreadySeen =
         override !== undefined ? override : Boolean(item.isSeen);
@@ -520,7 +523,9 @@ export const HighlightsFeed = ({
             handleOpenPost(item);
           }
         }}
-        className={`group relative rounded-2xl border transition-colors cursor-pointer px-4 sm:px-5 py-3.5 sm:py-4 space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:focus-visible:ring-neutral-600 ${accentBorder} ${
+        className={`group relative rounded-2xl border transition-colors cursor-pointer ${
+          compact ? "px-3.5 py-3 space-y-1.5" : "px-4 sm:px-5 py-3.5 sm:py-4 space-y-2"
+        } focus:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:focus-visible:ring-neutral-600 ${accentBorder} ${
           archived
             ? "border-neutral-200/80 dark:border-neutral-800/80 bg-neutral-50/40 dark:bg-[#0d0d0d] hover:bg-neutral-50 dark:hover:bg-[#121212] hover:border-neutral-300 dark:hover:border-neutral-700"
             : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#111111] hover:border-neutral-400 dark:hover:border-neutral-600"
@@ -572,7 +577,9 @@ export const HighlightsFeed = ({
         {/* Body */}
         <p
           dir="auto"
-          className={`text-[15px] leading-[1.55] text-start [overflow-wrap:anywhere] ${
+          className={`${
+            compact ? "text-[14px] leading-relaxed" : "text-[15px] leading-[1.55]"
+          } text-start [overflow-wrap:anywhere] ${
             archived
               ? "text-neutral-700 dark:text-neutral-200"
               : "text-neutral-900 dark:text-neutral-100"
@@ -644,12 +651,12 @@ export const HighlightsFeed = ({
     );
   };
 
-  const isUnifiedArchive = mode === "unified" && showArchive;
+  const isArchiveView = trackSeen && showArchive;
   const shouldShowLoadMore =
     mode === "unified" &&
     hasMore &&
     Boolean(onLoadMore) &&
-    (isUnifiedArchive || partitioned.seen.length === 0);
+    (isArchiveView || partitioned.seen.length === 0);
 
   return (
     <div
@@ -657,7 +664,7 @@ export const HighlightsFeed = ({
       onScroll={handleScroll}
       className="flex-1 overflow-y-auto overflow-x-hidden bg-white dark:bg-[#0a0a0a] relative"
     >
-      {pendingNewCount > 0 && !isUnifiedArchive && (
+      {pendingNewCount > 0 && !isArchiveView && (
         <div className="sticky top-3 z-20 flex justify-center pointer-events-none px-4">
           <button
             type="button"
@@ -673,7 +680,13 @@ export const HighlightsFeed = ({
         </div>
       )}
 
-      <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-4 sm:py-5 space-y-4">
+      <div
+        className={
+          compact
+            ? "px-4 py-3.5 space-y-3"
+            : "max-w-3xl mx-auto px-3.5 sm:px-6 py-4 sm:py-5 space-y-4"
+        }
+      >
         {headerSlot}
 
         {loading && items.length === 0 ? (
@@ -709,11 +722,11 @@ export const HighlightsFeed = ({
               </button>
             )}
           </div>
-        ) : mode !== "unified" ? (
+        ) : !trackSeen ? (
           <div className="space-y-3">
             {items.map((item) => renderFeedPost(item))}
           </div>
-        ) : isUnifiedArchive ? (
+        ) : isArchiveView ? (
           <section
             aria-label="Seen archive"
             data-feed-section="archive"

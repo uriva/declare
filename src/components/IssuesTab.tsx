@@ -1,10 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, Check, Clock, FlaskConical, Link2, MoreHorizontal, RotateCcw, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, Clock, Link2, MoreHorizontal, RotateCcw, X } from "lucide-react";
 import type {
   AgentRun,
   DocVersion,
-  ExperimentSpec,
-  ExperimentVerdict,
   Issue,
   IssueAction,
   ProjectAgent,
@@ -139,202 +137,6 @@ const IssueTagBadge = ({ tag }: { tag: ResolvedIssueTag }) => {
     >
       {tag.label}
     </span>
-  );
-};
-
-type TabIssueFilter = IssueFilter | "experiments";
-
-const VERDICT_META: Record<
-  ExperimentVerdict,
-  { label: string; badgeClass: string }
-> = {
-  running: {
-    label: "Running",
-    badgeClass:
-      "bg-sky-500/12 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
-  },
-  scale: {
-    label: "Scale",
-    badgeClass:
-      "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
-  },
-  pivot: {
-    label: "Pivot",
-    badgeClass:
-      "bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300",
-  },
-  kill: {
-    label: "Kill",
-    badgeClass:
-      "bg-red-500/12 text-red-700 dark:bg-red-500/20 dark:text-red-300",
-  },
-};
-
-const formatEvalCountdown = (evalAt: number, now: number): string => {
-  const diffMs = evalAt - now;
-  if (diffMs <= 0) return "Eval due";
-  const mins = Math.floor(diffMs / 60_000);
-  if (mins < 60) return `Eval in ${Math.max(1, mins)}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 48) return `Eval in ${hours}h ${mins % 60}m`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours > 0 ? `Eval in ${days}d ${remHours}h` : `Eval in ${days}d`;
-};
-
-const ExperimentHeaderCard = ({
-  experiment,
-  now,
-}: {
-  experiment: ExperimentSpec;
-  now: number;
-}) => {
-  const verdict = VERDICT_META[experiment.verdict] ?? VERDICT_META.running;
-  const isRunning = experiment.verdict === "running";
-  const evalLabel = isRunning ? formatEvalCountdown(experiment.evalAt, now) : null;
-  const evalDue = isRunning && experiment.evalAt <= now;
-
-  return (
-    <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#111111] p-4 space-y-3.5">
-      {/* Top metadata pills */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-neutral-900 text-white dark:bg-white dark:text-[#0a0a0a] font-medium">
-            <FlaskConical className="w-3 h-3" />
-            Experiment
-          </span>
-          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200">
-            lever: {experiment.lever}
-          </span>
-          <span
-            title={
-              experiment.blastRadius === "auto"
-                ? "Autonomous experiment within guardrails"
-                : "Gated experiment requiring owner approval"
-            }
-            className={`inline-flex items-center px-2 py-0.5 rounded-full border ${
-              experiment.blastRadius === "auto"
-                ? "border-emerald-300/80 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/30 dark:text-emerald-300"
-                : "border-amber-300/80 bg-amber-50/70 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-300"
-            }`}
-          >
-            {experiment.blastRadius === "auto" ? "Auto" : "Gated"}
-          </span>
-          {experiment.bottleneckRef && (
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/70 text-neutral-500 dark:text-neutral-400">
-              {experiment.bottleneckRef}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
-          {evalLabel && (
-            <span
-              title={`Evaluation scheduled for ${formatFullTimestamp(experiment.evalAt)}`}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ${
-                evalDue
-                  ? "bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 font-medium"
-                  : "text-neutral-500 dark:text-neutral-400"
-              }`}
-            >
-              <Clock className="w-3 h-3" />
-              {evalLabel}
-            </span>
-          )}
-          <span
-            className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-medium ${verdict.badgeClass}`}
-          >
-            {verdict.label}
-          </span>
-        </div>
-      </div>
-
-      {/* Hypothesis & cheapest test */}
-      <div className="space-y-1.5">
-        <div className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-          Hypothesis
-        </div>
-        <p
-          dir={detectTextDirection(experiment.hypothesis) ?? "auto"}
-          className="text-sm text-neutral-900 dark:text-neutral-100 leading-relaxed font-medium"
-        >
-          {experiment.hypothesis}
-        </p>
-        {experiment.cheapestTest && (
-          <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-            <span className="font-mono text-neutral-400 dark:text-neutral-500">
-              Test:{" "}
-            </span>
-            {experiment.cheapestTest}
-          </p>
-        )}
-      </div>
-
-      {/* Baseline -> Current summary */}
-      {experiment.baseline && (
-        <div className="flex items-center justify-between gap-3 flex-wrap px-3 py-2 rounded-xl bg-white dark:bg-[#0d0d0d] border border-neutral-200/80 dark:border-neutral-800 text-xs">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap font-mono">
-            <span className="text-neutral-400 dark:text-neutral-500">
-              {experiment.baseline.widget || "Baseline"}
-            </span>
-            <span className="text-neutral-900 dark:text-neutral-100 font-medium">
-              {String(experiment.baseline.value)}
-            </span>
-            <span className="text-neutral-400 dark:text-neutral-500">→</span>
-            <span className="text-neutral-600 dark:text-neutral-300">
-              {isRunning
-                ? "measuring live"
-                : `verdict: ${verdict.label.toLowerCase()}`}
-            </span>
-          </div>
-          <span
-            title={formatFullTimestamp(experiment.baseline.capturedAt)}
-            className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 shrink-0"
-          >
-            baseline {formatTimestamp(experiment.baseline.capturedAt)}
-          </span>
-        </div>
-      )}
-
-      {/* Win / Kill criteria */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <div className="rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] px-3 py-2.5 space-y-1">
-          <div className="flex items-center gap-1.5 text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-            Win criteria
-          </div>
-          <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
-            {experiment.winCriteria}
-          </p>
-        </div>
-        <div className="rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] px-3 py-2.5 space-y-1">
-          <div className="flex items-center gap-1.5 text-[11px] font-mono text-red-700 dark:text-red-400">
-            <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />
-            Kill criteria
-          </div>
-          <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
-            {experiment.killCriteria}
-          </p>
-        </div>
-      </div>
-
-      {/* Learning note */}
-      {experiment.learning && (
-        <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] px-3 py-2.5 space-y-1">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
-            <span>Learning</span>
-            {experiment.verdictAt && (
-              <span title={formatFullTimestamp(experiment.verdictAt)}>
-                {formatTimestamp(experiment.verdictAt)}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-neutral-800 dark:text-neutral-200 leading-relaxed">
-            {experiment.learning}
-          </p>
-        </div>
-      )}
-    </div>
   );
 };
 
@@ -659,7 +461,7 @@ export const IssuesTab = ({
   const mineCount = mineIssuesList.length;
 
   const [filterState, setFilterState] = useState<
-    IssueTabFilterSelection<TabIssueFilter>
+    IssueTabFilterSelection<IssueFilter>
   >(() => createInitialIssueFilterState({ mineCount, openCount }));
   const effectiveFilterState = reconcileIssueFilterState(filterState, {
     mineCount,
@@ -1266,26 +1068,11 @@ export const IssuesTab = ({
     onMobileChromeHiddenChange,
   ]);
 
-  const experimentIssuesList = issues.filter(
-    (i) => i.kind === "experiment" || Boolean(i.experiment),
-  );
-  const experimentCount = experimentIssuesList.length;
   const closedCount = issues.filter((i) => i.status !== "open").length;
   const unreadMineCount = mineIssuesList.filter((i) => i.isUnread).length;
   const unreadOpenCount = openIssuesList.filter((i) => i.isUnread).length;
-  const unreadExperimentCount = experimentIssuesList.filter(
-    (i) => i.isUnread,
-  ).length;
 
-  const visible =
-    filter === "experiments"
-      ? [...experimentIssuesList].sort((a, b) => {
-          const aOpen = a.status === "open" ? 0 : 1;
-          const bOpen = b.status === "open" ? 0 : 1;
-          if (aOpen !== bOpen) return aOpen - bOpen;
-          return b.updatedAt - a.updatedAt || b.number - a.number;
-        })
-      : filterAndSortIssues(issues, filter, viewerEmail);
+  const visible = filterAndSortIssues(issues, filter, viewerEmail);
   const visibleUnreadIds = visible
     .filter((i) => i.isUnread)
     .map((i) => i.id);
@@ -1941,14 +1728,6 @@ export const IssuesTab = ({
                 {selectedIssue.title}
               </h1>
 
-              {selectedIssue.kind === "experiment" &&
-                selectedIssue.experiment && (
-                  <ExperimentHeaderCard
-                    experiment={selectedIssue.experiment}
-                    now={now}
-                  />
-                )}
-
               {selectedActiveWork && (
                 <div
                   data-live-activity="issue-detail"
@@ -2385,13 +2164,6 @@ export const IssuesTab = ({
                   hasUnread: unreadOpenCount > 0,
                 },
                 {
-                  id: "experiments" as const,
-                  label: "Experiments",
-                  mobileLabel: "Exp",
-                  count: experimentCount,
-                  hasUnread: unreadExperimentCount > 0,
-                },
-                {
                   id: "closed" as const,
                   label: "Closed",
                   mobileLabel: "Closed",
@@ -2448,9 +2220,7 @@ export const IssuesTab = ({
               <p>
                 {filter === "mine"
                   ? "Nothing assigned to you."
-                  : filter === "experiments"
-                    ? "No experiments yet."
-                    : "No issues here."}
+                  : "No issues here."}
               </p>
               {filter === "mine" && openCount > 0 && (
                 <button
@@ -2623,49 +2393,6 @@ export const IssuesTab = ({
                       </p>
 
                       {activeWork && <IssueLiveDoingLine work={activeWork} />}
-
-                      {issue.kind === "experiment" && issue.experiment && (
-                        <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200">
-                            <FlaskConical className="w-3 h-3" />
-                            {issue.experiment.lever}
-                          </span>
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0.5 rounded ${
-                              issue.experiment.blastRadius === "auto"
-                                ? "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
-                                : "bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
-                            }`}
-                          >
-                            {issue.experiment.blastRadius === "auto"
-                              ? "Auto"
-                              : "Gated"}
-                          </span>
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0.5 rounded font-medium ${
-                              (
-                                VERDICT_META[issue.experiment.verdict] ??
-                                VERDICT_META.running
-                              ).badgeClass
-                            }`}
-                          >
-                            {
-                              (
-                                VERDICT_META[issue.experiment.verdict] ??
-                                VERDICT_META.running
-                              ).label
-                            }
-                          </span>
-                          {issue.experiment.verdict === "running" && (
-                            <span className="text-neutral-400 dark:text-neutral-500">
-                              {formatEvalCountdown(
-                                issue.experiment.evalAt,
-                                now,
-                              )}
-                            </span>
-                          )}
-                        </div>
-                      )}
 
                       {issue.docExcerpt && (
                         <p

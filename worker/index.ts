@@ -221,6 +221,7 @@ import {
   listAgentRuns,
   listAssignedIssues,
   listEvents,
+  listHighlightReadMap,
   listProjectHighlights,
   listProjectMembers,
   listProjectMovieHighlights,
@@ -1853,6 +1854,7 @@ app.get("/api/projects/:id", async (c) => {
     runs,
     events,
     highlights,
+    highlightReadMap,
     movieHighlights,
     locks,
     webhooks,
@@ -1873,6 +1875,7 @@ app.get("/api/projects/:id", async (c) => {
     listAgentRuns(c.env.DB, project.id, 25),
     listEvents(c.env.DB, project.id, 150),
     listProjectHighlights(c.env.DB, project.id, 100),
+    listHighlightReadMap(c.env.DB, actorEmail),
     listProjectMovieHighlights(c.env.DB, project.id),
     listActiveProjectLocks(c.env.DB, project.id),
     listProjectWebhooks(c.env.DB, project.id),
@@ -1928,6 +1931,20 @@ app.get("/api/projects/:id", async (c) => {
           }))
       : [];
 
+  const highlightReads: Record<string, number> = {};
+  if (highlightReadMap.size > 0) {
+    for (const h of highlights) {
+      const key = `hl:${h.id}`;
+      const seenAt = highlightReadMap.get(key);
+      if (seenAt != null) highlightReads[key] = seenAt;
+    }
+    for (const beat of movieHighlights[0]?.beats ?? []) {
+      const key = `beat:${project.id}:${beat.id}`;
+      const seenAt = highlightReadMap.get(key);
+      if (seenAt != null) highlightReads[key] = seenAt;
+    }
+  }
+
   const detail: ProjectDetail = {
     project: {
       ...project,
@@ -1946,6 +1963,7 @@ app.get("/api/projects/:id", async (c) => {
     connectedWatchers,
     events,
     highlights,
+    highlightReads,
     sharedFiles,
     movieHighlights,
     scheduledWakeups,

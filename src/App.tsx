@@ -24,6 +24,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Sparkles,
   Sun,
   Terminal,
   Trash2,
@@ -219,7 +220,6 @@ export const App = () => {
           tab: "doc" as WorkspaceTab,
           issueNumber: null,
           docPage: null,
-          docVersion: null,
           eventId: null,
         };
 
@@ -284,6 +284,22 @@ export const App = () => {
   unifiedFeedLoadedRef.current = unifiedFeedLoaded;
   const [unifiedFeedLoadingMore, setUnifiedFeedLoadingMore] = useState(false);
   const [unifiedFeedError, setUnifiedFeedError] = useState<string | null>(null);
+  const [seenHighlightMap, setSeenHighlightMap] = useState<
+    Record<string, number>
+  >({});
+  const [isDesktopSplit, setIsDesktopSplit] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 1024px)").matches
+      : true,
+  );
+  const [mobileDashboardPane, setMobileDashboardPane] = useState<
+    "dashboard" | "feed"
+  >(() =>
+    typeof window !== "undefined" &&
+    /^\/projects\/[^/]+\/highlights\/?$/.test(window.location.pathname)
+      ? "feed"
+      : "dashboard",
+  );
   const pendingHighlightSeenRef = useRef<
     Map<string, { seen: boolean; seq: number; at: number }>
   >(new Map());
@@ -313,9 +329,6 @@ export const App = () => {
   );
   const [selectedDocPage, setSelectedDocPage] = useState<string | null>(
     initialRoute.docPage ?? null,
-  );
-  const [selectedDocVersion, setSelectedDocVersion] = useState<number | null>(
-    initialRoute.docVersion ?? null,
   );
   const [selectedEventId, setSelectedEventId] = useState<string | null>(
     initialRoute.eventId ?? null,
@@ -668,7 +681,6 @@ export const App = () => {
       mode: "push" | "replace" = "push",
       extra?: {
         docPage?: string | null;
-        docVersion?: number | null;
         eventId?: string | null;
       },
     ) => {
@@ -709,6 +721,49 @@ export const App = () => {
     [],
   );
 
+  const mergeSeenHighlightEntries = useCallback(
+    (entries: Record<string, number>) => {
+      const keys = Object.keys(entries);
+      if (keys.length === 0) return;
+      setSeenHighlightMap((prev) => {
+        let changed = false;
+        let next = prev;
+        for (const key of keys) {
+          const ts = entries[key];
+          if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) {
+            continue;
+          }
+          if ((prev[key] ?? 0) < ts) {
+            if (!changed) {
+              next = { ...prev };
+              changed = true;
+            }
+            next[key] = ts;
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = () => setIsDesktopSplit(mq.matches);
+    onChange();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  useEffect(() => {
+    setMobileDashboardPane("dashboard");
+  }, [selectedId]);
+
   const loadUnifiedFeed = useCallback(
     async (
       limit = unifiedFeedLimitRef.current,
@@ -739,6 +794,13 @@ export const App = () => {
                 };
               })
             : res.items;
+        const serverSeenEntries: Record<string, number> = {};
+        for (const item of reconciled) {
+          if (item.isSeen) {
+            serverSeenEntries[item.id] = item.seenAt ?? now;
+          }
+        }
+        mergeSeenHighlightEntries(serverSeenEntries);
         setUnifiedFeedItems(reconciled);
         setUnifiedFeedHasMore(res.hasMore);
         setUnifiedFeedError(null);
@@ -753,7 +815,7 @@ export const App = () => {
         if (opts?.loadingMore) setUnifiedFeedLoadingMore(false);
       }
     },
-    [],
+    [mergeSeenHighlightEntries],
   );
 
   const handleMarkHighlightsSeen = useCallback(
@@ -762,14 +824,17 @@ export const App = () => {
       const now = Date.now();
       const seq = ++highlightSeenSeqRef.current;
       const idSet = new Set<string>();
+      const seenEntries: Record<string, number> = {};
       for (const entry of items) {
         idSet.add(entry.id);
+        seenEntries[entry.id] = now;
         pendingHighlightSeenRef.current.set(entry.id, {
           seen: true,
           seq,
           at: now,
         });
       }
+      mergeSeenHighlightEntries(seenEntries);
       setUnifiedFeedItems((prev) =>
         prev.map((item) =>
           idSet.has(item.id)
@@ -791,7 +856,7 @@ export const App = () => {
           // keep optimistic seen state; next explicit interaction or poll reconciles
         });
     },
-    [],
+    [mergeSeenHighlightEntries],
   );
 
   const handleFlushHighlightsSeenKeepalive = useCallback(
@@ -800,14 +865,17 @@ export const App = () => {
       const now = Date.now();
       const seq = ++highlightSeenSeqRef.current;
       const idSet = new Set<string>();
+      const seenEntries: Record<string, number> = {};
       for (const entry of items) {
         idSet.add(entry.id);
+        seenEntries[entry.id] = now;
         pendingHighlightSeenRef.current.set(entry.id, {
           seen: true,
           seq,
           at: now,
         });
       }
+      mergeSeenHighlightEntries(seenEntries);
       setUnifiedFeedItems((prev) =>
         prev.map((item) =>
           idSet.has(item.id)
@@ -817,7 +885,7 @@ export const App = () => {
       );
       api.markHighlightsSeenKeepalive(items);
     },
-    [],
+    [mergeSeenHighlightEntries],
   );
 
   // Support browser back/forward navigation across tabs, projects, issues, /highlights, /issues, /m/:token, and /how-it-works
@@ -890,7 +958,6 @@ export const App = () => {
       setActiveTab(route.tab);
       setSelectedIssueNumber(route.issueNumber);
       setSelectedDocPage(route.docPage ?? null);
-      setSelectedDocVersion(route.docVersion ?? null);
       setSelectedEventId(route.eventId ?? null);
     };
     window.addEventListener("popstate", onPopState);
@@ -913,7 +980,6 @@ export const App = () => {
     }
     syncUrl(detail.project.slug, activeTab, selectedIssueNumber, "replace", {
       docPage: activeTab === "doc" ? selectedDocPage : null,
-      docVersion: activeTab === "doc" ? selectedDocVersion : null,
       eventId: activeTab === "events" ? selectedEventId : null,
     });
   }, [
@@ -928,7 +994,6 @@ export const App = () => {
     activeTab,
     selectedIssueNumber,
     selectedDocPage,
-    selectedDocVersion,
     selectedEventId,
     syncUrl,
   ]);
@@ -960,6 +1025,9 @@ export const App = () => {
         pendingSnoozesRef.current.values(),
       );
       detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
+      if (data.highlightReads && Object.keys(data.highlightReads).length > 0) {
+        mergeSeenHighlightEntries(data.highlightReads);
+      }
       if (
         userEmailRef.current &&
         projectsMutationVersionRef.current === startProjectsMutationVersion &&
@@ -975,7 +1043,7 @@ export const App = () => {
       setDetailError(null);
       setDetail(data);
     },
-    [],
+    [mergeSeenHighlightEntries],
   );
 
   const prefetchProjectDetail = useCallback(
@@ -2305,7 +2373,6 @@ export const App = () => {
         ? buildIssuePath(detail.project.slug, selectedIssueNumber)
         : buildProjectPath(detail.project.slug, activeTab, {
             docPage: activeTab === "doc" ? selectedDocPage : null,
-            docVersion: activeTab === "doc" ? selectedDocVersion : null,
             eventId: activeTab === "events" ? selectedEventId : null,
           });
     }
@@ -2463,18 +2530,40 @@ export const App = () => {
     ? (activeDetail.agents ?? [])
     : [];
   const isProjectAdmin = activeDetail?.viewerRole === "admin";
-  const projectFeedItems = useMemo(
-    () =>
-      activeDetail
-        ? buildProjectHighlightsFeed({
-            project: activeDetail.project,
-            highlights: activeDetail.highlights,
-            movieHighlights: activeDetail.movieHighlights,
-            viewerEmail: userEmail,
-            isProjectAdmin,
-          })
-        : [],
-    [activeDetail, userEmail, isProjectAdmin],
+  const mergedUnifiedFeedItems = useMemo(() => {
+    const keys = Object.keys(seenHighlightMap);
+    if (keys.length === 0) return unifiedFeedItems;
+    return unifiedFeedItems.map((item) => {
+      const seenAt = seenHighlightMap[item.id];
+      if (seenAt == null) return item;
+      if (item.isSeen && (item.seenAt ?? 0) >= seenAt) return item;
+      return {
+        ...item,
+        isSeen: true,
+        seenAt: Math.max(item.seenAt ?? 0, seenAt),
+      };
+    });
+  }, [unifiedFeedItems, seenHighlightMap]);
+
+  const projectFeedItems = useMemo(() => {
+    if (!activeDetail) return [];
+    const mergedReads: Record<string, number> = {
+      ...(activeDetail.highlightReads ?? {}),
+      ...seenHighlightMap,
+    };
+    return buildProjectHighlightsFeed({
+      project: activeDetail.project,
+      highlights: activeDetail.highlights,
+      movieHighlights: activeDetail.movieHighlights,
+      highlightReads: mergedReads,
+      viewerEmail: userEmail,
+      isProjectAdmin,
+    });
+  }, [activeDetail, seenHighlightMap, userEmail, isProjectAdmin]);
+
+  const unseenProjectFeedCount = useMemo(
+    () => projectFeedItems.filter((item) => !item.isSeen).length,
+    [projectFeedItems],
   );
 
   if (publicMovieToken) {
@@ -2644,7 +2733,6 @@ export const App = () => {
     setActiveTab(tab);
     setSelectedIssueNumber(null);
     setSelectedDocPage(null);
-    setSelectedDocVersion(null);
     setSelectedEventId(null);
     if (tab === "issues") {
       setIssuesTabNavNonce((n) => n + 1);
@@ -2922,7 +3010,6 @@ export const App = () => {
     setShowMobileMenu(false);
     setShowCommandPalette(false);
     setSelectedDocPage(null);
-    setSelectedDocVersion(null);
     setSelectedEventId(null);
     setInitialSharedFileId(opts?.sharedFileId ?? null);
     setIsCrossProjectView(true);
@@ -3130,7 +3217,6 @@ export const App = () => {
     setActiveTab(targetTab);
     setSelectedIssueNumber(null);
     setSelectedDocPage(null);
-    setSelectedDocVersion(null);
     setSelectedEventId(null);
     setScrollIssueToBottomTarget(null);
     const nextProj = projects.find((p) => p.id === nextId);
@@ -3150,7 +3236,6 @@ export const App = () => {
     setDetailError(null);
     setScrollIssueToBottomTarget(null);
     setSelectedDocPage(null);
-    setSelectedDocVersion(null);
     setSelectedEventId(null);
     const isSameProject = projectId === selectedId;
     if (!isSameProject || !detail || detail.project.id !== projectId) {
@@ -3194,17 +3279,8 @@ export const App = () => {
       setSelectedId(target.projectId);
     }
 
-    if (target.kind === "doc_version") {
+    if (target.kind === "event") {
       setSelectedDocPage(null);
-      setSelectedDocVersion(target.docVersion);
-      setSelectedEventId(null);
-      setActiveTab("doc");
-      syncUrl(resolvedSlug, "doc", null, "push", {
-        docVersion: target.docVersion,
-      });
-    } else if (target.kind === "event") {
-      setSelectedDocPage(null);
-      setSelectedDocVersion(null);
       setSelectedEventId(target.eventId);
       setActiveTab("events");
       syncUrl(resolvedSlug, "events", null, "push", {
@@ -3212,7 +3288,6 @@ export const App = () => {
       });
     } else {
       setSelectedDocPage(null);
-      setSelectedDocVersion(null);
       setSelectedEventId(null);
       setActiveTab("doc");
       syncUrl(resolvedSlug, "doc", null, "push");
@@ -3230,7 +3305,6 @@ export const App = () => {
     setIsCrossProjectView(false);
     setDetailError(null);
     setSelectedDocPage(null);
-    setSelectedDocVersion(null);
     setSelectedEventId(null);
     setScrollIssueToBottomTarget({
       projectSlug: resolvedSlug,
@@ -3363,7 +3437,6 @@ export const App = () => {
     setActiveTab("doc");
     setSelectedIssueNumber(null);
     setSelectedDocPage(null);
-    setSelectedDocVersion(null);
     setSelectedEventId(null);
     setIsCrossProjectView(false);
     setCrossProjectTab("highlights");
@@ -3546,20 +3619,15 @@ export const App = () => {
                   <button
                     data-tour="header-vault"
                     onClick={() => navigateTab("vault")}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full transition-colors cursor-pointer ${
+                    className={`p-2 rounded-full transition-colors cursor-pointer ${
                       activeTab === "vault"
                         ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
                         : "text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900"
                     }`}
-                    title={`Vault (${detail.secrets.length} ${detail.secrets.length === 1 ? "secret" : "secrets"})`}
-                    aria-label={`Vault (${detail.secrets.length})`}
+                    title="Vault"
+                    aria-label="Vault"
                   >
                     <KeyRound className="w-4 h-4" />
-                    {detail.secrets.length > 0 && (
-                      <span className="text-xs font-mono">
-                        {detail.secrets.length}
-                      </span>
-                    )}
                   </button>
 
                   <button
@@ -4028,17 +4096,10 @@ export const App = () => {
                           setShowMobileMenu(false);
                           navigateTab("vault");
                         }}
-                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center justify-between gap-3 cursor-pointer"
+                        className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
                       >
-                        <span className="flex items-center gap-3">
-                          <KeyRound className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
-                          <span>Vault</span>
-                        </span>
-                        {detail.secrets.length > 0 && (
-                          <span className="text-xs font-mono text-neutral-400">
-                            {detail.secrets.length}
-                          </span>
-                        )}
+                        <KeyRound className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                        <span>Vault</span>
                       </button>
 
                       <button
@@ -4389,7 +4450,7 @@ export const App = () => {
         <AssignedIssuesPage
           view={crossProjectTab}
           onViewChange={handleCrossProjectTabChange}
-          feedItems={unifiedFeedItems}
+          feedItems={mergedUnifiedFeedItems}
           feedLoading={unifiedFeedLoading && !unifiedFeedLoaded}
           feedError={unifiedFeedError}
           feedHasMore={unifiedFeedHasMore}
@@ -4487,14 +4548,55 @@ export const App = () => {
                   [
                     {
                       id: "doc" as const,
+                      key: "doc",
                       label: "Dashboard",
                       badge: null as string | null,
                       emphasizeBadge: false,
-                      hasNotificationDot: false,
-                      title: undefined as string | undefined,
+                      hasNotificationDot:
+                        isDesktopSplit &&
+                        activeTab !== "doc" &&
+                        unseenProjectFeedCount > 0,
+                      title:
+                        isDesktopSplit && unseenProjectFeedCount > 0
+                          ? `Dashboard & Feed (${unseenProjectFeedCount} new in feed)`
+                          : undefined,
+                      active:
+                        activeTab === "doc" &&
+                        (isDesktopSplit || mobileDashboardPane === "dashboard"),
+                      onClick: () => {
+                        setMobileDashboardPane("dashboard");
+                        navigateTab("doc");
+                      },
                     },
+                    ...(!isDesktopSplit
+                      ? [
+                          {
+                            id: "doc" as const,
+                            key: "feed",
+                            label: "Feed",
+                            badge:
+                              unseenProjectFeedCount > 0
+                                ? String(unseenProjectFeedCount)
+                                : null,
+                            emphasizeBadge: false,
+                            hasNotificationDot: unseenProjectFeedCount > 0,
+                            title:
+                              unseenProjectFeedCount > 0
+                                ? `${unseenProjectFeedCount} new in project feed`
+                                : "Project highlights feed",
+                            active:
+                              activeTab === "doc" &&
+                              mobileDashboardPane === "feed",
+                            onClick: () => {
+                              setMobileDashboardPane("feed");
+                              navigateTab("doc");
+                            },
+                          },
+                        ]
+                      : []),
                     {
                       id: "chat" as const,
+                      key: "chat",
                       label: "Chat",
                       badge: null as string | null,
                       emphasizeBadge: false,
@@ -4505,9 +4607,12 @@ export const App = () => {
                         (activeDetail.chatUnreadCount ?? 0) > 0
                           ? `Private chat with Claire (${activeDetail.chatUnreadCount} unread)`
                           : "Private chat with Claire (only visible to you)",
+                      active: activeTab === "chat",
+                      onClick: () => navigateTab("chat"),
                     },
                     {
                       id: "issues" as const,
+                      key: "issues",
                       label: "Issues",
                       badge:
                         myOpenIssuesCount > 0
@@ -4521,9 +4626,12 @@ export const App = () => {
                           : myOpenIssuesCount > 0
                             ? `${myOpenIssuesCount} assigned to you (${openIssues.length} open)`
                             : `${openIssues.length} open (none assigned to you)`,
+                      active: activeTab === "issues",
+                      onClick: () => navigateTab("issues"),
                     },
                     {
                       id: "events" as const,
+                      key: "events",
                       label: "Log",
                       badge: String(activeDetail.events.length),
                       emphasizeBadge: false,
@@ -4532,16 +4640,18 @@ export const App = () => {
                         !hasRunningAgents && hasNewLogEvents && latestLogEvent
                           ? `New: ${latestLogEvent.summary} (${formatRelativeAge(latestLogEvent.timestamp, clockNow)})`
                           : undefined,
+                      active: activeTab === "events",
+                      onClick: () => navigateTab("events"),
                     },
                   ]
                 ).map((t) => {
-                  const active = activeTab === t.id;
+                  const active = t.active;
                   return (
                     <button
-                      key={t.id}
-                      data-tour={`tab-${t.id}`}
+                      key={t.key}
+                      data-tour={`tab-${t.key}`}
                       title={t.title}
-                      onClick={() => navigateTab(t.id)}
+                      onClick={t.onClick}
                       className={`px-2.5 py-1 sm:py-1.5 rounded-full text-xs sm:text-[13px] font-medium transition-colors cursor-pointer inline-flex items-center gap-1 shrink-0 ${
                         active
                           ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
@@ -4668,73 +4778,72 @@ export const App = () => {
           <main className="flex-1 min-h-0">
             {activeTab === "doc" && (
               <div className="flex h-full min-h-0">
-                <div className="flex-1 min-w-0 h-full">
-                  <DocumentPane
+                {(isDesktopSplit || mobileDashboardPane === "dashboard") && (
+                  <div className="flex-1 min-w-0 h-full">
+                    <DocumentPane
+                      projectId={project.id}
+                      projectSlug={project.slug}
+                      projectStatus={project.status}
+                      viewerEmail={userEmail}
+                      versions={activeDetail.versions}
+                      issues={activeDetail.issues}
+                      runs={liveActiveRuns}
+                      locks={liveActiveLocks}
+                      agents={liveActiveAgents}
+                      sharedFiles={activeDetail.sharedFiles}
+                      onOpenSharedFile={(sfId) =>
+                        openCrossProjectView("shared", { sharedFileId: sfId })
+                      }
+                      upcomingWakeups={upcomingWakeups}
+                      isClaireActive={hasRunningAgents}
+                      now={clockNow}
+                      isKilled={project.status === "killed"}
+                      isMac={isMac}
+                      onStartChat={handleStartStarterChat}
+                      onOpenIssueNumber={(num) => {
+                        setActiveTab("issues");
+                        setSelectedIssueNumber(num);
+                        syncUrl(project.slug, "issues", num, "push");
+                        refreshActiveProject(project.id);
+                      }}
+                      onWakeClaire={() => setShowCommandPalette(true)}
+                      activePageId={selectedDocPage}
+                      onSelectPageId={(pageId, push = true) => {
+                        const nextPage = pageId || null;
+                        setSelectedDocPage(nextPage);
+                        syncUrl(
+                          project.slug,
+                          "doc",
+                          null,
+                          push ? "push" : "replace",
+                          {
+                            docPage: nextPage,
+                          },
+                        );
+                      }}
+                    />
+                  </div>
+                )}
+                {(isDesktopSplit || mobileDashboardPane === "feed") && (
+                  <DocumentSideHighlights
                     projectId={project.id}
-                    projectSlug={project.slug}
-                    projectStatus={project.status}
-                    viewerEmail={userEmail}
-                    versions={activeDetail.versions}
-                    issues={activeDetail.issues}
+                    variant={isDesktopSplit ? "split" : "full"}
                     runs={liveActiveRuns}
-                    locks={liveActiveLocks}
-                    agents={liveActiveAgents}
-                    sharedFiles={activeDetail.sharedFiles}
-                    onOpenSharedFile={(sfId) =>
-                      openCrossProjectView("shared", { sharedFileId: sfId })
-                    }
-                    upcomingWakeups={upcomingWakeups}
                     isClaireActive={hasRunningAgents}
-                    now={clockNow}
-                    isKilled={project.status === "killed"}
-                    isMac={isMac}
-                    onStartChat={handleStartStarterChat}
+                    items={projectFeedItems}
+                    projectStatus={project.status}
+                    nextWakeup={upcomingWakeups[0] ?? null}
+                    onOpenItem={handleOpenHighlightItem}
+                    onMarkSeen={handleMarkHighlightsSeen}
+                    onFlushSeenKeepalive={handleFlushHighlightsSeenKeepalive}
                     onOpenIssueNumber={(num) => {
                       setActiveTab("issues");
                       setSelectedIssueNumber(num);
                       syncUrl(project.slug, "issues", num, "push");
                       refreshActiveProject(project.id);
                     }}
-                    onWakeClaire={() => setShowCommandPalette(true)}
-                    activePageId={selectedDocPage}
-                    onSelectPageId={(pageId, push = true) => {
-                      const nextPage = pageId || null;
-                      setSelectedDocPage(nextPage);
-                      syncUrl(
-                        project.slug,
-                        "doc",
-                        null,
-                        push ? "push" : "replace",
-                        {
-                          docPage: nextPage,
-                          docVersion: selectedDocVersion,
-                        },
-                      );
-                    }}
-                    focusDocVersion={selectedDocVersion}
-                    onCloseFocusDocVersion={() => {
-                      setSelectedDocVersion(null);
-                      syncUrl(project.slug, "doc", null, "replace", {
-                        docPage: selectedDocPage,
-                        docVersion: null,
-                      });
-                    }}
                   />
-                </div>
-                <DocumentSideHighlights
-                  runs={liveActiveRuns}
-                  isClaireActive={hasRunningAgents}
-                  items={projectFeedItems}
-                  projectStatus={project.status}
-                  nextWakeup={upcomingWakeups[0] ?? null}
-                  onOpenItem={handleOpenHighlightItem}
-                  onOpenIssueNumber={(num) => {
-                    setActiveTab("issues");
-                    setSelectedIssueNumber(num);
-                    syncUrl(project.slug, "issues", num, "push");
-                    refreshActiveProject(project.id);
-                  }}
-                />
+                )}
               </div>
             )}
 
@@ -5134,20 +5243,48 @@ export const App = () => {
               aria-label="Project sections"
               className="sm:hidden shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white/95 dark:bg-[#0a0a0a]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] select-none"
             >
-              <div className="grid grid-cols-4">
+              <div className="grid grid-cols-5">
                 {(
                   [
                     {
                       id: "doc" as const,
+                      key: "doc",
                       label: "Dashboard",
                       Icon: LayoutDashboard,
                       badge: null as string | null,
                       emphasizeBadge: false,
                       hasNotificationDot: false,
                       hasActiveDot: false,
+                      active:
+                        activeTab === "doc" &&
+                        mobileDashboardPane === "dashboard",
+                      onClick: () => {
+                        setMobileDashboardPane("dashboard");
+                        navigateTab("doc");
+                      },
+                    },
+                    {
+                      id: "doc" as const,
+                      key: "feed",
+                      label: "Feed",
+                      Icon: Sparkles,
+                      badge:
+                        unseenProjectFeedCount > 0
+                          ? String(unseenProjectFeedCount)
+                          : null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: unseenProjectFeedCount > 0,
+                      hasActiveDot: false,
+                      active:
+                        activeTab === "doc" && mobileDashboardPane === "feed",
+                      onClick: () => {
+                        setMobileDashboardPane("feed");
+                        navigateTab("doc");
+                      },
                     },
                     {
                       id: "chat" as const,
+                      key: "chat",
                       label: "Chat",
                       Icon: MessageSquare,
                       badge: null as string | null,
@@ -5156,9 +5293,12 @@ export const App = () => {
                         activeTab !== "chat" &&
                         (activeDetail.chatUnreadCount ?? 0) > 0,
                       hasActiveDot: false,
+                      active: activeTab === "chat",
+                      onClick: () => navigateTab("chat"),
                     },
                     {
                       id: "issues" as const,
+                      key: "issues",
                       label: "Issues",
                       Icon: CircleDot,
                       badge:
@@ -5170,27 +5310,32 @@ export const App = () => {
                       emphasizeBadge: myOpenIssuesCount > 0,
                       hasNotificationDot: unreadOpenIssuesCount > 0,
                       hasActiveDot: false,
+                      active: activeTab === "issues",
+                      onClick: () => navigateTab("issues"),
                     },
                     {
                       id: "events" as const,
+                      key: "events",
                       label: "Log",
                       Icon: Activity,
                       badge: null as string | null,
                       emphasizeBadge: false,
                       hasNotificationDot: !hasRunningAgents && hasNewLogEvents,
                       hasActiveDot: hasRunningAgents,
+                      active: activeTab === "events",
+                      onClick: () => navigateTab("events"),
                     },
                   ]
                 ).map((t) => {
-                  const active = activeTab === t.id;
+                  const active = t.active;
                   const Icon = t.Icon;
                   return (
                     <button
-                      key={t.id}
+                      key={t.key}
                       type="button"
-                      data-tour={`tab-${t.id}`}
+                      data-tour={`tab-${t.key}`}
                       aria-current={active ? "page" : undefined}
-                      onClick={() => navigateTab(t.id)}
+                      onClick={t.onClick}
                       className={`min-h-[54px] pt-1.5 pb-1 flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-[colors,transform] cursor-pointer ${
                         active
                           ? "text-neutral-950 dark:text-white"
@@ -5257,7 +5402,6 @@ export const App = () => {
             setActiveTab("doc");
             setSelectedIssueNumber(null);
             setSelectedDocPage(null);
-            setSelectedDocVersion(null);
             setSelectedEventId(null);
             selectedIdRef.current = id;
             setSelectedId(id);

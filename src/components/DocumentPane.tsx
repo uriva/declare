@@ -5,7 +5,6 @@ import {
   FileAudio,
   FileText,
   Film,
-  History,
   MessageSquare,
   Send,
   X,
@@ -21,7 +20,6 @@ import type {
   ScheduledWakeup,
   SharedFile,
 } from "../types";
-import { diffLines } from "../../worker/lib/diff";
 import {
   isStarterDocContent,
   parseDocGraph,
@@ -31,18 +29,13 @@ import {
   type DocGraph,
   type DocPage,
 } from "../lib/docGraph";
-import {
-  formatFullTimestamp,
-  formatTimestamp,
-  formatUserHandle,
-} from "../lib/format";
+import { formatUserHandle } from "../lib/format";
 import { isAssignedToOwner } from "../lib/issues";
 import { getDocPillPresentation, resolveIssueTag } from "../lib/issueTag";
 import { buildLiveStatusLines } from "../lib/runs";
 import { buildIssuePath } from "../lib/urls";
 import { extractMediaFilesFromDataTransfer } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
-import { DiffView } from "./DiffView";
 import { HappeningNowCard } from "./HappeningNowCard";
 import { Markdown } from "./Markdown";
 import { MediaGalleryProvider } from "./MediaBlock";
@@ -76,8 +69,6 @@ interface DocumentPaneProps {
   onWakeClaire: () => void;
   activePageId?: string | null;
   onSelectPageId?: (pageId: string | null, push?: boolean) => void;
-  focusDocVersion?: number | null;
-  onCloseFocusDocVersion?: () => void;
   sharedFiles?: SharedFile[];
   onOpenSharedFile?: (sharedFileId: string) => void;
 }
@@ -102,8 +93,6 @@ export const DocumentPane = ({
   onWakeClaire,
   activePageId = null,
   onSelectPageId,
-  focusDocVersion = null,
-  onCloseFocusDocVersion,
   sharedFiles = [],
   onOpenSharedFile,
 }: DocumentPaneProps) => {
@@ -123,8 +112,6 @@ export const DocumentPane = ({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [liveNow, setLiveNow] = useState(now);
-  const [showHistory, setShowHistory] = useState(false);
-  const [selectedVerIdx, setSelectedVerIdx] = useState(0);
   const [chatInput, setChatInput] = useState("");
   const [chatAttachments, setChatAttachments] = useState<ProjectMedia[]>([]);
   const [sendingChat, setSendingChat] = useState(false);
@@ -205,33 +192,6 @@ export const DocumentPane = ({
     return () => cancelAnimationFrame(raf);
   }, [projectId, showStarterChatComposer]);
 
-  const closeHistory = () => {
-    setShowHistory(false);
-    onCloseFocusDocVersion?.();
-  };
-
-  useEffect(() => {
-    if (focusDocVersion == null) return;
-    const idx = versions.findIndex((v) => v.version === focusDocVersion);
-    if (idx >= 0) {
-      setSelectedVerIdx(idx);
-      setShowHistory(true);
-    }
-  }, [focusDocVersion, versions]);
-
-  useEffect(() => {
-    if (!showHistory) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setShowHistory(false);
-        onCloseFocusDocVersion?.();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showHistory, onCloseFocusDocVersion]);
-
   const navigateToPage = (page: DocPage, push = true) => {
     setSearchQuery("");
     onSelectPageId?.(page.isHome ? null : page.id, push);
@@ -283,8 +243,6 @@ export const DocumentPane = ({
       : activePage.bodyMarkdown;
   }, [activePage?.bodyMarkdown, activePage?.isHome]);
 
-  const selectedVersion = versions[selectedVerIdx] ?? latest;
-  const previousVersion = versions[selectedVerIdx + 1] ?? null;
   const modEnterLabel = isMac ? "⌘↵" : "Ctrl+Enter";
 
   return (
@@ -300,17 +258,6 @@ export const DocumentPane = ({
               ariaLabel="Search dashboard"
               className="flex-1 min-w-0 sm:flex-none"
             />
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              onClick={() => setShowHistory(true)}
-              className="inline-flex items-center gap-1 sm:gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-1.5 sm:py-1 text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white rounded-full active:scale-95 transition-[colors,transform] cursor-pointer"
-              title="Version history"
-            >
-              <History className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              {versions.length}
-            </button>
           </div>
         </div>
       </div>
@@ -719,146 +666,12 @@ export const DocumentPane = ({
                 >
                   <FileText className="w-3 h-3 opacity-60 shrink-0" />
                   <span>{sf.title}</span>
-                  <span className="font-mono text-[10px] opacity-60">
-                    v{sf.version}
-                  </span>
                 </button>
               ))}
             </div>
           )}
         </div>
       </div>
-
-      {/* Version History Modal */}
-      {showHistory && (
-        <div
-          onClick={closeHistory}
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-5"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-[#111111] border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-4xl h-[75vh] flex flex-col overflow-hidden"
-          >
-            <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between">
-              <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                Version history
-              </span>
-              <button
-                onClick={closeHistory}
-                className="p-1 text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 flex min-h-0">
-              <div className="w-72 border-r border-neutral-100 dark:border-neutral-800/80 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800/70">
-                {versions.map((v, idx) => (
-                  <button
-                    key={v.id}
-                    onClick={() => setSelectedVerIdx(idx)}
-                    className={`w-full text-left px-4 py-3.5 cursor-pointer transition-colors space-y-1 ${
-                      idx === selectedVerIdx
-                        ? "bg-neutral-100 dark:bg-[#1c1c1c]"
-                        : "hover:bg-neutral-50 dark:hover:bg-[#161616]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-medium text-neutral-900 dark:text-neutral-100">
-                        v{v.version}
-                        <span
-                          title={v.author}
-                          className="font-normal text-neutral-500 dark:text-neutral-400"
-                        >
-                          {" "}
-                          · {formatUserHandle(v.author)}
-                        </span>
-                        {v.issueNumber && (
-                          <span className="font-normal text-neutral-400 dark:text-neutral-500">
-                            {" "}
-                            · #{v.issueNumber}
-                          </span>
-                        )}
-                      </span>
-                      <span
-                        title={formatFullTimestamp(v.createdAt)}
-                        className="text-[11px] text-neutral-400 shrink-0"
-                      >
-                        {formatTimestamp(v.createdAt)}
-                      </span>
-                    </div>
-                    <p className="text-xs text-neutral-600 dark:text-neutral-300 truncate">
-                      {v.commitMessage}
-                    </p>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex-1 overflow-y-auto flex flex-col min-w-0">
-                {selectedVersion && (
-                  <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/60 dark:bg-[#141414] space-y-1.5 shrink-0">
-                    <div className="flex items-center justify-between gap-3 flex-wrap text-xs font-mono">
-                      <div className="flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
-                        <span className="font-medium text-neutral-950 dark:text-white">
-                          v{selectedVersion.version}
-                        </span>
-                        <span title={selectedVersion.author}>
-                          by {formatUserHandle(selectedVersion.author)}
-                        </span>
-                        {selectedVersion.issueNumber && onOpenIssueNumber && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowHistory(false);
-                              onOpenIssueNumber(selectedVersion.issueNumber!);
-                            }}
-                            className="underline text-neutral-900 dark:text-neutral-100 hover:opacity-75 cursor-pointer"
-                          >
-                            issue #{selectedVersion.issueNumber}
-                          </button>
-                        )}
-                      </div>
-                      <span
-                        title={formatFullTimestamp(selectedVersion.createdAt)}
-                        className="text-neutral-400 dark:text-neutral-500"
-                      >
-                        {formatTimestamp(selectedVersion.createdAt)}
-                      </span>
-                    </div>
-                    <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                      {selectedVersion.commitMessage}
-                    </p>
-                    {selectedVersion.reason &&
-                      selectedVersion.reason !==
-                        selectedVersion.commitMessage && (
-                        <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                          {selectedVersion.reason}
-                        </p>
-                      )}
-                  </div>
-                )}
-
-                <div className="flex-1 overflow-y-auto p-6">
-                  {selectedVersion &&
-                    (previousVersion ? (
-                      <DiffView
-                        items={diffLines(
-                          previousVersion.content,
-                          selectedVersion.content,
-                        )}
-                        size="sm"
-                      />
-                    ) : (
-                      <pre className="font-mono text-sm leading-7 whitespace-pre-wrap text-neutral-700 dark:text-neutral-300">
-                        {selectedVersion.content}
-                      </pre>
-                    ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

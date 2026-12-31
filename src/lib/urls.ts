@@ -116,7 +116,6 @@ export interface ParsedRoute {
   tab: WorkspaceTab;
   issueNumber: number | null;
   docPage?: string | null;
-  docVersion?: number | null;
   eventId?: string | null;
 }
 
@@ -138,7 +137,6 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
       tab: "issues",
       issueNumber,
       docPage: null,
-      docVersion: null,
       eventId: null,
     };
   }
@@ -158,15 +156,12 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
           ? "doc"
           : (seg as WorkspaceTab);
     const docPage = tab === "doc" ? params.get("page")?.trim() || null : null;
-    const docVersion =
-      tab === "doc" ? parsePositiveInt(params.get("version")) : null;
     const rawEventId = tab === "events" ? params.get("event")?.trim() || null : null;
     return {
       projectRef: decodeURIComponent(tabMatch[1]),
       tab,
       issueNumber: null,
       docPage,
-      docVersion,
       eventId: rawEventId,
     };
   }
@@ -179,7 +174,6 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
       tab: "doc",
       issueNumber: null,
       docPage: null,
-      docVersion: null,
       eventId: null,
     };
   }
@@ -191,7 +185,6 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
       tab: "doc",
       issueNumber: null,
       docPage: null,
-      docVersion: null,
       eventId: null,
     };
   }
@@ -203,7 +196,6 @@ export const parseRoute = (pathname: string, search = ""): ParsedRoute => {
     tab: issueNumber != null ? "issues" : "doc",
     issueNumber,
     docPage: null,
-    docVersion: null,
     eventId: null,
   };
 };
@@ -213,7 +205,6 @@ export const buildProjectPath = (
   tab: WorkspaceTab = "doc",
   opts?: {
     docPage?: string | null;
-    docVersion?: number | null;
     eventId?: string | null;
   },
 ): string => {
@@ -221,7 +212,6 @@ export const buildProjectPath = (
   if (tab === "doc") {
     const qs = new URLSearchParams();
     if (opts?.docPage?.trim()) qs.set("page", opts.docPage.trim());
-    if (opts?.docVersion != null) qs.set("version", String(opts.docVersion));
     const suffix = qs.toString();
     return suffix ? `${base}/state?${suffix}` : `${base}/state`;
   }

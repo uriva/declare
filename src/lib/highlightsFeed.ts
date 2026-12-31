@@ -499,12 +499,6 @@ export const sanitizeHighlightInput = (
 
 export type HighlightClickTarget =
   | {
-      kind: "doc_version";
-      projectId: string;
-      projectSlug: string;
-      docVersion: number;
-    }
-  | {
       kind: "issue";
       projectId: string;
       projectSlug: string;
@@ -530,31 +524,12 @@ export const resolveHighlightClickTarget = (
   const issueNumbers = collectItemIssueNumbers(item);
   const primaryIssue = issueNumbers[0] ?? null;
 
-  if (
-    item.docVersion != null &&
-    (item.kind === "change" || primaryIssue == null)
-  ) {
-    return {
-      kind: "doc_version",
-      projectId: item.projectId,
-      projectSlug: item.projectSlug,
-      docVersion: item.docVersion,
-    };
-  }
   if (primaryIssue != null) {
     return {
       kind: "issue",
       projectId: item.projectId,
       projectSlug: item.projectSlug,
       issueNumber: primaryIssue,
-    };
-  }
-  if (item.docVersion != null) {
-    return {
-      kind: "doc_version",
-      projectId: item.projectId,
-      projectSlug: item.projectSlug,
-      docVersion: item.docVersion,
     };
   }
   const primaryEventId = item.eventIds?.[0]?.trim() || null;
@@ -580,8 +555,6 @@ export const formatHighlightTargetLabel = (
   switch (target.kind) {
     case "issue":
       return `#${target.issueNumber}`;
-    case "doc_version":
-      return `v${target.docVersion}`;
     case "event":
       return "Log";
     case "project":
@@ -885,12 +858,14 @@ export const buildProjectHighlightsFeed = ({
   project,
   highlights = [],
   movieHighlights = [],
+  highlightReads = null,
   viewerEmail,
   isProjectAdmin = false,
 }: {
   project: Pick<Project, "id" | "slug" | "name">;
   highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
+  highlightReads?: Record<string, number> | ReadonlyMap<string, number> | null;
   viewerEmail?: string | null;
   isProjectAdmin?: boolean;
 }): HighlightFeedItem[] => {
@@ -910,7 +885,27 @@ export const buildProjectHighlightsFeed = ({
     if (mapped) items.push(mapped);
   }
 
-  return dedupeAndSortHighlightFeedItems(items);
+  const deduped = dedupeAndSortHighlightFeedItems(items);
+  if (!highlightReads) return deduped;
+
+  const lookupSeenAt = (id: string): number | null => {
+    const val =
+      highlightReads instanceof Map
+        ? highlightReads.get(id)
+        : (highlightReads as Record<string, number>)[id];
+    return typeof val === "number" && Number.isFinite(val) && val > 0
+      ? val
+      : null;
+  };
+
+  return deduped.map((item) => {
+    const seenAt = lookupSeenAt(item.id);
+    return {
+      ...item,
+      seenAt,
+      isSeen: seenAt != null,
+    };
+  });
 };
 
 export const buildMovieHighlightsFromFeed = (
