@@ -45,6 +45,7 @@ import type {
   BoardMessage,
   ChatMessage,
   HighlightFeedItem,
+  Issue,
   ProjectDetail,
   ProjectLiveDelta,
   ProjectSummary,
@@ -136,9 +137,12 @@ import { ProjectMovieModal } from "./components/ProjectMovieModal";
 import {
   OPTIMISTIC_COMMENT_ID_PREFIX,
   applyOptimisticReplyToDetail,
+  applyOptimisticReplyToIssue,
   applyServerReplyToDetail,
   isOptimisticCommentId,
+  reconcileAssignedIssuesWithPendingReplies,
   reconcileDetailWithPendingReplies,
+  reconcileProjectsWithPendingReplies,
   rollbackOptimisticReplyInDetail,
   type IssueScrollToBottomTarget,
   type PendingIssueReply,
@@ -157,6 +161,7 @@ import {
   mergeAssignedIssues,
   pickNextAssignedIssue,
   pushRecentProjectId,
+  syncAssignedIssuesWithIssue,
 } from "./lib/commandPalette";
 import { resolveAppView, type AuthState } from "./lib/workspaceView";
 
@@ -327,6 +332,102 @@ export const App = () => {
   const optimisticReplySeqRef = useRef(0);
   const projectMutationVersionRef = useRef<Map<string, number>>(new Map());
   const projectsMutationVersionRef = useRef(0);
+  const networkSeqRef = useRef(0);
+  const latestAppliedProjectsSeqRef = useRef(0);
+  const latestAppliedDetailSeqRef = useRef<Map<string, number>>(new Map());
+
+  const bumpIssueMutationVersion = useCallback((projectId: string) => {
+    projectMutationVersionRef.current.set(
+      projectId,
+      (projectMutationVersionRef.current.get(projectId) ?? 0) + 1,
+    );
+    projectsMutationVersionRef.current += 1;
+  }, []);
+
+  const adjustProjectUnreadCount = useCallback(
+    (projectId: string, delta: number) => {
+      if (delta === 0) return;
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === projectId
+            ? { ...p, unreadIssuesCount: Math.max(0, p.unreadIssuesCount + delta) }
+            : p,
+        ),
+      );
+    },
+    [],
+  );
+
+  const applyConfirmedIssueUpdate = useCallback(
+    (
+      targetProject: Pick<ProjectSummary, "id" | "slug" | "name" | "status">,
+      serverIssue: Issue,
+      opts?: { readAt?: number; prevIssue?: Issue | null },
+    ) => {
+      const prevAssignedItem =
+        assignedIssuesRef.current.find((item) => item.id === serverIssue.id) ??
+        null;
+      const prevDetailIssue =
+        opts?.prevIssue ??
+        (detailRef.current?.project.id === targetProject.id
+          ? detailRef.current.issues.find((i) => i.id === serverIssue.id)
+          : detailCacheRef.current
+              .get(targetProject.id)
+              ?.detail.issues.find((i) => i.id === serverIssue.id)) ??
+        null;
+      const wasUnread = Boolean(
+        prevAssignedItem?.isUnread || prevDetailIssue?.isUnread,
+      );
+      const syncedIssue: Issue = {
+        ...serverIssue,
+        ...(!serverIssue.authorModel && prevDetailIssue?.authorModel
+          ? { authorModel: prevDetailIssue.authorModel }
+          : {}),
+        ...(!serverIssue.openingTurnUsage && prevDetailIssue?.openingTurnUsage
+          ? { openingTurnUsage: prevDetailIssue.openingTurnUsage }
+          : {}),
+        ...(!serverIssue.usage && prevDetailIssue?.usage
+          ? { usage: prevDetailIssue.usage }
+          : {}),
+        isUnread: false,
+        isNotified: false,
+        notifiedAt: null,
+        notifiedCommentId: null,
+        snoozedUntil: null,
+        lastReadAt: Math.max(
+          prevDetailIssue?.lastReadAt ?? 0,
+          opts?.readAt ?? 0,
+          serverIssue.updatedAt,
+        ),
+      };
+      const applyUpdate = (d: ProjectDetail): ProjectDetail => ({
+        ...d,
+        issues: d.issues.map((i) =>
+          i.id === syncedIssue.id ? syncedIssue : i,
+        ),
+      });
+      setDetail((prev) =>
+        prev && prev.project.id === targetProject.id ? applyUpdate(prev) : prev,
+      );
+      updateCachedProjectDetail(
+        detailCacheRef.current,
+        targetProject.id,
+        applyUpdate,
+      );
+      setAssignedIssues((prev) =>
+        syncAssignedIssuesWithIssue(
+          prev,
+          targetProject,
+          syncedIssue,
+          userEmailRef.current,
+        ),
+      );
+      if (wasUnread) {
+        adjustProjectUnreadCount(targetProject.id, -1);
+      }
+    },
+    [adjustProjectUnreadCount],
+  );
   const [showNewModal, setShowNewModal] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [showCollaboratorsModal, setShowCollaboratorsModal] = useState(false);
@@ -478,25 +579,53 @@ export const App = () => {
   }, [checkAuth, publicMovieToken]);
 
   const loadProjects = useCallback(async () => {
+    const requestSeq = ++networkSeqRef.current;
     const startMutationVersion = projectsMutationVersionRef.current;
     const res = await api.listProjects();
-    if (projectsMutationVersionRef.current !== startMutationVersion) {
+    if (
+      projectsMutationVersionRef.current !== startMutationVersion ||
+      requestSeq < latestAppliedProjectsSeqRef.current
+    ) {
       return;
     }
+    latestAppliedProjectsSeqRef.current = requestSeq;
     const rawAssignedIssues = res.assignedIssues ?? [];
-    const assignedAfterAck = reconcileAssignedIssuesWithPendingAcknowledges(
+    const assignedAfterReply = reconcileAssignedIssuesWithPendingReplies(
       rawAssignedIssues,
+      pendingRepliesRef.current.values(),
+    );
+    const projectsAfterReply = reconcileProjectsWithPendingReplies(
+      res.projects,
+      rawAssignedIssues,
+      pendingRepliesRef.current.values(),
+    );
+    const assignedAfterAck = reconcileAssignedIssuesWithPendingAcknowledges(
+      assignedAfterReply,
       pendingAcknowledgesRef.current.values(),
     );
     const projectsAfterAck = reconcileProjectsWithPendingAcknowledges(
-      res.projects,
-      rawAssignedIssues,
+      projectsAfterReply,
+      assignedAfterReply,
       pendingAcknowledgesRef.current.values(),
     );
-    const nextAssignedIssues = reconcileAssignedIssuesWithPendingSnoozes(
+    let nextAssignedIssues = reconcileAssignedIssuesWithPendingSnoozes(
       assignedAfterAck,
       pendingSnoozesRef.current.values(),
     );
+    if (userEmailRef.current) {
+      for (const [projId, appliedDetailSeq] of latestAppliedDetailSeqRef.current.entries()) {
+        if (appliedDetailSeq > requestSeq) {
+          const cached = detailCacheRef.current.get(projId)?.detail;
+          if (cached) {
+            nextAssignedIssues = mergeAssignedIssues(
+              nextAssignedIssues,
+              cached,
+              userEmailRef.current,
+            );
+          }
+        }
+      }
+    }
     const nextProjects = reconcileProjectsWithPendingSnoozes(
       projectsAfterAck,
       assignedAfterAck,
@@ -712,15 +841,19 @@ export const App = () => {
 
   const loadDetail = useCallback(
     async (id: string, _syncDraftIfClean = false) => {
+      const requestSeq = ++networkSeqRef.current;
       const startMutationVersion =
         projectMutationVersionRef.current.get(id) ?? 0;
+      const startProjectsMutationVersion = projectsMutationVersionRef.current;
       const rawData = await api.getProject(id);
       if (
         (projectMutationVersionRef.current.get(id) ?? 0) !==
-        startMutationVersion
+          startMutationVersion ||
+        requestSeq < (latestAppliedDetailSeqRef.current.get(id) ?? 0)
       ) {
         return;
       }
+      latestAppliedDetailSeqRef.current.set(id, requestSeq);
       const data = reconcileDetailWithPendingSnoozes(
         reconcileDetailWithPendingAcknowledges(
           reconcileDetailWithPendingReplies(
@@ -733,6 +866,15 @@ export const App = () => {
         pendingSnoozesRef.current.values(),
       );
       detailCacheRef.current.set(id, { detail: data, fetchedAt: Date.now() });
+      if (
+        userEmailRef.current &&
+        projectsMutationVersionRef.current === startProjectsMutationVersion &&
+        requestSeq >= latestAppliedProjectsSeqRef.current
+      ) {
+        setAssignedIssues((prev) =>
+          mergeAssignedIssues(prev, data, userEmailRef.current),
+        );
+      }
       if (selectedIdRef.current && selectedIdRef.current !== id) {
         return;
       }
@@ -2641,6 +2783,7 @@ export const App = () => {
     try {
       await api.deleteProject(project.id, deleteConfirmName.trim());
       detailCacheRef.current.delete(project.id);
+      latestAppliedDetailSeqRef.current.delete(project.id);
       setShowDeleteModal(false);
       setDeleteConfirmName("");
       setDetail(null);
@@ -2738,6 +2881,8 @@ export const App = () => {
       });
     } else if (nextTab === "shared") {
       void loadSharedFiles();
+    } else {
+      void loadProjects().catch(() => {});
     }
   };
 
@@ -3102,6 +3247,8 @@ export const App = () => {
     pendingSnoozesRef.current.clear();
     projectMutationVersionRef.current.clear();
     projectsMutationVersionRef.current += 1;
+    latestAppliedProjectsSeqRef.current = 0;
+    latestAppliedDetailSeqRef.current.clear();
     setAuthState("anon");
     setUserEmail(null);
     setProjects([]);
@@ -4548,6 +4695,13 @@ export const App = () => {
                       .get(projectId)
                       ?.detail.issues.find((i) => i.id === issueId) ??
                     null;
+                  const prevAssignedItem =
+                    assignedIssuesRef.current.find(
+                      (item) => item.id === issueId,
+                    ) ?? null;
+                  const wasUnread = Boolean(
+                    prevAssignedItem?.isUnread || targetIssue?.isUnread,
+                  );
 
                   const pendingReply: PendingIssueReply = {
                     projectId,
@@ -4577,11 +4731,23 @@ export const App = () => {
                           updatedAt: targetIssue.updatedAt,
                           isUnread: targetIssue.isUnread,
                           lastReadAt: targetIssue.lastReadAt,
+                          isNotified: targetIssue.isNotified,
+                          notifiedAt: targetIssue.notifiedAt,
+                          notifiedCommentId: targetIssue.notifiedCommentId,
+                          snoozedUntil: targetIssue.snoozedUntil,
                         }
                       : null,
                   };
 
+                  const optimisticTarget = targetIssue
+                    ? applyOptimisticReplyToIssue(targetIssue, pendingReply)
+                    : null;
+                  pendingReply.leavesUserQueue = optimisticTarget
+                    ? !isInUserQueue(optimisticTarget, userEmail)
+                    : reassign;
+
                   pendingRepliesRef.current.set(optimisticId, pendingReply);
+                  bumpIssueMutationVersion(projectId);
                   setDetail((prev) =>
                     prev
                       ? applyOptimisticReplyToDetail(prev, pendingReply)
@@ -4593,6 +4759,23 @@ export const App = () => {
                     (cached) =>
                       applyOptimisticReplyToDetail(cached, pendingReply),
                   );
+                  if (optimisticTarget) {
+                    setAssignedIssues((prev) =>
+                      syncAssignedIssuesWithIssue(
+                        prev,
+                        project,
+                        optimisticTarget,
+                        userEmail,
+                      ),
+                    );
+                  } else if (pendingReply.leavesUserQueue) {
+                    setAssignedIssues((prev) =>
+                      prev.filter((item) => item.id !== issueId),
+                    );
+                  }
+                  if (wasUnread) {
+                    adjustProjectUnreadCount(projectId, -1);
+                  }
 
                   try {
                     const res = await api.commentIssue(projectId, issueId, {
@@ -4601,19 +4784,17 @@ export const App = () => {
                       ...(wakeClaire !== undefined ? { wakeClaire } : {}),
                     });
                     pendingRepliesRef.current.delete(optimisticId);
-                    projectMutationVersionRef.current.set(
-                      projectId,
-                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
-                        1,
-                    );
+                    bumpIssueMutationVersion(projectId);
                     const remainingPending = Array.from(
                       pendingRepliesRef.current.values(),
                     );
+                    const commentCreatedAt =
+                      res.comment?.createdAt ?? Date.now();
                     const serverInput = {
                       projectId,
                       issueId,
                       serverIssue: res.issue,
-                      commentCreatedAt: res.comment?.createdAt ?? Date.now(),
+                      commentCreatedAt,
                       remainingPending,
                     };
                     setDetail((prev) =>
@@ -4624,14 +4805,37 @@ export const App = () => {
                       projectId,
                       (cached) => applyServerReplyToDetail(cached, serverInput),
                     );
+                    const confirmedIssue: Issue = {
+                      ...res.issue,
+                      isUnread: false,
+                      isNotified: false,
+                      notifiedAt: null,
+                      notifiedCommentId: null,
+                      snoozedUntil: null,
+                      lastReadAt: Math.max(
+                        targetIssue?.lastReadAt ?? 0,
+                        commentCreatedAt,
+                        res.issue.updatedAt,
+                      ),
+                    };
+                    setAssignedIssues((prev) =>
+                      reconcileAssignedIssuesWithPendingReplies(
+                        syncAssignedIssuesWithIssue(
+                          prev,
+                          project,
+                          confirmedIssue,
+                          userEmail,
+                        ),
+                        remainingPending,
+                      ),
+                    );
                     void loadDetail(projectId, false).catch(() => {});
                     void loadProjects().catch(() => {});
                   } catch (err) {
                     pendingRepliesRef.current.delete(optimisticId);
-                    projectMutationVersionRef.current.set(
-                      projectId,
-                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
-                        1,
+                    bumpIssueMutationVersion(projectId);
+                    const remainingPending = Array.from(
+                      pendingRepliesRef.current.values(),
                     );
                     setDetail((prev) =>
                       prev
@@ -4644,43 +4848,40 @@ export const App = () => {
                       (cached) =>
                         rollbackOptimisticReplyInDetail(cached, pendingReply),
                     );
+                    if (prevAssignedItem) {
+                      setAssignedIssues((prev) => {
+                        const restored = prev.some(
+                          (item) => item.id === prevAssignedItem.id,
+                        )
+                          ? prev
+                          : [prevAssignedItem, ...prev];
+                        return reconcileAssignedIssuesWithPendingReplies(
+                          restored,
+                          remainingPending,
+                        );
+                      });
+                    }
+                    if (wasUnread) {
+                      adjustProjectUnreadCount(projectId, 1);
+                    }
                     flash(
                       err instanceof Error ? err.message : "Failed to send reply",
                     );
                     void loadDetail(projectId, false).catch(() => {});
+                    void loadProjects().catch(() => {});
                     throw err;
                   }
                 }}
                 onCloseIssue={async (issueId, summary) => {
                   const projectId = project.id;
+                  const prevDetailIssue =
+                    activeDetail.issues.find((i) => i.id === issueId) ?? null;
                   try {
                     const res = await api.closeIssue(projectId, issueId, summary);
-                    projectMutationVersionRef.current.set(
-                      projectId,
-                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
-                        1,
-                    );
-                    const applyUpdate = (d: ProjectDetail): ProjectDetail => ({
-                      ...d,
-                      issues: d.issues.map((i) =>
-                        i.id === res.issue.id
-                          ? {
-                              ...res.issue,
-                              isUnread: false,
-                              lastReadAt: Math.max(
-                                i.lastReadAt ?? 0,
-                                res.issue.updatedAt,
-                              ),
-                            }
-                          : i,
-                      ),
+                    bumpIssueMutationVersion(projectId);
+                    applyConfirmedIssueUpdate(project, res.issue, {
+                      prevIssue: prevDetailIssue,
                     });
-                    setDetail((prev) => (prev ? applyUpdate(prev) : prev));
-                    updateCachedProjectDetail(
-                      detailCacheRef.current,
-                      projectId,
-                      applyUpdate,
-                    );
                     flash(`Closed #${res.issue.number}`);
                     void loadDetail(projectId, false).catch(() => {});
                     void loadProjects().catch(() => {});
@@ -4695,34 +4896,14 @@ export const App = () => {
                 }}
                 onReopenIssue={async (issueId) => {
                   const projectId = project.id;
+                  const prevDetailIssue =
+                    activeDetail.issues.find((i) => i.id === issueId) ?? null;
                   try {
                     const res = await api.reopenIssue(projectId, issueId);
-                    projectMutationVersionRef.current.set(
-                      projectId,
-                      (projectMutationVersionRef.current.get(projectId) ?? 0) +
-                        1,
-                    );
-                    const applyUpdate = (d: ProjectDetail): ProjectDetail => ({
-                      ...d,
-                      issues: d.issues.map((i) =>
-                        i.id === res.issue.id
-                          ? {
-                              ...res.issue,
-                              isUnread: false,
-                              lastReadAt: Math.max(
-                                i.lastReadAt ?? 0,
-                                res.issue.updatedAt,
-                              ),
-                            }
-                          : i,
-                      ),
+                    bumpIssueMutationVersion(projectId);
+                    applyConfirmedIssueUpdate(project, res.issue, {
+                      prevIssue: prevDetailIssue,
                     });
-                    setDetail((prev) => (prev ? applyUpdate(prev) : prev));
-                    updateCachedProjectDetail(
-                      detailCacheRef.current,
-                      projectId,
-                      applyUpdate,
-                    );
                     flash(`Reopened #${res.issue.number}`);
                     void loadDetail(projectId, false).catch(() => {});
                     void loadProjects().catch(() => {});
@@ -4747,8 +4928,20 @@ export const App = () => {
                   handleUnsnoozeIssue(project.id, issueId)
                 }
                 onMarkAllRead={handleMarkAllIssuesRead}
-                onVaultRequestCompleted={async (message) => {
-                  await loadDetail(project.id, false);
+                onVaultRequestCompleted={async ({ message, updatedIssue }) => {
+                  const projectId = project.id;
+                  bumpIssueMutationVersion(projectId);
+                  if (updatedIssue) {
+                    const prevDetailIssue =
+                      activeDetail.issues.find(
+                        (i) => i.id === updatedIssue.id,
+                      ) ?? null;
+                    applyConfirmedIssueUpdate(project, updatedIssue, {
+                      prevIssue: prevDetailIssue,
+                    });
+                  }
+                  void loadProjects().catch(() => {});
+                  await loadDetail(projectId, false);
                   flash(message);
                 }}
                 onTriggerKill={isProjectAdmin ? openDeleteModal : undefined}

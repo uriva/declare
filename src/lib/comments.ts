@@ -1,9 +1,11 @@
 import type {
+  AssignedIssueSummary,
   Issue,
   IssueAction,
   IssueComment,
   IssueVaultRequest,
   ProjectDetail,
+  ProjectSummary,
   TurnUsageBrief,
 } from "../types";
 import { isAgentAuthor } from "./format";
@@ -338,6 +340,10 @@ export interface OptimisticReplyRollback {
   updatedAt: Issue["updatedAt"];
   isUnread: Issue["isUnread"];
   lastReadAt: Issue["lastReadAt"];
+  isNotified?: Issue["isNotified"];
+  notifiedAt?: Issue["notifiedAt"];
+  notifiedCommentId?: Issue["notifiedCommentId"];
+  snoozedUntil?: Issue["snoozedUntil"];
 }
 
 export interface PendingIssueReply {
@@ -345,6 +351,7 @@ export interface PendingIssueReply {
   issueId: string;
   comment: IssueComment;
   reassignToClaire: boolean;
+  leavesUserQueue?: boolean;
   baseCommentCount: number;
   rollback: OptimisticReplyRollback | null;
 }
@@ -395,6 +402,7 @@ export const applyOptimisticReplyToIssue = (
     isNotified: false,
     notifiedAt: null,
     notifiedCommentId: null,
+    snoozedUntil: null,
     lastReadAt: Math.max(
       issue.lastReadAt ?? 0,
       issue.updatedAt,
@@ -517,6 +525,7 @@ export const applyServerReplyToDetail = (
         isNotified: false,
         notifiedAt: null,
         notifiedCommentId: null,
+        snoozedUntil: null,
         lastReadAt: Math.max(
           prevIssue.lastReadAt ?? 0,
           input.commentCreatedAt,
@@ -557,6 +566,18 @@ export const rollbackOptimisticReplyInDetail = (
         updatedAt: pending.rollback.updatedAt,
         isUnread: pending.rollback.isUnread,
         lastReadAt: pending.rollback.lastReadAt,
+        ...(pending.rollback.isNotified !== undefined
+          ? { isNotified: pending.rollback.isNotified }
+          : {}),
+        ...(pending.rollback.notifiedAt !== undefined
+          ? { notifiedAt: pending.rollback.notifiedAt }
+          : {}),
+        ...(pending.rollback.notifiedCommentId !== undefined
+          ? { notifiedCommentId: pending.rollback.notifiedCommentId }
+          : {}),
+        ...(pending.rollback.snoozedUntil !== undefined
+          ? { snoozedUntil: pending.rollback.snoozedUntil }
+          : {}),
         comments: nextComments,
       };
     }
@@ -566,3 +587,102 @@ export const rollbackOptimisticReplyInDetail = (
       comments: nextComments,
     };
   });
+
+const indexPendingRepliesByIssue = (
+  pendingReplies: Iterable<PendingIssueReply>,
+): Map<string, { leavesQueue: boolean; latestCreatedAt: number }> => {
+  const byIssue = new Map<
+    string,
+    { leavesQueue: boolean; latestCreatedAt: number }
+  >();
+  for (const pending of pendingReplies) {
+    const leaves = Boolean(pending.reassignToClaire || pending.leavesUserQueue);
+    const prev = byIssue.get(pending.issueId);
+    if (!prev) {
+      byIssue.set(pending.issueId, {
+        leavesQueue: leaves,
+        latestCreatedAt: pending.comment.createdAt,
+      });
+    } else {
+      byIssue.set(pending.issueId, {
+        leavesQueue: prev.leavesQueue || leaves,
+        latestCreatedAt: Math.max(prev.latestCreatedAt, pending.comment.createdAt),
+      });
+    }
+  }
+  return byIssue;
+};
+
+export const reconcileAssignedIssuesWithPendingReplies = (
+  assignedIssues: AssignedIssueSummary[],
+  pendingReplies: Iterable<PendingIssueReply>,
+): AssignedIssueSummary[] => {
+  const byIssue = indexPendingRepliesByIssue(pendingReplies);
+  if (byIssue.size === 0) return assignedIssues;
+
+  let changed = false;
+  const next: AssignedIssueSummary[] = [];
+  for (const item of assignedIssues) {
+    const pending = byIssue.get(item.id);
+    if (!pending) {
+      next.push(item);
+      continue;
+    }
+    if (pending.leavesQueue) {
+      changed = true;
+      continue;
+    }
+    const nextUpdatedAt = Math.max(item.updatedAt, pending.latestCreatedAt);
+    if (
+      item.isUnread ||
+      item.isNotified ||
+      item.notifiedAt != null ||
+      item.notifiedCommentId != null ||
+      item.snoozedUntil != null ||
+      item.updatedAt !== nextUpdatedAt
+    ) {
+      changed = true;
+      next.push({
+        ...item,
+        updatedAt: nextUpdatedAt,
+        isUnread: false,
+        isNotified: false,
+        notifiedAt: null,
+        notifiedCommentId: null,
+        snoozedUntil: null,
+      });
+    } else {
+      next.push(item);
+    }
+  }
+  return changed ? next : assignedIssues;
+};
+
+export const reconcileProjectsWithPendingReplies = (
+  projects: ProjectSummary[],
+  rawAssignedIssues: AssignedIssueSummary[],
+  pendingReplies: Iterable<PendingIssueReply>,
+): ProjectSummary[] => {
+  const byIssue = indexPendingRepliesByIssue(pendingReplies);
+  if (byIssue.size === 0) return projects;
+
+  const suppressedUnreadByProject = new Map<string, number>();
+  for (const item of rawAssignedIssues) {
+    if (!item.isUnread) continue;
+    if (!byIssue.has(item.id)) continue;
+    suppressedUnreadByProject.set(
+      item.projectId,
+      (suppressedUnreadByProject.get(item.projectId) ?? 0) + 1,
+    );
+  }
+  if (suppressedUnreadByProject.size === 0) return projects;
+
+  return projects.map((p) => {
+    const delta = suppressedUnreadByProject.get(p.id) ?? 0;
+    if (delta <= 0) return p;
+    return {
+      ...p,
+      unreadIssuesCount: Math.max(0, p.unreadIssuesCount - delta),
+    };
+  });
+};

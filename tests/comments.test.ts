@@ -11,13 +11,21 @@ import {
   isOptimisticCommentId,
   matchesScrollToBottomTarget,
   partitionComments,
+  reconcileAssignedIssuesWithPendingReplies,
   reconcileDetailWithPendingReplies,
+  reconcileProjectsWithPendingReplies,
   resolveVisibleNewDivider,
   rollbackOptimisticReplyInDetail,
   shouldScrollIssueToBottom,
   type PendingIssueReply,
 } from "../src/lib/comments";
-import type { Issue, IssueComment, ProjectDetail } from "../src/types";
+import type {
+  AssignedIssueSummary,
+  Issue,
+  IssueComment,
+  ProjectDetail,
+  ProjectSummary,
+} from "../src/types";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 const SKILL_MD = readFileSync(
@@ -901,5 +909,137 @@ describe("optimistic issue replies", () => {
     ]);
     expect(partialRollback.issues[0].updatedAt).toBe(5000);
     expect(partialRollback.issues[0].assigneeType).toBe("bot");
+  });
+
+  it("reconcileAssignedIssuesWithPendingReplies drops reassigned or notified-bot issues and marks kept issues read", () => {
+    const assignedA: AssignedIssueSummary = {
+      id: "iss_1",
+      projectId: "prj_1",
+      projectSlug: "project",
+      projectName: "Project",
+      number: 1,
+      title: "Human assigned issue",
+      kind: "goal_blocker",
+      createdAt: 1000,
+      updatedAt: 1500,
+      isUnread: true,
+    };
+    const notifiedBot: AssignedIssueSummary = {
+      id: "iss_2",
+      projectId: "prj_1",
+      projectSlug: "project",
+      projectName: "Project",
+      number: 2,
+      title: "Notified bot issue",
+      kind: "goal_blocker",
+      createdAt: 1000,
+      updatedAt: 1600,
+      isUnread: true,
+      isNotified: true,
+      notifiedAt: 1600,
+      notifiedCommentId: "cmt_bot",
+    };
+    const keptHuman: AssignedIssueSummary = {
+      id: "iss_3",
+      projectId: "prj_2",
+      projectSlug: "other",
+      projectName: "Other",
+      number: 3,
+      title: "Keep assigned to human",
+      kind: "goal_blocker",
+      createdAt: 1000,
+      updatedAt: 1700,
+      isUnread: true,
+      isNotified: true,
+      notifiedAt: 1700,
+      notifiedCommentId: "cmt_keep",
+    };
+    const untouched: AssignedIssueSummary = {
+      id: "iss_4",
+      projectId: "prj_2",
+      projectSlug: "other",
+      projectName: "Other",
+      number: 4,
+      title: "Untouched issue",
+      kind: "goal_blocker",
+      createdAt: 1000,
+      updatedAt: 1800,
+      isUnread: true,
+    };
+
+    const rawAssigned = [assignedA, notifiedBot, keptHuman, untouched];
+    const pendingReplies: PendingIssueReply[] = [
+      makePending({
+        projectId: "prj_1",
+        issueId: "iss_1",
+        reassignToClaire: true,
+        leavesUserQueue: true,
+      }),
+      makePending({
+        projectId: "prj_1",
+        issueId: "iss_2",
+        reassignToClaire: false,
+        leavesUserQueue: true,
+        comment: makeServerComment(
+          `${OPTIMISTIC_COMMENT_ID_PREFIX}2_2100`,
+          "owner@example.com",
+          "Got it",
+          2100,
+        ),
+      }),
+      makePending({
+        projectId: "prj_2",
+        issueId: "iss_3",
+        reassignToClaire: false,
+        leavesUserQueue: false,
+        comment: makeServerComment(
+          `${OPTIMISTIC_COMMENT_ID_PREFIX}3_2200`,
+          "owner@example.com",
+          "Still checking",
+          2200,
+        ),
+      }),
+    ];
+
+    const reconciled = reconcileAssignedIssuesWithPendingReplies(
+      rawAssigned,
+      pendingReplies,
+    );
+    expect(reconciled.map((i) => i.id)).toEqual(["iss_3", "iss_4"]);
+    expect(reconciled[0]).toMatchObject({
+      id: "iss_3",
+      updatedAt: 2200,
+      isUnread: false,
+      isNotified: false,
+      notifiedAt: null,
+      notifiedCommentId: null,
+      snoozedUntil: null,
+    });
+    expect(reconciled[1]).toBe(untouched);
+
+    const projects: ProjectSummary[] = [
+      {
+        ...makeDetail(makeIssue(), "prj_1").project,
+        latestVersion: 1,
+        openIssuesCount: 2,
+        humanIssuesCount: 1,
+        unreadIssuesCount: 2,
+        viewerRole: "admin",
+      },
+      {
+        ...makeDetail(makeIssue(), "prj_2").project,
+        latestVersion: 1,
+        openIssuesCount: 2,
+        humanIssuesCount: 2,
+        unreadIssuesCount: 2,
+        viewerRole: "admin",
+      },
+    ];
+    const reconciledProjects = reconcileProjectsWithPendingReplies(
+      projects,
+      rawAssigned,
+      pendingReplies,
+    );
+    expect(reconciledProjects.map((p) => p.unreadIssuesCount)).toEqual([0, 1]);
   });
 });

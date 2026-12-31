@@ -117,7 +117,10 @@ interface IssuesTabProps {
   ) => Promise<void>;
   onCloseIssue?: (issueId: string, summary?: string) => Promise<void>;
   onReopenIssue?: (issueId: string) => Promise<void>;
-  onVaultRequestCompleted?: (message: string) => Promise<void> | void;
+  onVaultRequestCompleted?: (result: {
+    message: string;
+    updatedIssue?: Issue;
+  }) => Promise<void> | void;
   onMarkRead: (issueId: string) => void;
   onMarkUnread: (issueId: string) => void;
   onAcknowledge?: (issueId: string) => void;
@@ -2203,7 +2206,7 @@ export const IssuesTab = ({
                           onCompleted={async (res) => {
                             preserveVisibleHistory();
                             pendingScrollToBottomRef.current = true;
-                            await onVaultRequestCompleted?.(res.message);
+                            await onVaultRequestCompleted?.(res);
                           }}
                         />
                       )}

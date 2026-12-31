@@ -11,6 +11,7 @@ import {
   scoreNextIssueCommand,
   scoreProjectMatch,
   stepEnabledOptionIndex,
+  syncAssignedIssuesWithIssue,
 } from "../src/lib/commandPalette";
 import type { AssignedIssueSummary, Issue, ProjectSummary } from "../src/types";
 
@@ -363,6 +364,90 @@ describe("mergeAssignedIssues", () => {
     );
 
     expect(merged).toEqual([otherB]);
+  });
+});
+
+describe("syncAssignedIssuesWithIssue", () => {
+  const pA = makeProject("pA", "alpha");
+  const pB = makeProject("pB", "beta");
+
+  it("immediately removes an issue reassigned to Claire or closed while keeping other issues", () => {
+    const issueA1 = makeAssignedIssue(pA, 1, { isUnread: false });
+    const issueB4 = makeAssignedIssue(pB, 4, { isUnread: true });
+
+    const afterReassign = syncAssignedIssuesWithIssue(
+      [issueA1, issueB4],
+      pA,
+      makeIssue(pA.id, 1, {
+        assigneeType: "bot",
+        assigneeLabel: "claire",
+        isNotified: false,
+        isUnread: false,
+      }),
+      "owner@example.com",
+    );
+    expect(afterReassign).toEqual([issueB4]);
+
+    const afterClose = syncAssignedIssuesWithIssue(
+      [issueA1, issueB4],
+      pA,
+      makeIssue(pA.id, 1, { status: "closed", isUnread: false }),
+      "owner@example.com",
+    );
+    expect(afterClose).toEqual([issueB4]);
+
+    // Removing an already-absent issue preserves array identity
+    expect(
+      syncAssignedIssuesWithIssue(
+        [issueB4],
+        pA,
+        makeIssue(pA.id, 1, { assigneeType: "bot", assigneeLabel: "claire" }),
+        "owner@example.com",
+      ),
+    ).toBeDefined();
+    const list = [issueB4];
+    expect(
+      syncAssignedIssuesWithIssue(
+        list,
+        pA,
+        makeIssue(pA.id, 1, { assigneeType: "bot", assigneeLabel: "claire" }),
+        "owner@example.com",
+      ),
+    ).toBe(list);
+  });
+
+  it("updates in place when staying in queue and inserts when reopened to the viewer", () => {
+    const issueA1 = makeAssignedIssue(pA, 1, { isUnread: true, updatedAt: 1000 });
+    const issueB4 = makeAssignedIssue(pB, 4, { isUnread: true });
+
+    const updated = syncAssignedIssuesWithIssue(
+      [issueA1, issueB4],
+      pA,
+      makeIssue(pA.id, 1, {
+        assigneeType: "human",
+        assigneeLabel: "owner@example.com",
+        isUnread: false,
+        updatedAt: 5000,
+      }),
+      "owner@example.com",
+    );
+    expect(updated.map((i) => ({ id: i.id, isUnread: i.isUnread, updatedAt: i.updatedAt }))).toEqual([
+      { id: issueA1.id, isUnread: false, updatedAt: 5000 },
+      { id: issueB4.id, isUnread: true, updatedAt: issueB4.updatedAt },
+    ]);
+
+    const reopened = syncAssignedIssuesWithIssue(
+      [issueB4],
+      pA,
+      makeIssue(pA.id, 2, {
+        status: "open",
+        assigneeType: "human",
+        assigneeLabel: "owner@example.com",
+        isUnread: false,
+      }),
+      "owner@example.com",
+    );
+    expect(reopened.map((i) => i.id)).toEqual([`${pA.id}-iss-2`, issueB4.id]);
   });
 });
 

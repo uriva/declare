@@ -246,6 +246,58 @@ export const scoreAllAssignedIssuesCommand = (rawQuery: string): number =>
     rawQuery,
   );
 
+export const toAssignedIssueSummary = (
+  project: Pick<Project, "id" | "slug" | "name">,
+  issue: Issue,
+): AssignedIssueSummary => ({
+  id: issue.id,
+  projectId: project.id,
+  projectSlug: project.slug,
+  projectName: project.name,
+  number: issue.number,
+  title: issue.title,
+  kind: issue.kind,
+  tagLabel: issue.tagLabel ?? null,
+  tagColor: issue.tagColor ?? null,
+  docExcerpt: issue.docExcerpt ?? null,
+  createdAt: issue.createdAt,
+  updatedAt: issue.updatedAt,
+  isUnread: Boolean(issue.isUnread),
+  isNotified: Boolean(issue.isNotified),
+  notifiedAt: issue.notifiedAt ?? null,
+  notifiedCommentId: issue.notifiedCommentId ?? null,
+});
+
+/**
+ * Updates the cross-project assigned-issues list synchronously for a single
+ * mutated issue (e.g. reply, close, reopen, or vault update) so returning to
+ * "My issues" never flashes stale entries while `/api/projects` revalidates.
+ */
+export const syncAssignedIssuesWithIssue = (
+  assignedIssues: AssignedIssueSummary[],
+  project: Pick<Project, "id" | "slug" | "name" | "status">,
+  issue: Issue,
+  viewerEmail?: string | null,
+  now = Date.now(),
+): AssignedIssueSummary[] => {
+  const shouldInclude =
+    project.status !== "killed" && isInUserQueue(issue, viewerEmail, now);
+  const existingIdx = assignedIssues.findIndex((item) => item.id === issue.id);
+
+  if (!shouldInclude) {
+    if (existingIdx === -1) return assignedIssues;
+    return assignedIssues.filter((item) => item.id !== issue.id);
+  }
+
+  const summary = toAssignedIssueSummary(project, issue);
+  if (existingIdx === -1) {
+    return [summary, ...assignedIssues];
+  }
+  const next = assignedIssues.slice();
+  next[existingIdx] = summary;
+  return next;
+};
+
 /**
  * Overlays live issues from the currently loaded project onto the cross-project
  * assigned-issues list so optimistic read/unread/reply updates are reflected immediately.
@@ -268,24 +320,7 @@ export const mergeAssignedIssues = (
 
   const currentProjectAssigned: AssignedIssueSummary[] = issues
     .filter((issue) => isInUserQueue(issue, viewerEmail))
-    .map((issue) => ({
-      id: issue.id,
-      projectId: project.id,
-      projectSlug: project.slug,
-      projectName: project.name,
-      number: issue.number,
-      title: issue.title,
-      kind: issue.kind,
-      tagLabel: issue.tagLabel ?? null,
-      tagColor: issue.tagColor ?? null,
-      docExcerpt: issue.docExcerpt ?? null,
-      createdAt: issue.createdAt,
-      updatedAt: issue.updatedAt,
-      isUnread: Boolean(issue.isUnread),
-      isNotified: Boolean(issue.isNotified),
-      notifiedAt: issue.notifiedAt ?? null,
-      notifiedCommentId: issue.notifiedCommentId ?? null,
-    }));
+    .map((issue) => toAssignedIssueSummary(project, issue));
 
   return [...currentProjectAssigned, ...others];
 };

@@ -185,7 +185,6 @@ import {
   acknowledgeIssueNotification,
   addIssueComment,
   appendEvent,
-  clearIssueNotificationForUser,
   closeIssueByHuman,
   reopenIssueByHuman,
   snoozeIssueForUser,
@@ -3833,19 +3832,7 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
     reassignLabel,
   });
 
-  await Promise.all([
-    markIssueRead(c.env.DB, {
-      userEmail: actorEmail,
-      projectId: project.id,
-      issueId: res.issue.id,
-      readAt: res.comment.createdAt,
-    }),
-    clearIssueNotificationForUser(c.env.DB, {
-      issueId: res.issue.id,
-      userEmail: actorEmail,
-    }),
-    recordUserPresence(c.env.DB, actorEmail),
-  ]);
+  await recordUserPresence(c.env.DB, actorEmail);
 
   if (
     res.issue.assigneeType === "human" &&

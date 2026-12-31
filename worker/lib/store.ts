@@ -2291,27 +2291,6 @@ export const addIssueComment = async (
   const commentModel = input.model?.trim() ? input.model.trim().slice(0, 120) : null;
   const commentTurnId = input.turnId?.trim() ? input.turnId.trim().slice(0, 80) : null;
 
-  await db
-    .prepare(
-      `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, proposed_doc_edit, actions_json, created_at, vault_requests_json, model, turn_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      id,
-      input.issueId,
-      input.projectId,
-      input.author,
-      input.body.trim(),
-      input.receipt?.trim() || null,
-      commentProposedDocEdit,
-      commentActionsJson,
-      now,
-      commentVaultRequestsJson,
-      commentModel,
-      commentTurnId,
-    )
-    .run();
-
   const hasValidWait =
     input.waitHours != null &&
     Number.isFinite(input.waitHours) &&
@@ -2373,34 +2352,91 @@ export const addIssueComment = async (
     nextTagColor = sanitizeTagColor(input.tagColor);
   }
 
-  await db
-    .prepare(
-      `UPDATE issues
-       SET assignee_type = ?, assignee_label = ?, next_wake_at = ?, tag_label = ?, tag_color = ?, updated_at = ?
-       WHERE id = ?`,
-    )
-    .bind(
-      nextAssigneeType,
-      nextAssigneeLabel,
-      nextWakeAt,
-      nextTagLabel,
-      nextTagColor,
-      now,
-      input.issueId,
-    )
-    .run();
+  const writeStmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO issue_comments (id, issue_id, project_id, author, body, receipt, proposed_doc_edit, actions_json, created_at, vault_requests_json, model, turn_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        input.issueId,
+        input.projectId,
+        input.author,
+        input.body.trim(),
+        input.receipt?.trim() || null,
+        commentProposedDocEdit,
+        commentActionsJson,
+        now,
+        commentVaultRequestsJson,
+        commentModel,
+        commentTurnId,
+      ),
+    db
+      .prepare(
+        `UPDATE issues
+         SET assignee_type = ?, assignee_label = ?, next_wake_at = ?, tag_label = ?, tag_color = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        nextAssigneeType,
+        nextAssigneeLabel,
+        nextWakeAt,
+        nextTagLabel,
+        nextTagColor,
+        now,
+        input.issueId,
+      ),
+  ];
+
+  const clearedNotifEmails = new Set<string>();
+  const addClearNotification = (email: string) => {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized || clearedNotifEmails.has(normalized)) return;
+    clearedNotifEmails.add(normalized);
+    writeStmts.push(
+      db
+        .prepare(
+          "DELETE FROM issue_notifications WHERE user_email = ? AND issue_id = ?",
+        )
+        .bind(normalized, input.issueId),
+    );
+  };
 
   if (nextAssigneeType === "human" && nextAssigneeLabel.includes("@")) {
-    await clearIssueNotificationForUser(db, {
-      issueId: input.issueId,
-      userEmail: nextAssigneeLabel,
-    });
+    addClearNotification(nextAssigneeLabel);
   }
   if (input.author.includes("@")) {
-    await clearIssueSnoozeForUser(db, {
-      issueId: input.issueId,
-      userEmail: input.author,
-    });
+    const normalizedAuthor = input.author.trim().toLowerCase();
+    const readAt = Math.max(now, existing.updatedAt);
+    addClearNotification(normalizedAuthor);
+    writeStmts.push(
+      db
+        .prepare(
+          "DELETE FROM issue_snoozes WHERE user_email = ? AND issue_id = ?",
+        )
+        .bind(normalizedAuthor, input.issueId),
+      db
+        .prepare(
+          `INSERT INTO issue_reads (user_email, issue_id, project_id, last_read_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_email, issue_id) DO UPDATE SET last_read_at = MAX(issue_reads.last_read_at, excluded.last_read_at)`,
+        )
+        .bind(normalizedAuthor, input.issueId, input.projectId, readAt),
+      db
+        .prepare(
+          "DELETE FROM pending_issue_emails WHERE user_email = ? AND issue_id = ?",
+        )
+        .bind(normalizedAuthor, input.issueId),
+    );
+  }
+
+  if (typeof db.batch === "function") {
+    await db.batch(writeStmts);
+  } else {
+    for (const stmt of writeStmts) {
+      await stmt.run();
+    }
   }
 
   const wakeSuffix =

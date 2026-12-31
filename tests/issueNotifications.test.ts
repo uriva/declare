@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { isAllowedForHumanToken } from "../worker/lib/controlPlane";
 import {
   acknowledgeIssueNotification,
+  addIssueComment,
   notifyIssueUser,
   resolveNotificationTargetEmail,
 } from "../worker/lib/store";
@@ -474,5 +475,104 @@ describe("issue notifications and acknowledge flow", () => {
         hasDraftOrUpload: false,
       }),
     ).toBe(true);
+  });
+
+  it("batches comment insert, reassignment, notification clear, snooze clear, and read mark atomically for human replies", async () => {
+    const batchedSqls: string[][] = [];
+    const notifications = new Set<string>(["owner@example.com::iss_13"]);
+    const snoozes = new Set<string>(["owner@example.com::iss_13"]);
+    const reads = new Map<string, number>();
+    const pendingEmails = new Set<string>(["owner@example.com::iss_13"]);
+    const issueRow = {
+      id: "iss_13",
+      project_id: "prj_1",
+      number: 13,
+      title: "Needs review",
+      body: "Please check",
+      kind: "goal_blocker",
+      tag_label: null,
+      tag_color: null,
+      status: "open",
+      assignee_type: "human",
+      assignee_label: "owner@example.com",
+      worker_bot_id: null,
+      worker_conversations_link: null,
+      parent_issue_id: null,
+      doc_excerpt: null,
+      proposed_doc_edit: null,
+      actions_json: null,
+      vault_requests_json: null,
+      closure_receipt: null,
+      last_checked_at: null,
+      next_wake_at: null,
+      created_at: 1000,
+      updated_at: 2000,
+      closed_at: null,
+    };
+
+    const db = {
+      prepare(sql: string) {
+        return {
+          bind(...args: unknown[]) {
+            return {
+              sql,
+              args,
+              async first() {
+                if (sql.includes("FROM issues WHERE project_id = ? AND id = ?")) {
+                  return { ...issueRow };
+                }
+                return null;
+              },
+              async all() {
+                return { results: [] };
+              },
+              async run() {
+                if (sql.includes("UPDATE issues")) {
+                  issueRow.assignee_type = String(args[0]);
+                  issueRow.assignee_label = String(args[1]);
+                  issueRow.updated_at = Number(args[5]);
+                } else if (sql.includes("DELETE FROM issue_notifications")) {
+                  notifications.delete(`${args[0]}::${args[1]}`);
+                } else if (sql.includes("DELETE FROM issue_snoozes")) {
+                  snoozes.delete(`${args[0]}::${args[1]}`);
+                } else if (sql.includes("INSERT INTO issue_reads")) {
+                  reads.set(`${args[0]}::${args[1]}`, Number(args[3]));
+                } else if (sql.includes("DELETE FROM pending_issue_emails")) {
+                  pendingEmails.delete(`${args[0]}::${args[1]}`);
+                }
+                return { success: true, meta: { changes: 1 } };
+              },
+            };
+          },
+        };
+      },
+      async batch(stmts: Array<{ sql: string; run: () => Promise<unknown> }>) {
+        batchedSqls.push(stmts.map((s) => s.sql));
+        return Promise.all(stmts.map((s) => s.run()));
+      },
+    } as unknown as D1Database;
+
+    const res = await addIssueComment(db, {
+      projectId: "prj_1",
+      issueId: "iss_13",
+      author: "Owner@Example.com",
+      body: "Go ahead",
+      reassignTo: "bot",
+      reassignLabel: "claire",
+    });
+
+    expect(res.issue.assigneeType).toBe("bot");
+    expect(res.issue.assigneeLabel).toBe("claire");
+    expect(batchedSqls).toHaveLength(1);
+    expect(batchedSqls[0].some((s) => s.includes("INSERT INTO issue_comments"))).toBe(true);
+    expect(batchedSqls[0].some((s) => s.includes("UPDATE issues"))).toBe(true);
+    expect(batchedSqls[0].some((s) => s.includes("DELETE FROM issue_notifications"))).toBe(true);
+    expect(batchedSqls[0].some((s) => s.includes("DELETE FROM issue_snoozes"))).toBe(true);
+    expect(batchedSqls[0].some((s) => s.includes("INSERT INTO issue_reads"))).toBe(true);
+    expect(batchedSqls[0].some((s) => s.includes("DELETE FROM pending_issue_emails"))).toBe(true);
+    expect(notifications.size).toBe(0);
+    expect(snoozes.size).toBe(0);
+    expect(pendingEmails.size).toBe(0);
+    expect(reads.get("owner@example.com::iss_13")).toBeGreaterThanOrEqual(2000);
   });
 });
