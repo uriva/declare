@@ -1089,6 +1089,16 @@ export const buildWakePrompt = (
   const allEvents = [...interrupted, ...events];
   const chatEvents = allEvents.filter((e) => e.kind === "chat.message");
   const hasStorm = allEvents.some((e) => e.kind === "wake.storm_detected");
+  const webhookEvents = allEvents.filter((e) => e.kind === "webhook.received");
+  const webhookIds = Array.from(
+    new Set(
+      webhookEvents
+        .map((e) =>
+          typeof e.payload?.webhookId === "string" ? e.payload.webhookId.trim() : "",
+        )
+        .filter(Boolean),
+    ),
+  );
   const hasBrokenGraph = allEvents.some((e) => e.kind === "graph.broken");
   const hasMetricAnomaly = allEvents.some((e) => e.kind === "metric.anomaly");
   const hasGoalStagnant = allEvents.some((e) => e.kind === "goal.stagnant");
@@ -1159,6 +1169,12 @@ export const buildWakePrompt = (
           "",
         ]
       : []),
+    ...(!isWorker && webhookEvents.length > 0 && !hasStorm
+      ? [
+          `WEBHOOK RECEIVED${webhookIds.length > 0 ? ` (${webhookIds.join(", ")})` : ""}: If this webhook wake was noise, spam, or did not need a full coordinator turn, immediately add or refine its decision model prompt and/or Safescript filter in-place (\`dcl webhook update ${webhookIds[0] ?? "<webhookId>"} --decision-prompt "..." [--decision-threshold 0.65] [--filter-file ...]\`) so similar non-actionable hits are dropped before waking you.`,
+          "",
+        ]
+      : []),
     ...(hasBrokenGraph
       ? [
           `BROKEN GRAPH: One or more live metric widgets or Mermaid diagrams failed to render/run on the State page. Inspect \`brokenGraphs\` in \`dcl state --project ${projectId}\` and \`dcl doc read --project ${projectId}\`, fix the broken widget or Mermaid block via \`dcl doc update\`, and verify live widgets with \`POST /api/projects/${projectId}/widgets/run\` (or open a short human-assigned issue if a Vault secret is missing or needs re-auth).`,
@@ -1215,6 +1231,7 @@ export const buildWakePrompt = (
           "Work the most important, highest-impact items first, align with the owner on a numeric daily uncached token budget by declare's usage formula (`uncachedTokens = inputTokens + outputTokens` — never Low/Medium/High or Light/Steady/Fast labels). ONLY defer with `--wait-hours` or a one-shot `dcl schedule create --in-hours <N>` when a concrete numeric daily uncached token budget IS set in the document and trailing uncached token burn (`last24h.uncachedTokens` / `last7d.uncachedTokensPerDay`, not cached `totalTokens`) approaches or exceeds that cap — never self-hibernate when no numeric cap is set or the owner chose \"No daily token cap\".",
           "Keep live per-issue status fresh while working: `dcl watch` streams your live activity automatically, and you can set a crisp plain-English one-liner on any issue you're actively working on via `dcl issue status <N> \"...\"` or `dcl lock acquire issue:<N> --note \"...\"` (and pass `--issue <N>` on `dcl worker add` when spawning a worker for a specific issue).",
           "Keep this coordinator thread lean: delegate code/log investigation and implementation to separate fresh-context subagents or `dcl worker add` workers (`--workspace share` for isolated git worktrees), and do not poll CI/deploys with timers after pushing (let webhooks notify on failure).",
+          'Hosted webhooks (`dcl webhook create` / `dcl webhook update`): whenever a webhook receives unstructured, natural-language, or potentially noisy events (inbound email/support, comments, social mentions, form leads, ambiguous alerts), pair deterministic Safescript `filterCode` with a post-filter `--decision-prompt "..."` (optional `--decision-threshold 0.65`) or in-script `decisionModel({ question, data, threshold? })` so irrelevant hits never wake you. Audit existing webhooks in `dcl state` / `dcl webhook list` and tweak `--decision-prompt` / `filterCode` in-place whenever a webhook is noisy or misses real signals.',
           "Keep human-facing issues small and single-purpose: never bundle multiple independent drafts, creatives, or decisions into one long issue (humans are bad at reviewing long docs) — split them into separate issues, one item per issue.",
           "`--notify` (Acknowledge) is strictly zero-action — ONLY for pure FYIs or answering a human's question where NO human action is requested. NEVER put a human action request (clicking a CAPTCHA, submitting a form, approving, replying, emailing, testing) inside a `--notify` comment on a `bot`-assigned issue: either hand the issue to `human` (`--reassign human` + `--actions`), or if you still own a separate bot wait/subtask on the same issue (e.g. `--wait-hours 6`), open a tiny dedicated human-assigned child issue (`--parent <N> --assignee human --actions '[{\"label\":\"Done\",\"style\":\"primary\"},{\"label\":\"Skip for now\"}]'`) for that human action and keep the parent quietly on `bot` without `--notify`.",
           'Default-proactive, opt-out autonomy (zero user setup required): run low-blast-radius, reversible, $0-spend improvements and tests (UI/onboarding/copy improvements, new SEO/tool pages, tracking/analytics fixes, read-only user/competitor/transcript research, bug/perf wins) automatically on your own initiative; propose higher-risk, brand-facing, pricing, paid-spend, or irreversible bets proactively with 1-click `--actions` buttons ("Approve & run", "Run similar tests on your own", "Slow down / do less"). If the user ever says "stop", "slow down", "do less", or "ask before doing X", immediately obey, record that boundary in `# Constraints`, and dial back without nagging or pushing back.',

@@ -208,10 +208,25 @@ A project's single Markdown document is composed of pages separated by `---` on 
   - **Cloudflare / other services:** exact minimal permissions and allowed host(s).
 - **Hosted external webhooks (`dcl webhook create`):**
   - `declare` hosts per-project `/hooks/:token` endpoints with optional Vault HMAC-SHA256 signature verification, `@uri/safescript` filtering, and fast **decision model gates** (via `@uriv/chaff`) to decide whether an incoming event should wake the agent. All subscriptions live in `declare` itself.
-  - **Decision model gates on webhooks (zero-waste semantic filtering):**
-    - Attach `--decision-prompt "..."` (and optional `--decision-threshold <0..1>`, default `0.65`) on `dcl webhook create` or `dcl webhook update <webhookId>` to run a decision model **at the end** (after HMAC verification and any deterministic Safescript `filterCode` pass). When the decision model returns `false`, the webhook returns cleanly without waking the agent or spending coordinator tokens.
-    - Inside webhook Safescript `filterCode`, you can also call the builtin `decisionModel({ question, context?, data?, instructions?, threshold? })` (alias `decision`, returning a bare `boolean`; `data` is an alias for `context`, default threshold `0.65`, max 5 calls per run, Vault secrets blocked/scrubbed). Use deterministic Safescript checks first to discard obvious noise for free, and only call `decisionModel` / `--decision-prompt` for ambiguous natural-language judgments (e.g. inbound email/support triage, PR/comment relevance, customer intent).
-    - **Inspect and tweak webhook prompts & scripts in-place:** Run `dcl webhook list` (or check `webhooks` in `dcl state`) to see every webhook's current `filterCode`, `decisionPrompt`, and `decisionThreshold`. Whenever a webhook triggers on false positives or misses important events, refine its Safescript filter and/or decision prompt in-place via `dcl webhook update <webhookId> [--filter-file <file.ss>] [--decision-prompt "..."] [--decision-threshold 0.65]` (never rotates the webhook URL).
+  - **Use decision model gates whenever semantic judgment is needed (zero-waste filtering):**
+    - Use **deterministic Safescript `filterCode` first** for cheap exact checks (event type, branch, self-authored actor, product/account ID, `{ log: true, notify: false }`), and attach **`--decision-prompt "..."`** (with optional `--decision-threshold <0..1>`, default `0.65`) on `dcl webhook create` / `dcl webhook update` whenever deciding whether to wake Claire requires understanding natural language or intent — e.g. **inbound emails / AgentMail / support messages, GitHub issue or PR comments, Reddit/X/social mentions, form submissions, error/alert triage, or Stripe disputes/feedback**.
+    - The post-filter `--decision-prompt` runs **at the end** (after HMAC verification and `filterCode`), so deterministic checks drop obvious noise at zero cost and only candidate events hit the fast decision model. When it returns `false`, the webhook returns cleanly without waking Claire or burning coordinator tokens.
+    - Example:
+      ```bash
+      dcl webhook create --name "support-inbox" \
+        --filter-file inbox-filter.ss \
+        --decision-prompt "Does this inbound email contain a real customer bug report, billing issue, or concrete sales/partnership inquiry for this project (ignore newsletters, automated receipts, cold outreach, and spam)?" \
+        --decision-threshold 0.65
+      ```
+    - Inside webhook Safescript `filterCode`, you can also call the builtin **`decisionModel({ question, context?, data?, instructions?, threshold? })`** (alias `decision`, returning a bare `boolean`; `data` is an alias for `context`, default threshold `0.65`, max 5 calls per run, Vault secrets blocked/scrubbed) when you need branching or conditional logging, e.g.:
+      ```js
+      main = (body) => {
+        if (body.kind == "ping") { return { notify: false } }
+        urgent = decisionModel({ question: "Does this require engineering action?", data: body, threshold: 0.7 })
+        return { notify: urgent, log: true, summary: body.subject }
+      }
+      ```
+    - **Self-tune webhook prompts & scripts in-place:** Inspect `webhooks` in `dcl state` and `dcl webhook list` to see every webhook's current `filterCode`, `decisionPrompt`, and `decisionThreshold`. Whenever a webhook wakes you on a false positive, misses an important signal, or you audit an existing project and find a noisy natural-language webhook without a decision gate, immediately refine its `--decision-prompt`, `--decision-threshold`, and/or `--filter-file` in-place via `dcl webhook update <webhookId>` (never rotates the webhook URL).
   - **Audit & migrate legacy webhooks on existing projects:** When woken on an existing project, inspect `webhooks` and `schedules` in `dcl state`. If the project's Constraints or Goals rely on external events (GitHub, Stripe, PostHog, etc.) whose webhooks were previously registered on an external relay or are missing from `declare`, create hosted `declare` webhooks (`dcl webhook create`) and repoint the external provider's webhook endpoints to `declare` (or open a human-assigned issue with the exact webhook URL and permissions if you lack write access).
   - When filtering shared external accounts (like a Stripe account covering multiple products), filter strictly to THIS project so sibling products never pollute alerts.
   - **Always attach a Safescript filter (and/or decision prompt) to third-party webhooks (GitHub, Stripe, etc.):** Never leave `filterCode` and `decisionPrompt` both empty on a noisy provider webhook (raw `check_run`, `workflow_job`, `status`, `ping` hits will flood the Event Log and burn wakes). Use `dcl webhook update <webhookId> --filter-file <file.ss>` and/or `--decision-prompt "..."` to tighten an existing webhook in-place without changing its URL.

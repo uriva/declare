@@ -2354,7 +2354,7 @@ export const buildLlmsTxt = (skillMarkdown: string, origin: string): string => {
     `Choose the guide matching how you are connecting to ${cleanOrigin}:`,
     `- **Human Collaborator / Personal AI Assistant (\`human\`-scoped token):** ${cleanOrigin}/llms-human.txt — read projects/docs/issues, open/comment/close/override issues strictly under your own email, edit docs with 3-way merge, and optionally mention \`@claire\` or reassign to wake the agent.`,
     `- **Project Coordinator Agent (\`claire\` / \`dcl watch\` with \`agent\`-scoped token):** ${cleanOrigin}/llms-agent.txt — autonomous coordinator protocol, \`dcl\` CLI workflows, plain-English rules, Safescript widgets, and human-owned issue boundaries.`,
-    `- **External Events, Webhooks, Schedules & Vault Proxy (\`agent\`-scoped token):** ${cleanOrigin}/llms-integrations.txt — CI/external event injection (\`POST /events\`), \`/hooks/:token\` Safescript filters, recurring D1 schedules, cooperative locks, and Vault HTTP proxy.`,
+    `- **External Events, Webhooks, Schedules & Vault Proxy (\`agent\`-scoped token):** ${cleanOrigin}/llms-integrations.txt — CI/external event injection (\`POST /events\`), \`/hooks/:token\` Safescript filters + chaff decision model gates (\`decisionPrompt\` / \`decisionModel\`), recurring D1 schedules, cooperative locks, and Vault HTTP proxy.`,
     "",
     "## Quick Links",
     `- Instance: ${cleanOrigin}`,

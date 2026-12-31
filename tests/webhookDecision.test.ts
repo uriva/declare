@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { injectDecisionModel, type DecisionQuestion } from "@uriv/chaff";
+import { buildWakePrompt } from "../cli/declare";
 import worker from "../worker/index";
 import type { Env } from "../worker/types";
 import { sha256Hex } from "../worker/lib/crypto";
@@ -594,5 +595,27 @@ describe("Webhook CRUD & POST /hooks/:token post-filter decision gate", () => {
     });
     expect(cleared?.decisionPrompt).toBeNull();
     expect(cleared?.decisionThreshold).toBeNull();
+  });
+
+  it("instructs Claire in wake prompts to use and self-tune webhook decision models", () => {
+    const prompt = buildWakePrompt("prj_1", [
+      {
+        id: 42,
+        projectId: "prj_1",
+        kind: "webhook.received",
+        actor: "webhook:support-inbox",
+        summary: 'Webhook "support-inbox" received',
+        payload: {
+          webhookId: "whk_support_1",
+          webhookName: "support-inbox",
+        },
+        createdAt: 1_750_000_000_000,
+      },
+    ]);
+
+    expect(prompt).toContain("WEBHOOK RECEIVED (whk_support_1)");
+    expect(prompt).toContain("dcl webhook update whk_support_1 --decision-prompt");
+    expect(prompt).toContain("--decision-prompt");
+    expect(prompt).toContain("decisionModel({ question, data, threshold? })");
   });
 });
