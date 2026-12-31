@@ -168,7 +168,7 @@ export const ProjectSwitcher = ({
           role="listbox"
           aria-label="Projects"
           onKeyDown={handleKeyNavigation}
-          className="absolute left-0 top-full mt-2 z-50 w-64 max-w-[calc(100vw-2rem)] rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg p-1.5"
+          className="absolute left-0 top-full mt-2 z-50 w-max min-w-[164px] max-w-[min(280px,calc(100vw-2rem))] rounded-2xl bg-white dark:bg-[#141414] border border-neutral-200 dark:border-neutral-800 shadow-lg p-1.5"
         >
           <div className="max-h-[min(60vh,360px)] overflow-y-auto overscroll-y-contain space-y-0.5">
             {projects.length === 0 ? (
@@ -186,7 +186,7 @@ export const ProjectSwitcher = ({
                   aria-selected={isCrossProjectView}
                   onMouseEnter={() => setHighlightedIndex(0)}
                   onClick={() => selectOptionAt(0)}
-                  className={`w-full px-3 py-2 rounded-xl text-sm flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer ${
+                  className={`w-full px-3 py-2 rounded-xl text-sm whitespace-nowrap flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                     isCrossProjectView
                       ? "bg-neutral-100/90 dark:bg-neutral-800/80 text-neutral-950 dark:text-white font-medium"
                       : highlightedIndex === 0
@@ -195,12 +195,12 @@ export const ProjectSwitcher = ({
                   }`}
                 >
                   <span className="truncate">All projects</span>
-                  {isCrossProjectView && (
-                    <Check
-                      aria-hidden="true"
-                      className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0"
-                    />
-                  )}
+                  <Check
+                    aria-hidden="true"
+                    className={`w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0 ${
+                      isCrossProjectView ? "opacity-100" : "opacity-0"
+                    }`}
+                  />
                 </button>
 
                 <div
@@ -223,7 +223,7 @@ export const ProjectSwitcher = ({
                       aria-selected={isSelected}
                       onMouseEnter={() => setHighlightedIndex(optIdx)}
                       onClick={() => selectOptionAt(optIdx)}
-                      className={`w-full px-3 py-2 rounded-xl text-sm flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer ${
+                      className={`w-full px-3 py-2 rounded-xl text-sm whitespace-nowrap flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                         isSelected
                           ? "bg-neutral-100/90 dark:bg-neutral-800/80 text-neutral-950 dark:text-white font-medium"
                           : isHighlighted
@@ -245,12 +245,12 @@ export const ProjectSwitcher = ({
                           </span>
                         )}
                       </span>
-                      {isSelected && (
-                        <Check
-                          aria-hidden="true"
-                          className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0"
-                        />
-                      )}
+                      <Check
+                        aria-hidden="true"
+                        className={`w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0 ${
+                          isSelected ? "opacity-100" : "opacity-0"
+                        }`}
+                      />
                     </button>
                   );
                 })}

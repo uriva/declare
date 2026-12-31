@@ -4493,17 +4493,6 @@ export const App = () => {
                       onClick: () => navigateTab("feed"),
                     },
                     {
-                      id: "knowledge" as const,
-                      key: "knowledge",
-                      label: "Knowledge",
-                      badge: null as string | null,
-                      emphasizeBadge: false,
-                      hasNotificationDot: false,
-                      title: "Project overview, goals, constraints, and strategy",
-                      active: activeTab === "knowledge",
-                      onClick: () => navigateTab("knowledge"),
-                    },
-                    {
                       id: "chat" as const,
                       key: "chat",
                       label: "Chat",
@@ -4537,6 +4526,17 @@ export const App = () => {
                             : `${openIssues.length} open (none assigned to you)`,
                       active: activeTab === "issues",
                       onClick: () => navigateTab("issues"),
+                    },
+                    {
+                      id: "knowledge" as const,
+                      key: "knowledge",
+                      label: "Knowledge",
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      title: "Project overview, goals, constraints, and strategy",
+                      active: activeTab === "knowledge",
+                      onClick: () => navigateTab("knowledge"),
                     },
                     {
                       id: "events" as const,
@@ -4696,10 +4696,6 @@ export const App = () => {
                 runs={liveActiveRuns}
                 locks={liveActiveLocks}
                 agents={liveActiveAgents}
-                sharedFiles={activeDetail.sharedFiles}
-                onOpenSharedFile={(sfId) =>
-                  openCrossProjectView("shared", { sharedFileId: sfId })
-                }
                 upcomingWakeups={upcomingWakeups}
                 isClaireActive={hasRunningAgents}
                 now={clockNow}
@@ -5224,18 +5220,6 @@ export const App = () => {
                       onClick: () => navigateTab("feed"),
                     },
                     {
-                      id: "knowledge" as const,
-                      key: "knowledge",
-                      label: "Knowledge",
-                      Icon: BookOpen,
-                      badge: null as string | null,
-                      emphasizeBadge: false,
-                      hasNotificationDot: false,
-                      hasActiveDot: false,
-                      active: activeTab === "knowledge",
-                      onClick: () => navigateTab("knowledge"),
-                    },
-                    {
                       id: "chat" as const,
                       key: "chat",
                       label: "Chat",
@@ -5265,6 +5249,18 @@ export const App = () => {
                       hasActiveDot: false,
                       active: activeTab === "issues",
                       onClick: () => navigateTab("issues"),
+                    },
+                    {
+                      id: "knowledge" as const,
+                      key: "knowledge",
+                      label: "Knowledge",
+                      Icon: BookOpen,
+                      badge: null as string | null,
+                      emphasizeBadge: false,
+                      hasNotificationDot: false,
+                      hasActiveDot: false,
+                      active: activeTab === "knowledge",
+                      onClick: () => navigateTab("knowledge"),
                     },
                     {
                       id: "events" as const,

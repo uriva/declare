@@ -39,14 +39,6 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
     preferredPlacement: "bottom",
   },
   {
-    id: "knowledge",
-    targets: ["tab-knowledge"],
-    title: "Knowledge",
-    description:
-      "Project overview, goals, focus, constraints, and strategy live here so your Dashboard stays focused on live metrics.",
-    preferredPlacement: "bottom",
-  },
-  {
     id: "chat",
     targets: ["tab-chat"],
     title: "Private Chat",
@@ -62,6 +54,14 @@ export const buildOnboardingTourSteps = (shortcutLabel: string): TourStep[] => [
       "Shared trackable work — Claire opens issues when she needs a decision or hits a blocker, and you can press " +
       shortcutLabel +
       " anytime to open one.",
+    preferredPlacement: "bottom",
+  },
+  {
+    id: "knowledge",
+    targets: ["tab-knowledge"],
+    title: "Knowledge",
+    description:
+      "Project overview, goals, focus, constraints, and strategy live here so your Dashboard stays focused on live metrics.",
     preferredPlacement: "bottom",
   },
   {

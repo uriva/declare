@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   FileAudio,
-  FileText,
   Film,
   MessageSquare,
   Send,
@@ -18,13 +17,11 @@ import type {
   ProjectMedia,
   ProjectStatus,
   ScheduledWakeup,
-  SharedFile,
 } from "../types";
 import {
   isStarterDocContent,
   parseDocGraph,
   resolveDocPage,
-  searchDocGraph,
   stripStatusWikiLinks,
   type DocGraph,
   type DocPage,
@@ -41,7 +38,6 @@ import { Markdown } from "./Markdown";
 import { MediaGalleryProvider } from "./MediaBlock";
 import { MediaAttachButton } from "./MediaAttachButton";
 import { NextWakeupBadge } from "./NextWakeupBadge";
-import { ToolbarSearchInput } from "./ToolbarSearchInput";
 import { VoiceInputButton } from "./VoiceInputButton";
 
 export const getKnowledgeBaseSubPages = (graph: DocGraph): DocPage[] =>
@@ -69,8 +65,6 @@ interface DocumentPaneProps {
   onWakeClaire: () => void;
   activePageId?: string | null;
   onSelectPageId?: (pageId: string | null, push?: boolean) => void;
-  sharedFiles?: SharedFile[];
-  onOpenSharedFile?: (sharedFileId: string) => void;
 }
 
 export const DocumentPane = ({
@@ -93,8 +87,6 @@ export const DocumentPane = ({
   onWakeClaire,
   activePageId = null,
   onSelectPageId,
-  sharedFiles = [],
-  onOpenSharedFile,
 }: DocumentPaneProps) => {
   const latest = versions[0];
   const latestContent = latest?.content ?? "";
@@ -110,7 +102,6 @@ export const DocumentPane = ({
     [latestContent, openIssues],
   );
 
-  const [searchQuery, setSearchQuery] = useState("");
   const [liveNow, setLiveNow] = useState(now);
   const [chatInput, setChatInput] = useState("");
   const [chatAttachments, setChatAttachments] = useState<ProjectMedia[]>([]);
@@ -169,7 +160,6 @@ export const DocumentPane = ({
   );
 
   useEffect(() => {
-    setSearchQuery("");
     setChatInput("");
     setChatAttachments([]);
     setChatError(null);
@@ -182,7 +172,7 @@ export const DocumentPane = ({
   }, [activePage?.id]);
 
   const showStarterChatComposer =
-    isStarterOnly && !isKilled && !searchQuery.trim() && openIssues.length === 0;
+    isStarterOnly && !isKilled && openIssues.length === 0;
 
   useEffect(() => {
     if (!showStarterChatComposer) return;
@@ -193,7 +183,6 @@ export const DocumentPane = ({
   }, [projectId, showStarterChatComposer]);
 
   const navigateToPage = (page: DocPage, push = true) => {
-    setSearchQuery("");
     onSelectPageId?.(page.isHome ? null : page.id, push);
   };
 
@@ -231,11 +220,6 @@ export const DocumentPane = ({
     }
   };
 
-  const searchResults = useMemo(() => {
-    if (!searchQuery.trim()) return null;
-    return searchDocGraph(graph, searchQuery);
-  }, [graph, searchQuery]);
-
   const renderedBodyMarkdown = useMemo(() => {
     if (!activePage?.bodyMarkdown) return "";
     return activePage.isHome
@@ -247,21 +231,6 @@ export const DocumentPane = ({
 
   return (
     <div className="flex flex-col h-full bg-white dark:bg-[#0a0a0a]">
-      {/* Toolbar */}
-      <div className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0">
-        <div className="max-w-3xl mx-auto px-3.5 sm:px-6 min-h-[52px] py-2.5 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-            <ToolbarSearchInput
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="Search… (/)"
-              ariaLabel="Search dashboard"
-              className="flex-1 min-w-0 sm:flex-none"
-            />
-          </div>
-        </div>
-      </div>
-
       {/* Body */}
       <div
         ref={viewScrollRef}
@@ -284,47 +253,7 @@ export const DocumentPane = ({
             </div>
           )}
           <div className="min-w-0">
-            {searchResults ? (
-              searchResults.matchCount === 0 ? (
-                <div className="py-10 text-center text-sm text-neutral-400 dark:text-neutral-500">
-                  No matches for &ldquo;{searchQuery.trim()}&rdquo;.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {searchResults.matches.map(({ page, snippet }) => (
-                    <button
-                      key={page.id}
-                      type="button"
-                      onClick={() => navigateToPage(page, true)}
-                      className="w-full text-left rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111] hover:border-neutral-400 dark:hover:border-neutral-600 px-4 py-3.5 space-y-1.5 transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-sm font-semibold text-neutral-950 dark:text-white truncate">
-                            {page.title || "Overview"}
-                          </span>
-                          {page.isHome && (
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 shrink-0">
-                              Dashboard
-                            </span>
-                          )}
-                        </div>
-                        {page.issues.length > 0 && (
-                          <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 shrink-0">
-                            {page.issues.map((i) => `#${i.number}`).join(" ")}
-                          </span>
-                        )}
-                      </div>
-                      {snippet && (
-                        <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2 leading-relaxed">
-                          {snippet}
-                        </p>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )
-            ) : activePage ? (
+            {activePage ? (
               <article
                 key={activePage.id}
                 id={`doc-section-${activePage.id}`}
@@ -354,16 +283,11 @@ export const DocumentPane = ({
                   </div>
                 )}
 
-                {(activePage.title || activePage.issues.length > 0) && (
+                {((!activePage.isHome && activePage.title) ||
+                  activePage.issues.length > 0) && (
                   <div className="flex items-baseline justify-between gap-4">
-                    {activePage.title && (
-                      <h1
-                        className={
-                          activePage.isHome
-                            ? "text-3xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
-                            : "text-2xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight"
-                        }
-                      >
+                    {!activePage.isHome && activePage.title && (
+                      <h1 className="text-2xl font-semibold tracking-tight text-neutral-950 dark:text-white leading-tight">
                         {activePage.title}
                       </h1>
                     )}
@@ -611,7 +535,6 @@ export const DocumentPane = ({
 
           {isStarterOnly &&
             !isKilled &&
-            !searchQuery.trim() &&
             openIssues.length > 0 && (
               <div className="mt-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-[#111111]/60 p-5 space-y-3">
                 <div className="space-y-0.5">
@@ -651,25 +574,6 @@ export const DocumentPane = ({
                 </div>
               </div>
             )}
-
-          {!searchResults && sharedFiles.length > 0 && (
-            <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                Shared
-              </span>
-              {sharedFiles.map((sf) => (
-                <button
-                  key={sf.id}
-                  type="button"
-                  onClick={() => onOpenSharedFile?.(sf.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors cursor-pointer"
-                >
-                  <FileText className="w-3 h-3 opacity-60 shrink-0" />
-                  <span>{sf.title}</span>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
     </div>

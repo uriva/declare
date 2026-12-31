@@ -158,6 +158,10 @@ describe("ProjectSwitcher", () => {
     expect(html).toContain('aria-label="Select project"');
     expect(html).toContain('aria-haspopup="listbox"');
     expect(html).toContain('role="listbox"');
+    const listboxMatch = html.match(/<div[^>]*role="listbox"[^>]*>/);
+    expect(listboxMatch).not.toBeNull();
+    expect(listboxMatch?.[0]).toContain("w-max");
+    expect(listboxMatch?.[0]).not.toContain("w-64");
     expect(html).toContain("All projects");
     expect(html).toContain("Alpha");
     expect(html).toContain("Beta");

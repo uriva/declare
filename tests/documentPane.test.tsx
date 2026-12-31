@@ -11,7 +11,6 @@ import type {
   Issue,
   ProjectAgent,
   ProjectLock,
-  SharedFile,
 } from "../src/types";
 
 const NOW = 1_750_000_000_000;
@@ -82,18 +81,6 @@ Everything is green.
 - Keep latency under 100ms
 `;
 
-const SHARED_FILE: SharedFile = {
-  id: "sf_1",
-  ownerEmail: "owner@example.com",
-  title: "Brand Voice",
-  slug: "brand-voice",
-  content: "# Brand Voice\nDirect and crisp.",
-  version: 2,
-  projectIds: ["prj_1"],
-  createdAt: NOW - 100_000,
-  updatedAt: NOW - 50_000,
-};
-
 const renderPane = (overrides: Partial<Parameters<typeof DocumentPane>[0]> = {}) =>
   renderToStaticMarkup(
     <DocumentPane
@@ -128,23 +115,23 @@ describe("DocumentPane Status Page helpers", () => {
 });
 
 describe("DocumentPane Status Page rendering", () => {
-  it("hides the top wiki switcher and omits the bottom Knowledge base wiki links on Status Home", () => {
-    const html = renderPane({ sharedFiles: [SHARED_FILE] });
+  it("hides the top wiki switcher, Knowledge base links, and Shared footer on Status Home", () => {
+    const html = renderPane();
 
     // No prominent top wiki Pages switcher
     expect(html).not.toContain("Browse wiki pages");
-    // Status Page home content is shown
-    expect(html).toContain("Acme Status");
+    // Status Page home omits redundant project name H1 and shows content directly
+    expect(html).not.toContain("Acme Status");
     expect(html).toContain("Checkout conversion is up 12% this week.");
     // Active experiments strip is hidden when there are 0 open experiments
     expect(html).not.toContain("Active experiments");
-    // Zero Knowledge base / wiki links section at the bottom of Status Home
+    // Zero Knowledge base / wiki links, Search UI, or Shared files section on Dashboard
     expect(html).not.toContain("Knowledge base");
     expect(html).not.toContain("Reach 100 paid customers");
-    // Quiet Shared Files footer remains accessible when shared files exist (without version noise)
-    expect(html).toContain("Shared");
-    expect(html).toContain("Brand Voice");
-    expect(html).not.toContain("v2");
+    expect(html).not.toContain("Search dashboard");
+    expect(html).not.toContain("Search… (/)");
+    expect(html).not.toContain("Shared");
+    expect(html).not.toContain("Brand Voice");
     // No document version history button or version number noise in the toolbar
     expect(html).not.toContain("Version history");
   });
@@ -238,8 +225,8 @@ Checkout conversion is up 12%.
 
     const html = renderPane({ issues: [autoExp, gatedExp] });
 
-    // Claire's own page renders cleanly
-    expect(html).toContain("Acme Status");
+    // Claire's own page renders cleanly without repeating the project name H1
+    expect(html).not.toContain("Acme Status");
     expect(html).toContain("Checkout conversion is up 12% this week.");
     expect(html).toContain("Ship onboarding copy experiment");
     // No hardcoded Active experiments strip injected into Status Home
@@ -259,13 +246,13 @@ Checkout conversion is up 12%.
     expect(html).not.toContain("Active experiments");
   });
 
-  it("omits Shared footer and Knowledge base on single-page Status docs without shared files", () => {
+  it("omits Shared footer and Knowledge base on single-page Status docs", () => {
     const html = renderPane({
       versions: [makeVersion(SINGLE_PAGE_DOC)],
-      sharedFiles: [],
     });
 
-    expect(html).toContain("Acme Status");
+    expect(html).not.toContain("Acme Status");
+    expect(html).toContain("Everything is green.");
     expect(html).not.toContain("Knowledge base");
     expect(html).not.toContain("Active experiments");
     expect(html).not.toContain("Shared");
