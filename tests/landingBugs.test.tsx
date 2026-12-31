@@ -312,4 +312,15 @@ describe("LoginView landing page bug fixes", () => {
     expect(proNoteIdx).toBeGreaterThan(proCardIdx);
     expect(proAgentIdx).toBeGreaterThan(proNoteIdx);
   });
+
+  it("links footer Self-hosting to the real README anchor", () => {
+    const html = renderLanding();
+    const readme = readFileSync(resolve(__dirname, "../README.md"), "utf8");
+
+    expect(readme).toContain("## Self-Hosting (Cloudflare Workers + D1)");
+    expect(html).toContain(
+      'href="https://github.com/uriva/declare#self-hosting-cloudflare-workers--d1"',
+    );
+    expect(html).not.toContain('href="https://github.com/uriva/declare#self-hosting"');
+  });
 });

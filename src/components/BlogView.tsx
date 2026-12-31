@@ -1,6 +1,12 @@
 import { ArrowLeft, ArrowUpRight, Moon, Sun } from "lucide-react";
 import { BLOG_POSTS, findBlogPostBySlug } from "../lib/blog";
-import { BLOG_PATH, buildBlogPostPath, HOW_IT_WORKS_PATH } from "../lib/urls";
+import {
+  BLOG_PATH,
+  buildBlogPostPath,
+  HOW_IT_WORKS_PATH,
+  SIGN_IN_PATH,
+  type SignInPlanIntent,
+} from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { From26AgentChatsPost } from "./blog/From26AgentChatsPost";
 import { WhyIStoppedPost } from "./blog/WhyIStoppedPost";
@@ -13,6 +19,7 @@ interface BlogViewProps {
   onOpenHowItWorks: () => void;
   onSelectPost: (slug: string | null) => void;
   onBack: () => void;
+  onSignIn?: (plan?: SignInPlanIntent) => void;
 }
 
 const renderPostBody = (slug: string, theme: "light" | "dark") => {
@@ -34,6 +41,7 @@ export const BlogView = ({
   onOpenHowItWorks,
   onSelectPost,
   onBack,
+  onSignIn,
 }: BlogViewProps) => {
   const activePost = findBlogPostBySlug(slug);
 
@@ -43,6 +51,22 @@ export const BlogView = ({
       onBack();
     }
   };
+
+  const handleSignInClick =
+    (plan?: SignInPlanIntent) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (isAuthed) {
+          onBack();
+          return;
+        }
+        if (onSignIn) {
+          onSignIn(plan);
+        } else {
+          onBack();
+        }
+      }
+    };
 
   const handleHowItWorksClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
@@ -107,8 +131,8 @@ export const BlogView = ({
             </button>
 
             <a
-              href="/"
-              onClick={handleBackClick}
+              href={isAuthed ? "/" : SIGN_IN_PATH}
+              onClick={handleSignInClick("free")}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
             >
               {isAuthed ? "Workspace" : "Sign in"}
@@ -218,8 +242,8 @@ export const BlogView = ({
               <ArrowUpRight className="w-4 h-4" />
             </a>
             <a
-              href="/"
-              onClick={handleBackClick}
+              href={isAuthed ? "/" : SIGN_IN_PATH}
+              onClick={handleSignInClick("free")}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
             >
               {isAuthed ? "Back to workspace" : "Start free with email"}

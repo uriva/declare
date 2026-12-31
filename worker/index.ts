@@ -4288,28 +4288,34 @@ const buildDefaultRobotsTxt = (origin: string): string =>
     "",
   ].join("\n");
 
+const PUBLIC_SITEMAP_LASTMOD = "2026-12-31";
+
 const buildDefaultSitemapXml = (origin: string): string =>
   [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
     "  <url>",
     `    <loc>${origin}/</loc>`,
+    `    <lastmod>${PUBLIC_SITEMAP_LASTMOD}</lastmod>`,
     "    <changefreq>weekly</changefreq>",
     "    <priority>1.0</priority>",
     "  </url>",
     "  <url>",
     `    <loc>${origin}/how-it-works</loc>`,
+    `    <lastmod>${PUBLIC_SITEMAP_LASTMOD}</lastmod>`,
     "    <changefreq>monthly</changefreq>",
     "    <priority>0.8</priority>",
     "  </url>",
     "  <url>",
     `    <loc>${origin}/blog</loc>`,
+    `    <lastmod>${PUBLIC_SITEMAP_LASTMOD}</lastmod>`,
     "    <changefreq>weekly</changefreq>",
     "    <priority>0.8</priority>",
     "  </url>",
     ...BLOG_POSTS.flatMap((post) => [
       "  <url>",
       `    <loc>${origin}/blog/${post.slug}</loc>`,
+      `    <lastmod>${post.datePublished}</lastmod>`,
       "    <changefreq>monthly</changefreq>",
       "    <priority>0.7</priority>",
       "  </url>",
@@ -4578,75 +4584,186 @@ app.get("/llms-integrations.txt", (c) => {
   return respondLlmsMarkdown(buildIntegrationsLlmsTxt(origin));
 });
 
-// Blog post routes with article-specific Open Graph preview tags
-app.get("/blog/:slug", async (c) => {
+interface PublicPageMeta {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  ogType: "website" | "article";
+  imageUrl: string;
+  imageAlt?: string;
+  jsonLd?: Record<string, unknown>;
+}
+
+const rewriteIndexHtmlMeta = (html: string, meta: PublicPageMeta): string => {
+  const escTitle = escapeHtmlAttr(meta.title);
+  const escDesc = escapeHtmlAttr(meta.description);
+  const escUrl = escapeHtmlAttr(meta.canonicalUrl);
+  const escType = escapeHtmlAttr(meta.ogType);
+  const escImg = escapeHtmlAttr(meta.imageUrl);
+  const escImgAlt = escapeHtmlAttr(meta.imageAlt ?? meta.title);
+
+  let updatedHtml = html
+    .replace(/<title>[^<]*<\/title>/i, () => `<title>${escTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"[^>]*>/i,
+      () => `<meta name="description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<link\s+rel="canonical"[^>]*>/i,
+      () => `<link rel="canonical" href="${escUrl}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:type"[^>]*>/i,
+      () => `<meta property="og:type" content="${escType}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:url"[^>]*>/i,
+      () => `<meta property="og:url" content="${escUrl}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:title"[^>]*>/i,
+      () => `<meta property="og:title" content="${escTitle}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:description"[^>]*>/i,
+      () => `<meta property="og:description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image"[^>]*>/i,
+      () => `<meta property="og:image" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image:secure_url"[^>]*>/i,
+      () => `<meta property="og:image:secure_url" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:image:alt"[^>]*>/i,
+      () => `<meta property="og:image:alt" content="${escImgAlt}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:title"[^>]*>/i,
+      () => `<meta name="twitter:title" content="${escTitle}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:description"[^>]*>/i,
+      () => `<meta name="twitter:description" content="${escDesc}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:image"[^>]*>/i,
+      () => `<meta name="twitter:image" content="${escImg}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:image:alt"[^>]*>/i,
+      () => `<meta name="twitter:image:alt" content="${escImgAlt}" />`,
+    );
+
+  if (meta.jsonLd) {
+    const serializedJsonLd = JSON.stringify(meta.jsonLd, null, 2).replace(
+      /</g,
+      "\\u003c",
+    );
+    updatedHtml = updatedHtml.replace(
+      /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
+      () =>
+        `<script type="application/ld+json">\n${serializedJsonLd}\n    </script>`,
+    );
+  }
+
+  return updatedHtml;
+};
+
+const servePublicPageWithMeta = async (
+  c: AppContext,
+  buildMeta: (origin: string) => PublicPageMeta | null,
+): Promise<Response> => {
   const indexUrl = new URL("/index.html", c.req.url);
   const assetRes = await c.env.ASSETS.fetch(new Request(indexUrl.toString()));
   if (!assetRes.ok) return assetRes;
 
-  const slug = c.req.param("slug").trim();
-  const post = findBlogPostBySlug(slug);
-  if (!post) return assetRes;
+  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+  const meta = buildMeta(origin);
+  if (!meta) return assetRes;
 
   const html = await assetRes.text();
-  const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
-  const escTitle = escapeHtmlAttr(`${post.title} — declare`);
-  const escDesc = escapeHtmlAttr(post.description);
-  const escUrl = escapeHtmlAttr(`${origin}/blog/${encodeURIComponent(post.slug)}`);
-  const escImg = escapeHtmlAttr(`${origin}/og.png`);
-
-  const updatedHtml = html
-    .replace(/<title>[^<]*<\/title>/i, `<title>${escTitle}</title>`)
-    .replace(
-      /<meta\s+name="description"[^>]*>/i,
-      `<meta name="description" content="${escDesc}" />`,
-    )
-    .replace(
-      /<link\s+rel="canonical"[^>]*>/i,
-      `<link rel="canonical" href="${escUrl}" />`,
-    )
-    .replace(
-      /<meta\s+property="og:type"[^>]*>/i,
-      `<meta property="og:type" content="article" />`,
-    )
-    .replace(
-      /<meta\s+property="og:url"[^>]*>/i,
-      `<meta property="og:url" content="${escUrl}" />`,
-    )
-    .replace(
-      /<meta\s+property="og:title"[^>]*>/i,
-      `<meta property="og:title" content="${escTitle}" />`,
-    )
-    .replace(
-      /<meta\s+property="og:description"[^>]*>/i,
-      `<meta property="og:description" content="${escDesc}" />`,
-    )
-    .replace(
-      /<meta\s+property="og:image"[^>]*>/i,
-      `<meta property="og:image" content="${escImg}" />`,
-    )
-    .replace(
-      /<meta\s+property="og:image:secure_url"[^>]*>/i,
-      `<meta property="og:image:secure_url" content="${escImg}" />`,
-    )
-    .replace(
-      /<meta\s+name="twitter:title"[^>]*>/i,
-      `<meta name="twitter:title" content="${escTitle}" />`,
-    )
-    .replace(
-      /<meta\s+name="twitter:description"[^>]*>/i,
-      `<meta name="twitter:description" content="${escDesc}" />`,
-    )
-    .replace(
-      /<meta\s+name="twitter:image"[^>]*>/i,
-      `<meta name="twitter:image" content="${escImg}" />`,
-    );
+  const updatedHtml = rewriteIndexHtmlMeta(html, meta);
 
   const headers = new Headers(assetRes.headers);
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "public, max-age=300");
   return new Response(updatedHtml, { status: 200, headers });
-});
+};
+
+const handleHowItWorksPage = (c: AppContext) =>
+  servePublicPageWithMeta(c, (origin) => ({
+    title: "How it works — declare",
+    description:
+      "Define Constraints, Goals, and Strategy in a living Markdown wiki, connect your own AI coding agent via dcl watch, and review condensed issues with receipts.",
+    canonicalUrl: `${origin}/how-it-works`,
+    ogType: "website",
+    imageUrl: `${origin}/og.png`,
+  }));
+
+const handleBlogIndexPage = (c: AppContext) =>
+  servePublicPageWithMeta(c, (origin) => ({
+    title: "Blog — declare",
+    description:
+      "Essays on declarative AI agent control: moving from dozens of chat threads to a living wiki, condensed issues, and autonomous reconciliation.",
+    canonicalUrl: `${origin}/blog`,
+    ogType: "website",
+    imageUrl: `${origin}/og.png`,
+  }));
+
+const handleBlogPostPage = (c: AppContext) => {
+  const slug = (c.req.param("slug") ?? "").trim();
+  const post = findBlogPostBySlug(slug);
+  return servePublicPageWithMeta(c, (origin) => {
+    if (!post) return null;
+    const postUrl = `${origin}/blog/${encodeURIComponent(post.slug)}`;
+    const imageUrl = `${origin}/og.png`;
+    return {
+      title: `${post.title} — declare`,
+      description: post.description,
+      canonicalUrl: postUrl,
+      ogType: "article",
+      imageUrl,
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@type": "BlogPosting",
+        headline: post.title,
+        description: post.description,
+        datePublished: post.datePublished,
+        url: postUrl,
+        mainEntityOfPage: {
+          "@type": "WebPage",
+          "@id": postUrl,
+        },
+        image: imageUrl,
+        author: {
+          "@type": "Person",
+          name: "Uri Valevski",
+          url: "https://uriv.me",
+        },
+        publisher: {
+          "@type": "Organization",
+          name: "declare",
+          url: `${origin}/`,
+          logo: {
+            "@type": "ImageObject",
+            url: imageUrl,
+          },
+        },
+      },
+    };
+  });
+};
+
+// Public content routes with route-specific canonical, Open Graph, Twitter, and JSON-LD metadata
+app.get("/how-it-works", handleHowItWorksPage);
+app.get("/how-it-works/", handleHowItWorksPage);
+app.get("/blog", handleBlogIndexPage);
+app.get("/blog/", handleBlogIndexPage);
+app.get("/blog/:slug", handleBlogPostPage);
+app.get("/blog/:slug/", handleBlogPostPage);
 
 // Fallback to static SPA assets
 app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));

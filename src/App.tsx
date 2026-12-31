@@ -2113,12 +2113,18 @@ export const App = () => {
     }
   };
 
-  const openSignInFromHowItWorks = (plan?: SignInPlanIntent) => {
+  const openSignInFromPublicView = (plan?: SignInPlanIntent) => {
     if (authState === "authed") {
-      closeHowItWorks();
+      if (isBlog) {
+        closeBlog();
+      } else {
+        closeHowItWorks();
+      }
       return;
     }
     setIsHowItWorks(false);
+    setIsBlog(false);
+    setBlogSlug(null);
     if (typeof window !== "undefined") {
       const basePath = isLandingPage ? LANDING_PAGE_PATH : "/";
       const target = buildSignInPath({ basePath, plan });
@@ -2251,6 +2257,7 @@ export const App = () => {
         onOpenHowItWorks={openHowItWorks}
         onSelectPost={(nextSlug) => openBlog(nextSlug)}
         onBack={closeBlog}
+        onSignIn={openSignInFromPublicView}
       />
     );
   }
@@ -2263,7 +2270,7 @@ export const App = () => {
         onToggleTheme={toggleTheme}
         onOpenBlog={openBlog}
         onBack={closeHowItWorks}
-        onSignIn={openSignInFromHowItWorks}
+        onSignIn={openSignInFromPublicView}
       />
     );
   }

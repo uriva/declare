@@ -1566,7 +1566,7 @@ export const LoginView = ({
                   </li>
                   <li>
                     <a
-                      href="https://github.com/uriva/declare#self-hosting"
+                      href="https://github.com/uriva/declare#self-hosting-cloudflare-workers--d1"
                       target="_blank"
                       rel="noreferrer"
                       className="hover:text-[var(--lp-ink)] transition-colors"

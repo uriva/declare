@@ -1,6 +1,7 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { BlogView } from "../src/components/BlogView";
 import { HowItWorksView } from "../src/components/HowItWorksView";
 import { LoginView } from "../src/components/LoginView";
 import type { SignInPlanIntent } from "../src/lib/urls";
@@ -170,7 +171,119 @@ describe("HowItWorksView signed-out conversion CTAs", () => {
         link.onClick?.(click.event);
       }
     }
-    expect(onBack).toHaveBeenCalledTimes(4);
+      expect(onBack).toHaveBeenCalledTimes(4);
+    expect(onSignIn).not.toHaveBeenCalled();
+  });
+});
+
+describe("BlogView signed-out conversion CTAs", () => {
+  it.each([
+    { label: "/blog index", slug: null },
+    {
+      label: "/blog/:slug article",
+      slug: "from-26-agent-chats-to-declarative-control",
+    },
+  ])(
+    "routes signed-out Sign in and Start free with email CTAs on $label to /#sign-in while keeping brand logo on /",
+    ({ slug }) => {
+      const onBack = vi.fn();
+      const onSignIn = vi.fn<(plan?: SignInPlanIntent) => void>();
+      const onOpenHowItWorks = vi.fn();
+      const onSelectPost = vi.fn();
+
+      const tree = BlogView({
+        slug,
+        isAuthed: false,
+        theme: "light",
+        onToggleTheme: () => {},
+        onOpenHowItWorks,
+        onSelectPost,
+        onBack,
+        onSignIn,
+      }) as ReactElement;
+
+      const anchors = collectAnchors(tree);
+      const byText = (text: string) => anchors.filter((a) => a.text === text);
+
+      // Brand logo keeps standard back-to-home navigation
+      const brandLinks = byText("declare");
+      expect(brandLinks).toHaveLength(1);
+      expect(brandLinks[0].href).toBe("/");
+      const brandClick = makeClickEvent();
+      brandLinks[0].onClick?.(brandClick.event);
+      expect(brandClick.preventDefault).toHaveBeenCalledTimes(1);
+      expect(onBack).toHaveBeenCalledTimes(1);
+      expect(onSignIn).not.toHaveBeenCalled();
+
+      // Header Sign in CTA jumps to /#sign-in
+      const signInLinks = byText("Sign in");
+      expect(signInLinks).toHaveLength(1);
+      expect(signInLinks[0].href).toBe("/#sign-in");
+      const signInClick = makeClickEvent();
+      signInLinks[0].onClick?.(signInClick.event);
+      expect(signInClick.preventDefault).toHaveBeenCalledTimes(1);
+      expect(onSignIn).toHaveBeenLastCalledWith("free");
+
+      // Bottom Start free with email CTA jumps to /#sign-in
+      const startFreeLinks = byText("Start free with email");
+      expect(startFreeLinks).toHaveLength(1);
+      expect(startFreeLinks[0].href).toBe("/#sign-in");
+      const startClick = makeClickEvent();
+      startFreeLinks[0].onClick?.(startClick.event);
+      expect(startClick.preventDefault).toHaveBeenCalledTimes(1);
+      expect(onSignIn).toHaveBeenLastCalledWith("free");
+
+      // Modifier clicks let the browser follow href natively without intercepting
+      const modClick = makeClickEvent({ ctrlKey: true });
+      const prevCalls = onSignIn.mock.calls.length;
+      startFreeLinks[0].onClick?.(modClick.event);
+      expect(modClick.preventDefault).not.toHaveBeenCalled();
+      expect(onSignIn).toHaveBeenCalledTimes(prevCalls);
+    },
+  );
+
+  it("keeps signed-in workspace navigation on / without #sign-in links", () => {
+    const onBack = vi.fn();
+    const onSignIn = vi.fn();
+
+    const html = renderToStaticMarkup(
+      <BlogView
+        slug="why-i-stopped-managing-agent-chat-threads"
+        isAuthed
+        theme="light"
+        onToggleTheme={() => {}}
+        onOpenHowItWorks={() => {}}
+        onSelectPost={() => {}}
+        onBack={onBack}
+        onSignIn={onSignIn}
+      />,
+    );
+
+    expect(html).not.toContain("#sign-in");
+    expect(html).toContain("Workspace");
+    expect(html).toContain("Back to workspace");
+
+    const tree = BlogView({
+      slug: "why-i-stopped-managing-agent-chat-threads",
+      isAuthed: true,
+      theme: "light",
+      onToggleTheme: () => {},
+      onOpenHowItWorks: () => {},
+      onSelectPost: () => {},
+      onBack,
+      onSignIn,
+    }) as ReactElement;
+
+    const anchors = collectAnchors(tree);
+    for (const label of ["Workspace", "Back to workspace"]) {
+      const matches = anchors.filter((a) => a.text === label);
+      expect(matches).toHaveLength(1);
+      expect(matches[0].href).toBe("/");
+      const click = makeClickEvent();
+      matches[0].onClick?.(click.event);
+      expect(click.preventDefault).toHaveBeenCalledTimes(1);
+    }
+    expect(onBack).toHaveBeenCalledTimes(2);
     expect(onSignIn).not.toHaveBeenCalled();
   });
 });

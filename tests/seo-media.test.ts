@@ -153,6 +153,10 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
       expect(runFirst).not.toContain("/declare-explainer-light.mp4");
       expect(runFirst).toContain("/declare-26-chats-explainer.mp4");
       expect(runFirst).toContain("/declare-26-chats-explainer-light.mp4");
+      expect(runFirst).toContain("/how-it-works");
+      expect(runFirst).toContain("/how-it-works/*");
+      expect(runFirst).toContain("/blog");
+      expect(runFirst).toContain("/blog/*");
       expect(runFirst).toContain("/robots.txt");
       expect(runFirst).toContain("/sitemap.xml");
     }
@@ -298,6 +302,11 @@ describe("public/robots.txt and public/sitemap.xml", () => {
     expect(sitemapXml).toContain(
       "<loc>https://declare.uriv.me/blog/why-i-stopped-managing-agent-chat-threads</loc>",
     );
+    const urlBlocks = [...sitemapXml.matchAll(/<url>[\s\S]*?<\/url>/g)];
+    expect(urlBlocks).toHaveLength(5);
+    for (const [block] of urlBlocks) {
+      expect(block).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+    }
     expect(sitemapXml).toContain("</urlset>");
   });
 
@@ -377,13 +386,10 @@ describe("public/robots.txt and public/sitemap.xml", () => {
     );
     const fallbackSitemapBody = await fallbackSitemap.text();
     expect(fallbackSitemapBody).not.toContain("<html");
-    expect(fallbackSitemapBody).toContain("<loc>https://declare.uriv.me/</loc>");
-    expect(fallbackSitemapBody).toContain(
-      "<loc>https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control</loc>",
-    );
+    expect(fallbackSitemapBody.trim()).toBe(sitemapXml.trim());
   });
 
-  it("injects article meta tags for /blog/:slug", async () => {
+  it("rewrites canonical, title, description, OG, and Twitter tags for /how-it-works (with or without trailing slash)", async () => {
     const indexHtml = readProjectFile("index.html");
     const envWithIndex = makeMockEnv({
       assetResponses: {
@@ -394,21 +400,178 @@ describe("public/robots.txt and public/sitemap.xml", () => {
           }),
       },
     });
-    const res = await worker.fetch(
-      new Request(
-        "https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control",
-      ),
-      envWithIndex,
-      {} as ExecutionContext,
-    );
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain(
-      "<title>Scaling from 26 agent chats to a declarative control plane — declare</title>",
-    );
-    expect(html).toContain('<meta property="og:type" content="article" />');
-    expect(html).toContain(
-      '<link rel="canonical" href="https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control" />',
-    );
+
+    for (const path of ["/how-it-works", "/how-it-works/"]) {
+      const res = await worker.fetch(
+        new Request(`https://declare.uriv.me${path}`),
+        envWithIndex,
+        {} as ExecutionContext,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      const html = await res.text();
+      expect(html).toContain("<title>How it works — declare</title>");
+      expect(html).toContain(
+        '<link rel="canonical" href="https://declare.uriv.me/how-it-works" />',
+      );
+      expect(html).toContain('<meta property="og:type" content="website" />');
+      expect(html).toContain(
+        '<meta property="og:url" content="https://declare.uriv.me/how-it-works" />',
+      );
+      expect(html).toContain(
+        '<meta property="og:title" content="How it works — declare" />',
+      );
+      expect(html).toContain(
+        '<meta name="twitter:title" content="How it works — declare" />',
+      );
+      expect(html).toContain('name="description" content="Define Constraints, Goals, and Strategy');
+      expect(html).toContain('property="og:description" content="Define Constraints, Goals, and Strategy');
+      expect(html).toContain('name="twitter:description" content="Define Constraints, Goals, and Strategy');
+      expect(html).not.toContain(
+        '<link rel="canonical" href="https://declare.uriv.me/" />',
+      );
+      expect(html).not.toContain(
+        "<title>declare — Stop managing agent chat threads</title>",
+      );
+    }
+  });
+
+  it("rewrites canonical, title, description, OG, and Twitter tags for /blog index (with or without trailing slash)", async () => {
+    const indexHtml = readProjectFile("index.html");
+    const envWithIndex = makeMockEnv({
+      assetResponses: {
+        "/index.html": () =>
+          new Response(indexHtml, {
+            status: 200,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          }),
+      },
+    });
+
+    for (const path of ["/blog", "/blog/"]) {
+      const res = await worker.fetch(
+        new Request(`https://declare.uriv.me${path}`),
+        envWithIndex,
+        {} as ExecutionContext,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      const html = await res.text();
+      expect(html).toContain("<title>Blog — declare</title>");
+      expect(html).toContain(
+        '<link rel="canonical" href="https://declare.uriv.me/blog" />',
+      );
+      expect(html).toContain('<meta property="og:type" content="website" />');
+      expect(html).toContain(
+        '<meta property="og:url" content="https://declare.uriv.me/blog" />',
+      );
+      expect(html).toContain(
+        '<meta property="og:title" content="Blog — declare" />',
+      );
+      expect(html).toContain(
+        '<meta name="twitter:title" content="Blog — declare" />',
+      );
+      expect(html).toContain('name="description" content="Essays on declarative AI agent control');
+      expect(html).toContain('property="og:description" content="Essays on declarative AI agent control');
+      expect(html).toContain('name="twitter:description" content="Essays on declarative AI agent control');
+      expect(html).not.toContain(
+        '<link rel="canonical" href="https://declare.uriv.me/" />',
+      );
+      expect(html).not.toContain(
+        "<title>declare — Stop managing agent chat threads</title>",
+      );
+    }
+  });
+
+  it("injects article meta tags and BlogPosting JSON-LD for /blog/:slug (with or without trailing slash)", async () => {
+    const indexHtml = readProjectFile("index.html");
+    const envWithIndex = makeMockEnv({
+      assetResponses: {
+        "/index.html": () =>
+          new Response(indexHtml, {
+            status: 200,
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          }),
+      },
+    });
+
+    const cases = [
+      {
+        path: "/blog/from-26-agent-chats-to-declarative-control",
+        canonical:
+          "https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control",
+        headline:
+          "Scaling from 26 agent chats to a declarative control plane",
+        datePublished: "2026-12-28",
+      },
+      {
+        path: "/blog/why-i-stopped-managing-agent-chat-threads/",
+        canonical:
+          "https://declare.uriv.me/blog/why-i-stopped-managing-agent-chat-threads",
+        headline: "Why I stopped managing agent chat threads",
+        datePublished: "2026-12-24",
+      },
+    ];
+
+    for (const tc of cases) {
+      const res = await worker.fetch(
+        new Request(`https://declare.uriv.me${tc.path}`),
+        envWithIndex,
+        {} as ExecutionContext,
+      );
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain(`<title>${tc.headline} — declare</title>`);
+      expect(html).toContain('<meta property="og:type" content="article" />');
+      expect(html).toContain(`<link rel="canonical" href="${tc.canonical}" />`);
+      expect(html).toContain(`<meta property="og:url" content="${tc.canonical}" />`);
+      expect(html).toContain(
+        `<meta name="twitter:title" content="${tc.headline} — declare" />`,
+      );
+
+      // Replaces SoftwareApplication JSON-LD with BlogPosting JSON-LD
+      const ldMatches = [
+        ...html.matchAll(
+          /<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/gi,
+        ),
+      ];
+      expect(ldMatches).toHaveLength(1);
+      const jsonLd = JSON.parse(ldMatches[0][1]) as {
+        "@context": string;
+        "@type": string;
+        headline: string;
+        description: string;
+        datePublished: string;
+        url: string;
+        author: { "@type": string; name: string; url: string };
+        publisher: {
+          "@type": string;
+          name: string;
+          url: string;
+          logo: { "@type": string; url: string };
+        };
+      };
+      expect(jsonLd["@context"]).toBe("https://schema.org");
+      expect(jsonLd["@type"]).toBe("BlogPosting");
+      expect(jsonLd.headline).toBe(tc.headline);
+      expect(jsonLd.description.length).toBeGreaterThan(20);
+      expect(jsonLd.datePublished).toBe(tc.datePublished);
+      expect(jsonLd.url).toBe(tc.canonical);
+      expect(jsonLd.author).toEqual({
+        "@type": "Person",
+        name: "Uri Valevski",
+        url: "https://uriv.me",
+      });
+      expect(jsonLd.publisher).toEqual({
+        "@type": "Organization",
+        name: "declare",
+        url: "https://declare.uriv.me/",
+        logo: {
+          "@type": "ImageObject",
+          url: "https://declare.uriv.me/og.png",
+        },
+      });
+      expect(html).not.toContain('"@type": "SoftwareApplication"');
+    }
   });
 });
