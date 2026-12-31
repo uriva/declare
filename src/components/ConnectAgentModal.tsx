@@ -41,6 +41,7 @@ type ModalView = "choose" | "orchestrator" | "user-api" | "manage";
 interface ConnectAgentModalProps {
   project?: Project | null;
   projects?: ProjectSummary[];
+  projectCount?: number;
   members?: ProjectMember[];
   viewerEmail?: string | null;
   viewerRole?: ProjectMemberRole;
@@ -50,6 +51,8 @@ interface ConnectAgentModalProps {
   webhooks?: ProjectWebhook[];
   schedules?: ProjectSchedule[];
   agents?: ProjectAgent[];
+  initialView?: ModalView;
+  onCreateProject?: () => void;
   onControlAgent?: (
     name: string,
     input: { action: "cancel" | "kill" | "switch_model"; model?: string },
@@ -123,6 +126,7 @@ const CommandRow = ({
 export const ConnectAgentModal = ({
   project = null,
   projects = [],
+  projectCount,
   members = [],
   viewerEmail = null,
   viewerRole = "admin",
@@ -132,12 +136,14 @@ export const ConnectAgentModal = ({
   webhooks = [],
   schedules = [],
   agents = [],
+  initialView = "choose",
+  onCreateProject,
   onControlAgent,
   onUpdateCoordinator,
   onClose,
   onChanged,
 }: ConnectAgentModalProps) => {
-  const [view, setView] = useState<ModalView>("choose");
+  const [view, setView] = useState<ModalView>(initialView);
   const [tokens, setTokens] = useState<ApiTokenInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [tokenName, setTokenName] = useState("");
@@ -160,6 +166,13 @@ export const ConnectAgentModal = ({
   });
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const displayHost =
+    typeof window !== "undefined" && window.location.host
+      ? window.location.host
+      : "declare.uriv.me";
+  const effectiveProjectCount =
+    projectCount ?? (project ? Math.max(projects.length, 1) : projects.length);
+  const hasZeroProjects = effectiveProjectCount === 0;
 
   const loadTokens = useCallback(async () => {
     setLoading(true);
@@ -490,6 +503,8 @@ export const ConnectAgentModal = ({
                         {adminActiveProjects.length === 1 ? "project" : "projects"}
                       </span>
                     </>
+                  ) : hasZeroProjects ? (
+                    <span>Create a project first to run an agent</span>
                   ) : (
                     <>
                       <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-500" />
@@ -529,6 +544,36 @@ export const ConnectAgentModal = ({
         <div className="p-5 overflow-y-auto space-y-4">
           {error && (
             <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
+          )}
+
+          {hasZeroProjects && view !== "manage" && (
+            <div
+              data-zero-project-callout
+              className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-neutral-900/50 p-3.5 space-y-2.5"
+            >
+              <div className="space-y-1">
+                <p className="text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                  Create your first project first
+                </p>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  Create a project before connecting an agent so Claire has a
+                  workspace and Goals/Constraints document to run.
+                </p>
+              </div>
+              {onCreateProject && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onCreateProject();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 active:scale-95 transition-[opacity,transform] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Create your first project
+                </button>
+              )}
+            </div>
           )}
 
           {view === "choose" && (
@@ -1281,6 +1326,22 @@ export const ConnectAgentModal = ({
                 </>
               )}
             </div>
+          )}
+          {view !== "manage" && (
+            <p
+              data-mobile-terminal-note
+              className="sm:hidden rounded-xl border border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/70 dark:bg-neutral-900/40 px-3 py-2.5 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed"
+            >
+              <code className="font-mono text-neutral-700 dark:text-neutral-300">
+                dcl
+              </code>{" "}
+              runs from a computer or server terminal — copy the commands from
+              here or open{" "}
+              <span className="font-mono text-neutral-700 dark:text-neutral-300">
+                {displayHost}
+              </span>{" "}
+              on your laptop when you&apos;re ready.
+            </p>
           )}
         </div>
       </div>

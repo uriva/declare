@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Plus } from "lucide-react";
 import type { ProjectSummary } from "../types";
 
 interface ProjectSwitcherProps {
@@ -8,6 +8,7 @@ interface ProjectSwitcherProps {
   isCrossProjectView: boolean;
   onSelectProject: (projectId: string) => void;
   onSelectAllProjects: () => void;
+  onCreateProject?: () => void;
   initialOpen?: boolean;
 }
 
@@ -32,6 +33,7 @@ export const ProjectSwitcher = ({
   isCrossProjectView,
   onSelectProject,
   onSelectAllProjects,
+  onCreateProject,
   initialOpen = false,
 }: ProjectSwitcherProps) => {
   const [open, setOpen] = useState(initialOpen);
@@ -48,8 +50,19 @@ export const ProjectSwitcher = ({
     [isCrossProjectView, projects, selectedId],
   );
 
-  // Index 0 = "All projects", indices 1..N = projects
-  const totalOptions = projects.length > 0 ? projects.length + 1 : 0;
+  // Index 0 = "All projects", indices 1..N = projects, optional last index = "New project"
+  const hasCreateOption = Boolean(onCreateProject);
+  const createOptionIndex = hasCreateOption
+    ? projects.length > 0
+      ? projects.length + 1
+      : 0
+    : -1;
+  const totalOptions =
+    projects.length > 0
+      ? projects.length + 1 + (hasCreateOption ? 1 : 0)
+      : hasCreateOption
+        ? 1
+        : 0;
   const selectedIndex = useMemo(() => {
     if (projects.length === 0) return -1;
     if (isCrossProjectView || !selectedId) return 0;
@@ -85,8 +98,8 @@ export const ProjectSwitcher = ({
 
   useEffect(() => {
     if (!open) return;
-    setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : 0);
-  }, [open, selectedIndex]);
+    setHighlightedIndex(selectedIndex >= 0 ? selectedIndex : totalOptions > 0 ? 0 : -1);
+  }, [open, selectedIndex, totalOptions]);
 
   useEffect(() => {
     if (!open || highlightedIndex < 0) return;
@@ -97,6 +110,10 @@ export const ProjectSwitcher = ({
 
   const selectOptionAt = (index: number) => {
     setOpen(false);
+    if (hasCreateOption && index === createOptionIndex) {
+      onCreateProject?.();
+      return;
+    }
     triggerRef.current?.focus();
     if (index === 0) {
       if (projects.length > 0) onSelectAllProjects();
@@ -172,9 +189,33 @@ export const ProjectSwitcher = ({
         >
           <div className="max-h-[min(60vh,360px)] overflow-y-auto overscroll-y-contain space-y-0.5">
             {projects.length === 0 ? (
-              <div className="px-3 py-2.5 text-sm text-neutral-400 dark:text-neutral-500">
-                No projects
-              </div>
+              onCreateProject ? (
+                <button
+                  ref={(el) => {
+                    optionRefs.current[0] = el;
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  onMouseEnter={() => setHighlightedIndex(0)}
+                  onClick={() => selectOptionAt(0)}
+                  className={`w-full px-3 py-2 rounded-xl text-sm whitespace-nowrap flex items-center gap-2 text-left font-medium transition-colors cursor-pointer ${
+                    highlightedIndex === 0
+                      ? "bg-neutral-100/80 dark:bg-neutral-800/70 text-neutral-950 dark:text-white"
+                      : "text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/70"
+                  }`}
+                >
+                  <Plus
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0"
+                  />
+                  <span>New project</span>
+                </button>
+              ) : (
+                <div className="px-3 py-2.5 text-sm text-neutral-400 dark:text-neutral-500">
+                  No projects
+                </div>
+              )
             ) : (
               <>
                 <button
@@ -257,6 +298,35 @@ export const ProjectSwitcher = ({
               </>
             )}
           </div>
+          {projects.length > 0 && onCreateProject && (
+            <>
+              <div
+                role="separator"
+                className="my-1 border-t border-neutral-100 dark:border-neutral-800/80"
+              />
+              <button
+                ref={(el) => {
+                  optionRefs.current[createOptionIndex] = el;
+                }}
+                type="button"
+                role="option"
+                aria-selected={false}
+                onMouseEnter={() => setHighlightedIndex(createOptionIndex)}
+                onClick={() => selectOptionAt(createOptionIndex)}
+                className={`w-full px-3 py-2 rounded-xl text-sm whitespace-nowrap flex items-center gap-2 text-left transition-colors cursor-pointer ${
+                  highlightedIndex === createOptionIndex
+                    ? "bg-neutral-100/70 dark:bg-neutral-800/60 text-neutral-950 dark:text-white"
+                    : "text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/60"
+                }`}
+              >
+                <Plus
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-neutral-400 shrink-0"
+                />
+                <span>New project</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
