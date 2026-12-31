@@ -14,7 +14,19 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { trackEvent } from "../lib/analytics";
+import {
+  trackEventOnce,
+  trackExplainerVideoEnded,
+  trackExplainerVideoProgress,
+  trackLandingCtaClicked,
+  trackLandingOutboundClicked,
+  trackLandingTabSelected,
+  trackSigninEmailFocused,
+  trackSigninFormSubmitted,
+  type LandingCta,
+  type LandingOutboundLocation,
+  type LandingOutboundTarget,
+} from "../lib/analytics";
 import { formatUserHandle } from "../lib/format";
 import { DECLARE_PLANS } from "../lib/pricing";
 import {
@@ -31,6 +43,7 @@ import {
   syncVideoTime,
 } from "../lib/videoFullscreen";
 import { AgentPromptBox } from "./AgentPromptBox";
+import { GitHubIcon } from "./GitHubIcon";
 import { LandingHeroCanvas, type HeroScene } from "./LandingHeroCanvas";
 
 interface LoginViewProps {
@@ -417,8 +430,6 @@ const PillarDiagramVault = () => (
   </svg>
 );
 
-let explainerVideoPlayTracked = false;
-
 export const LoginView = ({
   theme = "light",
   onToggleTheme,
@@ -503,7 +514,13 @@ export const LoginView = ({
     [focusSignInSection],
   );
 
-  const handlePrimaryAction = (plan: SignInPlanIntent = "free") => {
+  const handlePrimaryAction = (
+    plan: SignInPlanIntent = "free",
+    cta?: LandingCta,
+  ) => {
+    if (!isAuthed && cta) {
+      trackLandingCtaClicked(cta, "/");
+    }
     if (isAuthed && onOpenWorkspace) {
       onOpenWorkspace();
       return;
@@ -548,10 +565,20 @@ export const LoginView = ({
 
   const handleExplainerPlay = () => {
     setVideoStarted(true);
-    if (!explainerVideoPlayTracked) {
-      explainerVideoPlayTracked = true;
-      trackEvent("explainer_video_played");
-    }
+    trackEventOnce("explainer_video_played", "explainer_video_played");
+  };
+
+  const handleExplainerTimeUpdate = (
+    e: React.SyntheticEvent<HTMLVideoElement>,
+  ) => {
+    trackExplainerVideoProgress(
+      e.currentTarget.currentTime,
+      e.currentTarget.duration,
+    );
+  };
+
+  const handleExplainerEnded = () => {
+    trackExplainerVideoEnded();
   };
 
   const startExplainerVideo = () => {
@@ -590,6 +617,7 @@ export const LoginView = ({
   };
 
   const scrollToDemoAndPlay = () => {
+    trackLandingCtaClicked("hero_watch_walkthrough", "/");
     const target = document.getElementById("demo");
     if (target) {
       target.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -637,19 +665,28 @@ export const LoginView = ({
     }
   }, [isAuthed]);
 
-  const handleBlogClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      onOpenBlog();
-    }
-  };
+  const handleBlogClick =
+    (
+      target: Extract<LandingOutboundTarget, "blog" | "essay">,
+      location: LandingOutboundLocation,
+    ) =>
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      trackLandingOutboundClicked(target, location);
+      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        onOpenBlog();
+      }
+    };
 
-  const handleHowItWorksClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      onOpenHowItWorks();
-    }
-  };
+  const handleHowItWorksClick =
+    (location: LandingOutboundLocation) =>
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      trackLandingOutboundClicked("how_it_works", location);
+      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        onOpenHowItWorks();
+      }
+    };
 
   const sendLink = async (targetEmail: string, isResend = false) => {
     const clean = targetEmail.trim();
@@ -659,6 +696,9 @@ export const LoginView = ({
     setResent(false);
     try {
       const res = await api.requestMagicLink(clean, getNextPath());
+      if (!isResend) {
+        trackSigninFormSubmitted("/", "sent");
+      }
       setSentTo(res.email);
       if (isResend) {
         setResent(true);
@@ -676,6 +716,9 @@ export const LoginView = ({
         );
       }
     } catch (err) {
+      if (!isResend) {
+        trackSigninFormSubmitted("/", "error");
+      }
       setError(
         err instanceof Error ? err.message : "Could not send sign-in email",
       );
@@ -740,6 +783,7 @@ export const LoginView = ({
               href="https://github.com/uriva/declare"
               target="_blank"
               rel="noreferrer"
+              onClick={() => trackLandingOutboundClicked("github", "nav")}
               className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono border border-white/25 bg-black/20 text-white/90 hover:bg-black/35 hover:border-white/45 transition-colors whitespace-nowrap"
             >
               Open source · MIT
@@ -747,17 +791,17 @@ export const LoginView = ({
             </a>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-6 text-sm text-white/85">
+          <div className="flex items-center gap-2 sm:gap-6 text-sm text-white/85">
             <a
               href={BLOG_PATH}
-              onClick={handleBlogClick}
+              onClick={handleBlogClick("blog", "nav")}
               className="hidden sm:inline-block hover:text-white transition-colors whitespace-nowrap"
             >
               Blog
             </a>
             <a
               href={HOW_IT_WORKS_PATH}
-              onClick={handleHowItWorksClick}
+              onClick={handleHowItWorksClick("nav")}
               className="hidden md:inline-block hover:text-white transition-colors whitespace-nowrap"
             >
               How it works
@@ -767,6 +811,17 @@ export const LoginView = ({
               className="hidden sm:inline-block hover:text-white transition-colors whitespace-nowrap"
             >
               Pricing
+            </a>
+            <a
+              href="https://github.com/uriva/declare"
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => trackLandingOutboundClicked("github", "nav")}
+              aria-label="Open source on GitHub"
+              title="Open source on GitHub"
+              className="sm:hidden w-9 h-9 rounded-full inline-flex items-center justify-center border border-white/25 bg-black/20 text-white/90 hover:bg-black/35 hover:border-white/45 transition-colors shrink-0"
+            >
+              <GitHubIcon className="w-4 h-4" />
             </a>
             {onToggleTheme && (
               <button
@@ -789,7 +844,7 @@ export const LoginView = ({
             )}
             <button
               type="button"
-              onClick={() => handlePrimaryAction("free")}
+              onClick={() => handlePrimaryAction("free", "nav_sign_in")}
               className="px-4 h-9 rounded-full text-xs sm:text-sm font-medium border border-white/30 bg-black/25 text-white hover:bg-black/45 hover:border-white/55 transition-colors whitespace-nowrap cursor-pointer"
             >
               {isAuthed ? "Open workspace" : "Sign in"}
@@ -820,7 +875,7 @@ export const LoginView = ({
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={() => handlePrimaryAction("free")}
+                onClick={() => handlePrimaryAction("free", "hero_start_free")}
                 className="lp-primary-pill"
               >
                 {primaryCtaLabel}
@@ -855,7 +910,12 @@ export const LoginView = ({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setScene(item.id)}
+                  onClick={() => {
+                    if (item.id !== scene) {
+                      trackLandingTabSelected(item.id);
+                      setScene(item.id);
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-mono transition-colors whitespace-nowrap cursor-pointer ${
                     active
                       ? "bg-white text-[#0a0a0c] font-medium"
@@ -907,6 +967,8 @@ export const LoginView = ({
                 playsInline
                 preload="metadata"
                 onPlay={handleExplainerPlay}
+                onTimeUpdate={handleExplainerTimeUpdate}
+                onEnded={handleExplainerEnded}
                 className="w-full h-full object-contain block"
               />
               {!videoStarted && (
@@ -948,7 +1010,7 @@ export const LoginView = ({
               <div className="flex flex-wrap items-center gap-4">
                 <a
                   href={BLOG_PATH}
-                  onClick={handleBlogClick}
+                  onClick={handleBlogClick("blog", "demo")}
                   className="inline-flex items-center gap-1 text-sm font-medium text-[var(--lp-ink)] hover:opacity-70 transition-opacity whitespace-nowrap"
                 >
                   Read the blog post
@@ -956,7 +1018,7 @@ export const LoginView = ({
                 </a>
                 <a
                   href={HOW_IT_WORKS_PATH}
-                  onClick={handleHowItWorksClick}
+                  onClick={handleHowItWorksClick("demo")}
                   className="inline-flex items-center gap-1 text-sm text-[var(--lp-ink-muted)] hover:text-[var(--lp-ink)] transition-colors whitespace-nowrap"
                 >
                   How it works
@@ -1040,6 +1102,10 @@ export const LoginView = ({
                         </span>
                         . Both expire in 30 minutes.
                       </p>
+                      <p className="sm:hidden text-xs text-[var(--lp-ink-muted)] leading-relaxed">
+                        Open the link on your laptop within 30 minutes, or enter
+                        the code below.
+                      </p>
                     </div>
                   </div>
 
@@ -1110,6 +1176,7 @@ export const LoginView = ({
                     ref={emailInputRef}
                     type="email"
                     value={email}
+                    onFocus={() => trackSigninEmailFocused("/")}
                     onChange={(e) => {
                       setEmail(e.target.value);
                       if (error) setError(null);
@@ -1140,13 +1207,25 @@ export const LoginView = ({
                         ? "Continue with email"
                         : "Continue free with email"}
                   </button>
+
+                  <p
+                    data-mobile-handoff-cue
+                    className="sm:hidden text-xs text-[var(--lp-ink-muted)] leading-relaxed"
+                  >
+                    On your phone? Enter your email to send a sign-in link &amp;
+                    6-digit code you can open on your laptop (valid 30 min).
+                  </p>
                 </form>
               )}
                 </>
               )}
             </div>
 
-            <AgentPromptBox compact />
+            <AgentPromptBox
+              compact
+              source="landing"
+              outboundLocation="demo"
+            />
           </div>
         </div>
       </section>
@@ -1168,7 +1247,7 @@ export const LoginView = ({
 
           <a
             href={BLOG_PATH}
-            onClick={handleBlogClick}
+            onClick={handleBlogClick("essay", "demo")}
             className="group max-w-md rounded-2xl border border-[var(--lp-hairline)] bg-[var(--lp-paper-card)] px-5 py-4 flex items-start justify-between gap-4 hover:border-[var(--lp-ink-faint)] transition-colors"
           >
             <div className="space-y-1">
@@ -1322,6 +1401,7 @@ export const LoginView = ({
               href="https://github.com/uriva/declare"
               target="_blank"
               rel="noreferrer"
+              onClick={() => trackLandingOutboundClicked("github", "pricing")}
               className="underline underline-offset-4 hover:text-[var(--lp-ink)] transition-colors"
             >
               Open source (MIT)
@@ -1375,7 +1455,12 @@ export const LoginView = ({
               <div>
                 <button
                   type="button"
-                  onClick={() => handlePrimaryAction(plan.id)}
+                  onClick={() =>
+                    handlePrimaryAction(
+                      plan.id,
+                      plan.id === "pro" ? "pricing_pro" : "pricing_free",
+                    )
+                  }
                   className="lp-surface-pill"
                 >
                   {isAuthed
@@ -1448,7 +1533,7 @@ export const LoginView = ({
                   <li>
                     <a
                       href={BLOG_PATH}
-                      onClick={handleBlogClick}
+                      onClick={handleBlogClick("blog", "footer")}
                       className="hover:text-[var(--lp-ink)] transition-colors"
                     >
                       Blog
@@ -1457,7 +1542,7 @@ export const LoginView = ({
                   <li>
                     <a
                       href={HOW_IT_WORKS_PATH}
-                      onClick={handleHowItWorksClick}
+                      onClick={handleHowItWorksClick("footer")}
                       className="hover:text-[var(--lp-ink)] transition-colors"
                     >
                       How it works
@@ -1511,6 +1596,9 @@ export const LoginView = ({
                       href="/cli/SKILL.md"
                       target="_blank"
                       rel="noreferrer"
+                      onClick={() =>
+                        trackLandingOutboundClicked("skill_md", "footer")
+                      }
                       className="hover:text-[var(--lp-ink)] transition-colors"
                     >
                       SKILL.md
@@ -1549,6 +1637,9 @@ export const LoginView = ({
                       href="https://github.com/uriva/declare"
                       target="_blank"
                       rel="noreferrer"
+                      onClick={() =>
+                        trackLandingOutboundClicked("github", "footer")
+                      }
                       className="hover:text-[var(--lp-ink)] transition-colors"
                     >
                       GitHub
@@ -1569,6 +1660,9 @@ export const LoginView = ({
                       href="https://github.com/uriva/declare#self-hosting-cloudflare-workers--d1"
                       target="_blank"
                       rel="noreferrer"
+                      onClick={() =>
+                        trackLandingOutboundClicked("self_host", "footer")
+                      }
                       className="hover:text-[var(--lp-ink)] transition-colors"
                     >
                       Self-hosting
@@ -1637,6 +1731,8 @@ export const LoginView = ({
                 }
               }}
               onPlay={handleExplainerPlay}
+              onTimeUpdate={handleExplainerTimeUpdate}
+              onEnded={handleExplainerEnded}
               className="w-full h-full object-contain block"
             />
           </div>

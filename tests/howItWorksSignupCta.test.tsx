@@ -174,6 +174,27 @@ describe("HowItWorksView signed-out conversion CTAs", () => {
       expect(onBack).toHaveBeenCalledTimes(4);
     expect(onSignIn).not.toHaveBeenCalled();
   });
+
+  it("renders a mobile-visible GitHub icon link in the HowItWorksView header", () => {
+    const html = renderToStaticMarkup(
+      <HowItWorksView
+        isAuthed={false}
+        theme="light"
+        onToggleTheme={() => {}}
+        onOpenBlog={() => {}}
+        onBack={() => {}}
+        onSignIn={() => {}}
+      />,
+    );
+
+    const githubLinkMatch = html.match(
+      /<a[^>]*href="https:\/\/github\.com\/uriva\/declare"[^>]*aria-label="Open source on GitHub"[^>]*>([\s\S]*?)<\/a>/,
+    );
+    expect(githubLinkMatch).not.toBeNull();
+    expect(githubLinkMatch?.[0]).not.toContain("hidden sm:inline-flex");
+    expect(githubLinkMatch?.[0]).toContain("inline-flex");
+    expect(githubLinkMatch?.[1]).toContain('class="hidden sm:inline">Open source</span>');
+  });
 });
 
 describe("BlogView signed-out conversion CTAs", () => {

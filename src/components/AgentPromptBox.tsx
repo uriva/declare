@@ -1,8 +1,16 @@
 import { useState } from "react";
 import { ArrowUpRight, Check, Copy } from "lucide-react";
+import {
+  trackAgentPromptCopied,
+  trackLandingOutboundClicked,
+  type LandingOutboundLocation,
+} from "../lib/analytics";
 
 interface AgentPromptBoxProps {
   compact?: boolean;
+  source?: string;
+  format?: string;
+  outboundLocation?: LandingOutboundLocation;
 }
 
 const getOrigin = (): string => {
@@ -10,7 +18,12 @@ const getOrigin = (): string => {
   return window.location.origin;
 };
 
-export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
+export const AgentPromptBox = ({
+  compact = false,
+  source = "unknown",
+  format,
+  outboundLocation,
+}: AgentPromptBoxProps) => {
   const [copied, setCopied] = useState(false);
   const origin = getOrigin();
   const skillUrl = `${origin}/cli/SKILL.md`;
@@ -32,6 +45,7 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
         document.body.removeChild(textarea);
       }
     }
+    trackAgentPromptCopied(source, format);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   };
@@ -75,6 +89,11 @@ export const AgentPromptBox = ({ compact = false }: AgentPromptBoxProps) => {
           href="/cli/SKILL.md"
           target="_blank"
           rel="noreferrer"
+          onClick={() => {
+            if (outboundLocation) {
+              trackLandingOutboundClicked("skill_md", outboundLocation);
+            }
+          }}
           className="inline-flex items-center gap-0.5 hover:text-black dark:hover:text-white transition-colors"
         >
           SKILL.md

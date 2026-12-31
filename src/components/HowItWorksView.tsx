@@ -1,4 +1,11 @@
 import { ArrowLeft, ArrowUpRight, Check, Lock, Moon, Sun } from "lucide-react";
+import {
+  trackLandingCtaClicked,
+  trackLandingOutboundClicked,
+  type LandingCta,
+  type LandingOutboundLocation,
+  type LandingOutboundTarget,
+} from "../lib/analytics";
 import { DECLARE_PLANS } from "../lib/pricing";
 import {
   BLOG_PATH,
@@ -7,6 +14,7 @@ import {
   type SignInPlanIntent,
 } from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
+import { GitHubIcon } from "./GitHubIcon";
 
 interface HowItWorksViewProps {
   isAuthed: boolean;
@@ -33,7 +41,11 @@ export const HowItWorksView = ({
   };
 
   const handleSignInClick =
-    (plan?: SignInPlanIntent) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+    (plan?: SignInPlanIntent, cta?: LandingCta) =>
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (!isAuthed && cta) {
+        trackLandingCtaClicked(cta, "/how-it-works");
+      }
       if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         if (isAuthed) {
@@ -48,12 +60,18 @@ export const HowItWorksView = ({
       }
     };
 
-  const handleBlogClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      onOpenBlog();
-    }
-  };
+  const handleBlogClick =
+    (
+      target: Extract<LandingOutboundTarget, "blog" | "essay">,
+      location: LandingOutboundLocation,
+    ) =>
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      trackLandingOutboundClicked(target, location);
+      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        onOpenBlog();
+      }
+    };
 
   return (
     <div className="min-h-screen bg-white text-[#0a0a0a] dark:bg-[#0a0a0a] dark:text-neutral-100">
@@ -74,7 +92,7 @@ export const HowItWorksView = ({
           <div className="flex items-center gap-2 sm:gap-3">
             <a
               href={BLOG_PATH}
-              onClick={handleBlogClick}
+              onClick={handleBlogClick("blog", "nav")}
               className="hidden sm:inline-block text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white transition-colors"
             >
               Blog
@@ -83,10 +101,14 @@ export const HowItWorksView = ({
               href="https://github.com/uriva/declare"
               target="_blank"
               rel="noreferrer"
-              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-mono rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors"
+              onClick={() => trackLandingOutboundClicked("github", "nav")}
+              aria-label="Open source on GitHub"
+              title="Open source on GitHub"
+              className="inline-flex items-center justify-center gap-1.5 w-8 h-8 sm:w-auto sm:h-auto sm:px-2.5 sm:py-1.5 text-xs font-mono rounded-full border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:text-black hover:border-neutral-400 dark:hover:text-white dark:hover:border-neutral-600 transition-colors shrink-0"
             >
-              Open source
-              <ArrowUpRight className="w-3 h-3" />
+              <GitHubIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Open source</span>
+              <ArrowUpRight className="hidden sm:inline w-3 h-3" />
             </a>
 
             <button
@@ -104,7 +126,7 @@ export const HowItWorksView = ({
 
             <a
               href={isAuthed ? "/" : SIGN_IN_PATH}
-              onClick={handleSignInClick("free")}
+              onClick={handleSignInClick("free", "how_it_works_sign_in")}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
             >
               {isAuthed ? "Workspace" : "Sign in"}
@@ -141,7 +163,7 @@ export const HowItWorksView = ({
             state across projects.{" "}
             <a
               href={BLOG_PATH}
-              onClick={handleBlogClick}
+              onClick={handleBlogClick("essay", "demo")}
               className="underline underline-offset-4 text-neutral-900 dark:text-neutral-100 hover:opacity-75 transition-opacity"
             >
               Read the full backstory
@@ -152,7 +174,7 @@ export const HowItWorksView = ({
             <div className="pt-1 flex flex-wrap items-center gap-3">
               <a
                 href={SIGN_IN_PATH}
-                onClick={handleSignInClick("free")}
+                onClick={handleSignInClick("free", "how_it_works_sign_in")}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
               >
                 Start free with email
@@ -164,7 +186,7 @@ export const HowItWorksView = ({
             </div>
           )}
           <div className="pt-2 max-w-xl">
-            <AgentPromptBox />
+            <AgentPromptBox source="how_it_works" />
           </div>
         </section>
 
@@ -649,7 +671,10 @@ export const HowItWorksView = ({
                       ? "/"
                       : buildSignInPath({ plan: plan.id })
                   }
-                  onClick={handleSignInClick(plan.id)}
+                  onClick={handleSignInClick(
+                    plan.id,
+                    plan.id === "pro" ? "pricing_pro" : "pricing_free",
+                  )}
                   className={`w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-full text-xs font-medium transition-opacity hover:opacity-90 ${
                     plan.id === "pro"
                       ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
@@ -675,7 +700,7 @@ export const HowItWorksView = ({
           </p>
           <a
             href={isAuthed ? "/" : SIGN_IN_PATH}
-            onClick={handleSignInClick("free")}
+            onClick={handleSignInClick("free", "how_it_works_sign_in")}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 transition-opacity"
           >
             {isAuthed ? "Back to workspace" : "Sign in"}
