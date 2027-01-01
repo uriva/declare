@@ -53,7 +53,7 @@ import type {
   ProjectSummary,
   SharedFile,
 } from "./types";
-import { formatTokenCount, formatUserHandle } from "./lib/format";
+import { formatUserHandle } from "./lib/format";
 import { formatSnoozeUntil } from "./lib/snooze";
 import {
   buildProjectHighlightsFeed,
@@ -289,6 +289,9 @@ export const App = () => {
   >([]);
   const [quotedChatHighlight, setQuotedChatHighlight] =
     useState<HighlightFeedItem | null>(null);
+  const [selectedChatAgent, setSelectedChatAgent] = useState<string>("claire");
+  const selectedChatAgentRef = useRef<string>("claire");
+  selectedChatAgentRef.current = selectedChatAgent;
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -321,6 +324,27 @@ export const App = () => {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const detailRef = useRef<ProjectDetail | null>(null);
   detailRef.current = detail;
+
+  // Keep selected chat agent aligned when switching projects
+  useEffect(() => {
+    if (!detail || detail.project.id !== selectedId) return;
+    const members = detail.agentMembers ?? [];
+    if (members.length === 0) {
+      if (selectedChatAgentRef.current !== "claire") {
+        setSelectedChatAgent("claire");
+        selectedChatAgentRef.current = "claire";
+      }
+      return;
+    }
+    const hasCurrent = members.some(
+      (m) => m.handle.toLowerCase() === selectedChatAgentRef.current.toLowerCase(),
+    );
+    if (!hasCurrent) {
+      const nextHandle = members[0].handle;
+      setSelectedChatAgent(nextHandle);
+      selectedChatAgentRef.current = nextHandle;
+    }
+  }, [detail?.project.id, detail?.agentMembers, selectedId]);
   const [detailError, setDetailError] = useState<string | null>(null);
   const refreshInFlightRef = useRef(false);
   const livePollInFlightRef = useRef(false);
@@ -1172,10 +1196,16 @@ export const App = () => {
             typeof delta.latestChatAt === "number" &&
             delta.latestChatAt > currentLatestChatAt
           ) {
+            const activeAgent = selectedChatAgentRef.current;
             void api
-              .getChat(id)
+              .getChat(id, undefined, activeAgent)
               .then((chatState) => {
-                if (selectedIdRef.current !== id) return;
+                if (
+                  selectedIdRef.current !== id ||
+                  selectedChatAgentRef.current !== activeAgent
+                ) {
+                  return;
+                }
                 const applyChat = (prev: ProjectDetail): ProjectDetail => ({
                   ...prev,
                   chatMessages: chatState.messages,
@@ -2251,6 +2281,7 @@ export const App = () => {
     const current = detailRef.current;
     if (!current || (current.chatUnreadCount ?? 0) <= 0) return;
     const projectId = current.project.id;
+    const agentHandle = selectedChatAgentRef.current;
     const now = Date.now();
     const clearUnread = (prev: ProjectDetail): ProjectDetail => ({
       ...prev,
@@ -2261,7 +2292,36 @@ export const App = () => {
       prev && prev.project.id === projectId ? clearUnread(prev) : prev,
     );
     updateCachedProjectDetail(detailCacheRef.current, projectId, clearUnread);
-    void api.markChatRead(projectId).catch(() => {});
+    void api.markChatRead(projectId, agentHandle).catch(() => {});
+  }, []);
+
+  const handleSelectChatAgent = useCallback((rawHandle: string) => {
+    const handle = rawHandle.trim().toLowerCase().replace(/^@+/, "") || "claire";
+    setSelectedChatAgent(handle);
+    selectedChatAgentRef.current = handle;
+    const projectId = selectedIdRef.current;
+    if (!projectId) return;
+    void api
+      .getChat(projectId, 80, handle)
+      .then((chatState) => {
+        if (
+          selectedIdRef.current !== projectId ||
+          selectedChatAgentRef.current !== handle
+        ) {
+          return;
+        }
+        const applyChat = (prev: ProjectDetail): ProjectDetail => ({
+          ...prev,
+          chatMessages: chatState.messages,
+          chatUnreadCount: chatState.unreadCount,
+          chatLastReadAt: chatState.lastReadAt,
+        });
+        setDetail((prev) =>
+          prev && prev.project.id === projectId ? applyChat(prev) : prev,
+        );
+        updateCachedProjectDetail(detailCacheRef.current, projectId, applyChat);
+      })
+      .catch(() => {});
   }, []);
 
   const handleMarkAllAssignedIssuesRead = useCallback(
@@ -2643,27 +2703,6 @@ export const App = () => {
       seenLogEventId &&
       latestLogEvent.id !== seenLogEventId,
   );
-  const projectUsage = activeDetail?.usage ?? null;
-  const uncachedOf = (t: { inputTokens: number; outputTokens: number }) =>
-    t.inputTokens + t.outputTokens;
-  const cachedOf = (t: { cacheReadTokens: number; cacheWriteTokens: number }) =>
-    t.cacheReadTokens + t.cacheWriteTokens;
-  const primaryUsage =
-    projectUsage && projectUsage.allTime.totalTokens > 0
-      ? projectUsage.last24h.totalTokens > 0
-        ? { label: "24h", uncachedTokens: uncachedOf(projectUsage.last24h) }
-        : projectUsage.last7d.totalTokens > 0
-          ? { label: "7d", uncachedTokens: uncachedOf(projectUsage.last7d) }
-          : { label: "all", uncachedTokens: uncachedOf(projectUsage.allTime) }
-      : null;
-  const usageTooltip =
-    projectUsage && projectUsage.allTime.totalTokens > 0
-      ? [
-          `24h: ${formatTokenCount(uncachedOf(projectUsage.last24h))} uncached (${formatTokenCount(cachedOf(projectUsage.last24h))} cached)`,
-          `7d: ${formatTokenCount(uncachedOf(projectUsage.last7d))} uncached`,
-          `All time: ${formatTokenCount(uncachedOf(projectUsage.allTime))} uncached`,
-        ].join(" · ")
-      : undefined;
 
   const handleRetryLoad = () => {
     if (projectsError && projects.length === 0) {
@@ -2751,7 +2790,7 @@ export const App = () => {
 
   const handleSendChatMessage = async (
     body: string,
-    opts?: { navigate?: boolean },
+    opts?: { navigate?: boolean; agentHandle?: string },
   ) => {
     const targetProject =
       project ?? projects.find((p) => p.id === selectedId) ?? null;
@@ -2759,12 +2798,17 @@ export const App = () => {
     const trimmed = body.trim();
     if (!trimmed) return;
     const projectId = targetProject.id;
+    const targetAgent =
+      opts?.agentHandle?.trim().toLowerCase() ||
+      selectedChatAgentRef.current ||
+      "claire";
     const optimisticId = `opt_chat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const now = Date.now();
     const optimisticMsg: ChatMessage = {
       id: optimisticId,
       projectId,
       userEmail: userEmail ?? "owner",
+      agentHandle: targetAgent,
       authorType: "human",
       authorName: userEmail ?? "owner",
       body: trimmed,
@@ -2789,7 +2833,7 @@ export const App = () => {
     }
 
     try {
-      const res = await api.sendChatMessage(projectId, trimmed);
+      const res = await api.sendChatMessage(projectId, trimmed, targetAgent);
       const reconcile = (prev: ProjectDetail): ProjectDetail => {
         const existing = (prev.chatMessages ?? []).filter(
           (m) => m.id !== optimisticId && m.id !== res.message.id,
@@ -3240,6 +3284,20 @@ export const App = () => {
     setSelectedDocPage(null);
     setSelectedEventId(null);
     setQuotedChatHighlight(item);
+    const rawAuthor = (item.author ?? "").trim().toLowerCase().replace(/^@+/, "");
+    const targetProjectMembers =
+      (detail?.project.id === item.projectId
+        ? detail.agentMembers
+        : detailCacheRef.current.get(item.projectId)?.detail.agentMembers) ?? [];
+    const matchedAgent =
+      rawAuthor && !rawAuthor.includes("@")
+        ? targetProjectMembers.find((m) => m.handle.toLowerCase() === rawAuthor)
+            ?.handle ?? null
+        : null;
+    const nextChatAgent =
+      matchedAgent ?? targetProjectMembers[0]?.handle ?? "claire";
+    setSelectedChatAgent(nextChatAgent);
+    selectedChatAgentRef.current = nextChatAgent;
     const isSameProject = item.projectId === selectedId;
     if (!isSameProject || !detail || detail.project.id !== item.projectId) {
       selectedIdRef.current = item.projectId;
@@ -3250,6 +3308,29 @@ export const App = () => {
     syncUrl(resolvedSlug, "chat", null, "push");
     if (isSameProject) {
       refreshActiveProject(item.projectId);
+    }
+    if (nextChatAgent !== "claire") {
+      void api
+        .getChat(item.projectId, 80, nextChatAgent)
+        .then((chatState) => {
+          if (
+            selectedIdRef.current !== item.projectId ||
+            selectedChatAgentRef.current !== nextChatAgent
+          ) {
+            return;
+          }
+          const applyChat = (prev: ProjectDetail): ProjectDetail => ({
+            ...prev,
+            chatMessages: chatState.messages,
+            chatUnreadCount: chatState.unreadCount,
+            chatLastReadAt: chatState.lastReadAt,
+          });
+          setDetail((prev) =>
+            prev && prev.project.id === item.projectId ? applyChat(prev) : prev,
+          );
+          updateCachedProjectDetail(detailCacheRef.current, item.projectId, applyChat);
+        })
+        .catch(() => {});
     }
   };
 
@@ -3504,17 +3585,6 @@ export const App = () => {
 
           {project && activeDetail && (
             <div className="hidden sm:flex items-center gap-1.5 ml-1 shrink-0">
-              {primaryUsage && (
-                <button
-                  type="button"
-                  onClick={() => navigateTab("events")}
-                  title={usageTooltip}
-                  className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono tabular-nums text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
-                >
-                  {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
-                </button>
-              )}
-
               {isProjectAdmin && project.status !== "killed" && (
                 <button
                   type="button"
@@ -4008,27 +4078,6 @@ export const App = () => {
                     <Plus className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
                     <span>New project</span>
                   </button>
-
-                  {project && activeDetail && primaryUsage && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowMobileMenu(false);
-                        navigateTab("events");
-                      }}
-                      title={usageTooltip}
-                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center justify-between gap-3 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-3">
-                        <Activity className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
-                        <span>Usage</span>
-                      </span>
-                      <span className="text-xs font-mono tabular-nums text-neutral-400">
-                        {formatTokenCount(primaryUsage.uncachedTokens)} / {primaryUsage.label}
-                      </span>
-                    </button>
-                  )}
 
                   {project && detail && (
                     <>
@@ -4810,6 +4859,9 @@ export const App = () => {
                 messages={activeDetail.chatMessages ?? []}
                 issues={activeDetail.issues}
                 runs={liveActiveRuns}
+                agentMembers={activeDetail.agentMembers ?? []}
+                selectedAgentHandle={selectedChatAgent}
+                onSelectAgentHandle={handleSelectChatAgent}
                 isMac={isMac}
                 quotedHighlight={quotedChatHighlight}
                 onClearQuotedHighlight={() => setQuotedChatHighlight(null)}
@@ -5125,20 +5177,22 @@ export const App = () => {
                 projectId={project.id}
                 projectSlug={project.slug}
                 secrets={activeDetail.secrets}
+                agentMembers={activeDetail.agentMembers ?? []}
                 isKilled={project.status === "killed"}
                 onAdd={async (input) => {
                   await api.upsertSecret(project.id, input);
                   await loadDetail(project.id, false);
                   flash(`Saved ${input.name}`);
                 }}
-                onUpdateHosts={async (secretId, hosts) => {
+                onUpdateHosts={async (secretId, hosts, allowedAgents) => {
                   const res = await api.updateSecretHosts(
                     project.id,
                     secretId,
                     hosts,
+                    allowedAgents,
                   );
                   await loadDetail(project.id, false);
-                  flash(res.changed ? "Updated allowed hosts" : "No changes");
+                  flash(res.changed ? "Updated secret settings" : "No changes");
                 }}
                 onDelete={async (secretId) => {
                   await api.deleteSecret(project.id, secretId);
@@ -5169,7 +5223,6 @@ export const App = () => {
                 isProjectAdmin={isProjectAdmin}
                 highlights={activeDetail.highlights}
                 movieHighlights={activeDetail.movieHighlights}
-                usage={activeDetail.usage}
                 focusEventId={selectedEventId}
                 subView={logSubView}
                 onSubViewChange={setLogSubView}
@@ -5475,6 +5528,7 @@ export const App = () => {
             setShowNewModal(true);
           }}
           members={project ? (detail?.members ?? []) : []}
+          agentMembers={project ? (detail?.agentMembers ?? []) : []}
           viewerEmail={userEmail}
           viewerRole={detail?.viewerRole ?? "admin"}
           locks={project ? (detail?.locks ?? []) : []}

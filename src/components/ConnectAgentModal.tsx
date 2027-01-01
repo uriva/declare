@@ -23,6 +23,7 @@ import {
 import { api } from "../api";
 import { formatModelShort, formatTimestamp, formatUserHandle } from "../lib/format";
 import type {
+  AgentMember,
   AgentWatcher,
   ApiTokenInfo,
   ApiTokenScope,
@@ -36,13 +37,14 @@ import type {
   ProjectWebhook,
 } from "../types";
 
-type ModalView = "choose" | "orchestrator" | "user-api" | "manage";
+type ModalView = "choose" | "agent-member" | "orchestrator" | "user-api" | "manage";
 
 interface ConnectAgentModalProps {
   project?: Project | null;
   projects?: ProjectSummary[];
   projectCount?: number;
   members?: ProjectMember[];
+  agentMembers?: AgentMember[];
   viewerEmail?: string | null;
   viewerRole?: ProjectMemberRole;
   locks?: ProjectLock[];
@@ -63,7 +65,8 @@ interface ConnectAgentModalProps {
 }
 
 const VIEW_TITLES: Record<Exclude<ModalView, "choose">, string> = {
-  orchestrator: "Connect an orchestrator",
+  "agent-member": "Add a project agent",
+  orchestrator: "Connect via CLI (dcl watch)",
   "user-api": "Connect via API as you",
   manage: "Manage connections",
 };
@@ -128,6 +131,7 @@ export const ConnectAgentModal = ({
   projects = [],
   projectCount,
   members = [],
+  agentMembers = [],
   viewerEmail = null,
   viewerRole = "admin",
   locks = [],
@@ -149,6 +153,17 @@ export const ConnectAgentModal = ({
   const [tokenName, setTokenName] = useState("");
   const [creating, setCreating] = useState(false);
   const [newToken, setNewToken] = useState<string | null>(null);
+  const [createdAgent, setCreatedAgent] = useState<{
+    agent: AgentMember;
+    token: string | null;
+    mcpUrl: string;
+  } | null>(null);
+  const [agentHandleDraft, setAgentHandleDraft] = useState("");
+  const [agentDisplayNameDraft, setAgentDisplayNameDraft] = useState("");
+  const [agentBioDraft, setAgentBioDraft] = useState("");
+  const [agentEventMode, setAgentEventMode] = useState<"direct" | "all">("direct");
+  const [agentPushUrlDraft, setAgentPushUrlDraft] = useState("");
+  const [deletingAgentHandle, setDeletingAgentHandle] = useState<string | null>(null);
   const [showGuideWithoutToken, setShowGuideWithoutToken] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -203,11 +218,70 @@ export const ConnectAgentModal = ({
 
   const navigateTo = (nextView: ModalView) => {
     setNewToken(null);
+    setCreatedAgent(null);
     setShowGuideWithoutToken(false);
     setShowDetails(false);
     setError(null);
     setTokenName("");
     setView(nextView);
+  };
+
+  const handleCreateAgentMember = async () => {
+    if (!project || creating) return;
+    const handle = agentHandleDraft
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, "");
+    if (!handle) {
+      setError("Enter a handle (e.g. muse, instinct, analyst).");
+      return;
+    }
+    setCreating(true);
+    setError(null);
+    try {
+      const res = await api.createAgentMember(project.id, {
+        handle,
+        displayName: agentDisplayNameDraft.trim() || null,
+        bio: agentBioDraft.trim() || null,
+        eventKinds: agentEventMode === "all" ? ["*"] : [],
+        pushUrl: agentPushUrlDraft.trim() || null,
+        createToken: true,
+      });
+      setCreatedAgent({
+        agent: res.agent,
+        token: res.token ?? null,
+        mcpUrl: res.mcpUrl,
+      });
+      setAgentHandleDraft("");
+      setAgentDisplayNameDraft("");
+      setAgentBioDraft("");
+      setAgentPushUrlDraft("");
+      await loadTokens();
+      onChanged();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not add project agent",
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleDeleteAgentMember = async (handle: string) => {
+    if (!project || deletingAgentHandle) return;
+    setDeletingAgentHandle(handle);
+    setError(null);
+    try {
+      await api.deleteAgentMember(project.id, handle);
+      await loadTokens();
+      onChanged();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not remove project agent",
+      );
+    } finally {
+      setDeletingAgentHandle(null);
+    }
   };
 
   const copyText = async (key: string, text: string) => {
@@ -632,6 +706,43 @@ export const ConnectAgentModal = ({
               )}
 
               <div className="space-y-2.5">
+                {project && isProjectAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("agent-member")}
+                    className="w-full text-left rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 p-4 transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="p-2 rounded-lg bg-neutral-100 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 shrink-0">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                            Add a project agent (MCP / API)
+                          </span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
+                            this project
+                          </span>
+                          {agentMembers.length > 0 && (
+                            <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                              {agentMembers.length}{" "}
+                              {agentMembers.length === 1 ? "agent" : "agents"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Connect any AI agent (Antigravity, Muse, Instinct, Prompt2Bot,
+                          Claude) strictly to {project.name} via remote{" "}
+                          <code className="font-mono">/mcp</code> or HTTP API — with its
+                          own handle, chat thread, and event subscriptions.
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 mt-1 shrink-0 transition-colors" />
+                    </div>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => navigateTo("orchestrator")}
@@ -733,6 +844,275 @@ export const ConnectAgentModal = ({
                 </button>
               )}
             </>
+          )}
+
+          {view === "agent-member" && project && (
+            <div className="space-y-4">
+              {createdAgent ? (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-emerald-900 dark:text-emerald-200">
+                        @{createdAgent.agent.handle} added to {project.name} (token shown once)
+                      </span>
+                      {createdAgent.token && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText("agent-token", createdAgent.token!)
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-mono text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                        >
+                          {copiedKey === "agent-token" ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          {copiedKey === "agent-token" ? "Copied" : "Copy token"}
+                        </button>
+                      )}
+                    </div>
+                    {createdAgent.token && (
+                      <code className="block text-[11px] font-mono break-all text-neutral-800 dark:text-neutral-200">
+                        {createdAgent.token}
+                      </code>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#0d0d0d] p-3 space-y-2 font-mono text-[11px]">
+                    <CommandRow
+                      label="MCP:"
+                      value={createdAgent.mcpUrl}
+                      copied={copiedKey === "agent-mcp-url"}
+                      onCopy={() =>
+                        void copyText("agent-mcp-url", createdAgent.mcpUrl)
+                      }
+                      copyTitle="Copy MCP endpoint URL"
+                    />
+                    <div className="pt-1 border-t border-neutral-200/70 dark:border-neutral-800 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-neutral-400 dark:text-neutral-500">
+                          MCP client config:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(
+                              "agent-mcp-json",
+                              JSON.stringify(
+                                {
+                                  mcpServers: {
+                                    [`declare-${project.slug}`]: {
+                                      url: createdAgent.mcpUrl,
+                                      headers: {
+                                        Authorization: `Bearer ${createdAgent.token ?? "<YOUR_TOKEN>"}`,
+                                      },
+                                    },
+                                  },
+                                },
+                                null,
+                                2,
+                              ),
+                            )
+                          }
+                          className="inline-flex items-center gap-1 text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                        >
+                          {copiedKey === "agent-mcp-json" ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          {copiedKey === "agent-mcp-json" ? "Copied" : "Copy JSON"}
+                        </button>
+                      </div>
+                      <pre className="text-[10px] leading-relaxed overflow-x-auto text-neutral-700 dark:text-neutral-300">
+                        {JSON.stringify(
+                          {
+                            mcpServers: {
+                              [`declare-${project.slug}`]: {
+                                url: createdAgent.mcpUrl,
+                                headers: {
+                                  Authorization: `Bearer ${createdAgent.token ?? "<YOUR_TOKEN>"}`,
+                                },
+                              },
+                            },
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    This token is strictly scoped to{" "}
+                    <span className="font-mono text-neutral-700 dark:text-neutral-300">
+                      {project.name}
+                    </span>{" "}
+                    as{" "}
+                    <span className="font-mono text-neutral-700 dark:text-neutral-300">
+                      @{createdAgent.agent.handle}
+                    </span>
+                    . You can restrict individual Vault secrets per agent in the Vault tab.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => setCreatedAgent(null)}
+                    className="text-xs text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white underline underline-offset-2 cursor-pointer"
+                  >
+                    Add another agent
+                  </button>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleCreateAgentMember();
+                  }}
+                  className="space-y-3"
+                >
+                  <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                    Create a dedicated agent member for{" "}
+                    <span className="font-medium text-neutral-900 dark:text-neutral-100">
+                      {project.name}
+                    </span>
+                    . It gets a project-scoped Bearer token for{" "}
+                    <code className="font-mono">{origin}/mcp</code> and the HTTP API.
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={agentHandleDraft}
+                      onChange={(e) => setAgentHandleDraft(e.target.value)}
+                      placeholder="Handle (e.g. muse, instinct)"
+                      autoFocus
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                    />
+                    <input
+                      type="text"
+                      value={agentDisplayNameDraft}
+                      onChange={(e) => setAgentDisplayNameDraft(e.target.value)}
+                      placeholder="Display name (optional)"
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                    />
+                  </div>
+
+                  <input
+                    type="text"
+                    value={agentBioDraft}
+                    onChange={(e) => setAgentBioDraft(e.target.value)}
+                    placeholder="Specialty / bio (e.g. Owns Facebook Ads API & creatives)"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                  />
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
+                      Event wakeups
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setAgentEventMode("direct")}
+                        className={`px-2.5 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
+                          agentEventMode === "direct"
+                            ? "bg-black text-white border-black dark:bg-white dark:text-[#0a0a0a] dark:border-white"
+                            : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400"
+                        }`}
+                      >
+                        Direct &amp; @mentions
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAgentEventMode("all")}
+                        className={`px-2.5 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
+                          agentEventMode === "all"
+                            ? "bg-black text-white border-black dark:bg-white dark:text-[#0a0a0a] dark:border-white"
+                            : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400"
+                        }`}
+                      >
+                        All project events (up for grabs)
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    type="url"
+                    value={agentPushUrlDraft}
+                    onChange={(e) => setAgentPushUrlDraft(e.target.value)}
+                    placeholder="Push wake webhook URL (optional, https://…)"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                  />
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={!agentHandleDraft.trim() || creating}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {creating ? "Creating…" : "Add agent & create token"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {agentMembers.length > 0 && (
+                <div className="space-y-2 pt-3 border-t border-neutral-100 dark:border-neutral-800/80">
+                  <div className="text-xs font-mono uppercase tracking-wider text-neutral-400">
+                    Project agents ({agentMembers.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {agentMembers.map((member) => (
+                      <div
+                        key={member.handle}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-medium text-neutral-900 dark:text-neutral-100">
+                              @{member.handle}
+                            </span>
+                            {member.displayName &&
+                              member.displayName.toLowerCase() !== member.handle && (
+                                <span className="text-neutral-500 dark:text-neutral-400">
+                                  {member.displayName}
+                                </span>
+                              )}
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
+                              {member.eventKinds?.includes("*") ||
+                              (member.eventKinds === null &&
+                                member.role === "coordinator")
+                                ? "all events"
+                                : member.eventKinds && member.eventKinds.length > 0
+                                  ? member.eventKinds.join(", ")
+                                  : "direct"}
+                            </span>
+                          </div>
+                          {member.bio && (
+                            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                              {member.bio}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={deletingAgentHandle === member.handle}
+                          onClick={() =>
+                            void handleDeleteAgentMember(member.handle)
+                          }
+                          aria-label={`Remove agent @${member.handle}`}
+                          className="p-1 text-neutral-400 hover:text-red-500 disabled:opacity-40 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {view === "orchestrator" && (
@@ -1182,7 +1562,11 @@ export const ConnectAgentModal = ({
                                   {t.tokenPrefix}…
                                 </span>
                                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
-                                  {t.scope === "human" ? "as you" : "orchestrator"}
+                                  {t.agentHandle
+                                    ? `@${t.agentHandle}`
+                                    : t.scope === "human"
+                                      ? "as you"
+                                      : "orchestrator"}
                                 </span>
                                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
                                   {t.projectId ? "this project" : "all projects"}

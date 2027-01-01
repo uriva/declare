@@ -7,7 +7,6 @@ import type {
   ProjectAgent,
   ProjectHighlight,
   ProjectMovieHighlights,
-  ProjectUsageSummary,
 } from "../types";
 import {
   formatFullTimestamp,
@@ -22,7 +21,6 @@ import { resolveBeatTone, type HighlightTone } from "../lib/highlightsFeed";
 import { formatRunAgentLabel, isRunActive } from "../lib/runs";
 import { buildLogEventUrl } from "../lib/urls";
 import { SwarmPanel } from "./SwarmPanel";
-import { TokenUsageGraph } from "./TokenUsageGraph";
 import { ToolbarSearchInput } from "./ToolbarSearchInput";
 
 export type EventLogSubView = "events" | "swarm";
@@ -38,7 +36,6 @@ interface EventLogTabProps {
   isProjectAdmin?: boolean;
   highlights?: ProjectHighlight[];
   movieHighlights?: ProjectMovieHighlights[];
-  usage?: ProjectUsageSummary | null;
   focusEventId?: string | null;
   subView?: EventLogSubView;
   onSubViewChange?: (view: EventLogSubView) => void;
@@ -127,7 +124,6 @@ export const EventLogTab = ({
   isProjectAdmin = false,
   highlights = [],
   movieHighlights = [],
-  usage = null,
   focusEventId = null,
   subView: controlledSubView,
   onSubViewChange,
@@ -374,13 +370,6 @@ export const EventLogTab = ({
         </div>
       ) : (
       <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
-        {usage && usage.allTime.totalTokens > 0 && (
-          <div className="border-b border-neutral-100 dark:border-neutral-800/80">
-            <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-4">
-              <TokenUsageGraph usage={usage} />
-            </div>
-          </div>
-        )}
         {running.length > 0 && (
           <div className="border-b border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/70 dark:bg-[#111111]">
             <div className="max-w-3xl mx-auto px-6 py-3 space-y-2">

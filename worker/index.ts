@@ -71,7 +71,10 @@ import {
   type WorkerVariables,
 } from "./lib/agentApi";
 import { registerMcpRoutes } from "./lib/mcpServer";
-import { resolveIssueDirectWakeAgents } from "./lib/agentMembers";
+import {
+  listProjectAgentMembers,
+  resolveIssueDirectWakeAgents,
+} from "./lib/agentMembers";
 import {
   captureServerEvent,
   DEFAULT_POSTHOG_HOST,
@@ -101,11 +104,6 @@ import {
   sendMagicLinkEmail,
   sendNewSignupAlertEmail,
 } from "./lib/email";
-import {
-  getProjectIssueUsage,
-  getProjectUsageSummary,
-  getUsageByProjectIds,
-} from "./lib/usage";
 import { getOrCreateVapidKeys, notifyUserAssignedPush } from "./lib/webPush";
 import { isBlockedPrivateHost } from "./lib/vaultProxy";
 import {
@@ -1746,31 +1744,20 @@ app.get("/api/projects", async (c) => {
     ? allProjects.filter((p) => p.id === tokenProjectId)
     : allProjects;
   const projectIds = rawProjects.map((p) => p.id);
-  const [usageByProject, watcherByProject] = await Promise.all([
-    getUsageByProjectIds(c.env.DB, projectIds),
-    listConnectedAgentWatchersByProjectIds(c.env.DB, projectIds),
-  ]);
+  const watcherByProject = await listConnectedAgentWatchersByProjectIds(
+    c.env.DB,
+    projectIds,
+  );
   const liveActivity = await listCrossProjectLiveActivity(
     c.env.DB,
     rawProjects,
     watcherByProject,
   );
   const projects = rawProjects.map((p) => {
-    const u = usageByProject.get(p.id);
     const activeWatcher = watcherByProject.get(p.id) ?? null;
     return {
       ...p,
       activeWatcher,
-      ...(u
-        ? {
-            usage24hTokens: u.usage24hTokens,
-            usage7dTokens: u.usage7dTokens,
-            usageTotalTokens: u.usageTotalTokens,
-            usage24hUncachedTokens: u.usage24hUncachedTokens,
-            usage7dUncachedTokens: u.usage7dUncachedTokens,
-            usageTotalUncachedTokens: u.usageTotalUncachedTokens,
-          }
-        : {}),
     };
   });
   const assignedIssues = tokenProjectId
@@ -1889,10 +1876,9 @@ app.get("/api/projects/:id", async (c) => {
     schedules,
     connectedWatchers,
     latestWakeEventId,
-    usage,
-    issueUsage,
     sharedFiles,
     agents,
+    agentMembers,
     boardResult,
     chatState,
   ] = await Promise.all([
@@ -1910,40 +1896,14 @@ app.get("/api/projects/:id", async (c) => {
     listProjectSchedules(c.env.DB, project.id),
     listConnectedAgentWatchers(c.env.DB, project.id),
     getLatestWakeEventId(c.env.DB, project.id),
-    getProjectUsageSummary(c.env.DB, project.id),
-    getProjectIssueUsage(c.env.DB, project.id),
     listProjectSharedFiles(c.env.DB, project.id),
     listProjectAgents(c.env.DB, project.id),
+    listProjectAgentMembers(c.env.DB, project.id),
     listBoardMessages(c.env.DB, project.id, { limit: 50 }),
     getUserChatState(c.env.DB, project.id, actorEmail, 80),
   ]);
 
-  const hydratedIssues = issues.map((issue) => {
-    const openingTurnUsage = issue.authorTurnId
-      ? (issueUsage.byTurnId.get(issue.authorTurnId) ?? null)
-      : null;
-    const resolvedAuthorModel =
-      issue.authorModel ?? openingTurnUsage?.model ?? null;
-    const summary = issueUsage.byIssueId.get(issue.id) ?? null;
-    const hydratedComments = (issue.comments ?? []).map((cm) => {
-      const cmTurnUsage = cm.turnId
-        ? (issueUsage.byTurnId.get(cm.turnId) ?? null)
-        : null;
-      const resolvedModel = cm.model ?? cmTurnUsage?.model ?? null;
-      return {
-        ...cm,
-        ...(resolvedModel ? { model: resolvedModel } : {}),
-        ...(cmTurnUsage ? { turnUsage: cmTurnUsage } : {}),
-      };
-    });
-    return {
-      ...issue,
-      ...(resolvedAuthorModel ? { authorModel: resolvedAuthorModel } : {}),
-      ...(openingTurnUsage ? { openingTurnUsage } : {}),
-      ...(summary ? { usage: summary } : {}),
-      comments: hydratedComments,
-    };
-  });
+  const hydratedIssues = issues;
 
   const scheduledWakeups: ScheduledWakeup[] =
     project.status === "active"
@@ -1996,8 +1956,8 @@ app.get("/api/projects/:id", async (c) => {
     movieHighlights,
     scheduledWakeups,
     latestWakeEventId,
-    usage,
     agents,
+    agentMembers,
     boardMessages: boardResult.messages,
     latestBoardSeq: boardResult.latestSeq,
     chatMessages: chatState.messages,
@@ -2665,6 +2625,7 @@ app.post("/api/projects/:id/secrets", async (c) => {
     name?: string;
     value?: string;
     hosts?: string[];
+    allowedAgents?: string[] | null;
     wake?: boolean;
   };
   try {
@@ -2674,6 +2635,9 @@ app.post("/api/projects/:id/secrets", async (c) => {
       name: body.name ?? "",
       value: body.value ?? "",
       hosts: Array.isArray(body.hosts) ? body.hosts : [],
+      ...(body.allowedAgents !== undefined
+        ? { allowedAgents: body.allowedAgents }
+        : {}),
     });
 
     await recordUserPresence(c.env.DB, c.get("userEmail"));
@@ -3073,18 +3037,47 @@ app.patch("/api/projects/:id/secrets/:secretId", async (c) => {
   }
   const body = (await c.req.json().catch(() => ({}))) as {
     hosts?: unknown;
+    allowedAgents?: unknown;
     wake?: boolean;
   };
-  if (!Array.isArray(body.hosts)) {
-    return c.json({ error: "Allowed hosts list is required" }, 400);
+  const hasHosts = body.hosts !== undefined;
+  const hasAllowedAgents = body.allowedAgents !== undefined;
+  if (!hasHosts && !hasAllowedAgents) {
+    return c.json(
+      { error: "Provide hosts and/or allowedAgents to update" },
+      400,
+    );
   }
-  const hosts = body.hosts.filter((h): h is string => typeof h === "string");
+  if (hasHosts && !Array.isArray(body.hosts)) {
+    return c.json({ error: "Allowed hosts list must be an array" }, 400);
+  }
+  if (
+    hasAllowedAgents &&
+    body.allowedAgents !== null &&
+    !Array.isArray(body.allowedAgents)
+  ) {
+    return c.json(
+      { error: "allowedAgents must be an array of agent handles or null" },
+      400,
+    );
+  }
+  const hosts = hasHosts
+    ? (body.hosts as unknown[]).filter((h): h is string => typeof h === "string")
+    : undefined;
+  const allowedAgents = hasAllowedAgents
+    ? body.allowedAgents === null
+      ? null
+      : (body.allowedAgents as unknown[]).filter(
+          (a): a is string => typeof a === "string",
+        )
+    : undefined;
   try {
     const res = await updateVaultSecretHosts(c.env.DB, getVaultKey(c.env), {
       projectId: project.id,
       secretId: c.req.param("secretId"),
       actorEmail,
       hosts,
+      allowedAgents,
     });
 
     await recordUserPresence(c.env.DB, actorEmail);
@@ -3092,12 +3085,13 @@ app.patch("/api/projects/:id/secrets/:secretId", async (c) => {
     if (res.changed && body.wake !== false && project.status === "active" && res.event) {
       await wakeProjectAgents(c.env, project, {
         kind: "vault.updated",
-        reason: `Vault secret "${res.secret.name}" hosts updated`,
+        reason: `Vault secret "${res.secret.name}" settings updated`,
         actorEmail,
         causeEventId: res.event.id,
         eventMetadata: {
           secretName: res.secret.name,
           hosts: res.secret.hosts,
+          allowedAgents: res.secret.allowedAgents ?? null,
         },
       });
     }

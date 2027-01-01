@@ -370,6 +370,12 @@ export interface VaultSecret {
   projectId: string;
   name: string;
   hosts: string[];
+  /**
+   * Optional per-secret agent allowlist.
+   * null / undefined = all project agents can use this secret (default).
+   * string[] = only the listed agent handles can use this secret.
+   */
+  allowedAgents?: string[] | null;
   hint: string;
   kind?: "static" | "oauth2";
   oauth?: VaultSecretOAuthInfo | null;
@@ -798,6 +804,7 @@ export interface ProjectDetail {
   latestWakeEventId?: number;
   usage?: ProjectUsageSummary;
   agents?: ProjectAgent[];
+  agentMembers?: AgentMember[];
   boardMessages?: BoardMessage[];
   latestBoardSeq?: number;
   chatMessages?: ChatMessage[];

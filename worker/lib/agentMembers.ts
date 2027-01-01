@@ -446,20 +446,66 @@ export const checkAgentVaultSecretAccess = async (
 > => {
   const names = Array.from(referencedNames);
   if (names.length === 0) return { ok: true };
+
+  let cleanHandle: string;
+  try {
+    cleanHandle = sanitizeAgentMemberHandle(agentHandle);
+  } catch {
+    cleanHandle = agentHandle.trim().toLowerCase();
+  }
+
   let member: AgentMember | null = null;
   try {
-    member = await getProjectAgentMember(db, projectId, agentHandle);
+    member = await getProjectAgentMember(db, projectId, cleanHandle);
   } catch {
-    return { ok: true };
+    member = null;
   }
-  if (!member || member.allowedSecrets === null) {
-    return { ok: true };
+
+  const memberAllowSet =
+    member && member.allowedSecrets !== null
+      ? new Set(member.allowedSecrets.map((s) => s.toUpperCase()))
+      : null;
+
+  // Also check per-secret allowed_agents_json (NULL = all agents allowed by default)
+  const secretAllowMap = new Map<string, Set<string>>();
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT name, allowed_agents_json
+         FROM project_secrets
+         WHERE project_id = ? AND allowed_agents_json IS NOT NULL`,
+      )
+      .bind(projectId)
+      .all();
+    for (const row of results as Row[]) {
+      const secretName = String(row.name ?? "").trim().toUpperCase();
+      if (!secretName) continue;
+      const parsed = parseJsonStringArrayOrNull(row.allowed_agents_json);
+      if (parsed !== null) {
+        secretAllowMap.set(
+          secretName,
+          new Set(parsed.map((h) => h.trim().toLowerCase()).filter(Boolean)),
+        );
+      }
+    }
+  } catch {
+    // Pre-0044 database without allowed_agents_json column: default everyone allowed
   }
-  const allowSet = new Set(member.allowedSecrets.map((s) => s.toUpperCase()));
+
   const disallowed: string[] = [];
   for (const name of names) {
     const upper = name.trim().toUpperCase();
-    if (upper && !allowSet.has(upper) && !disallowed.includes(upper)) {
+    if (!upper) continue;
+    const blockedByAgentAllowlist =
+      memberAllowSet !== null && !memberAllowSet.has(upper);
+    const secretAllowedHandles = secretAllowMap.get(upper);
+    const blockedBySecretAllowlist =
+      secretAllowedHandles !== undefined &&
+      !secretAllowedHandles.has(cleanHandle);
+    if (
+      (blockedByAgentAllowlist || blockedBySecretAllowlist) &&
+      !disallowed.includes(upper)
+    ) {
       disallowed.push(upper);
     }
   }
@@ -467,7 +513,7 @@ export const checkAgentVaultSecretAccess = async (
     return {
       ok: false,
       disallowedSecrets: disallowed,
-      allowedSecrets: member.allowedSecrets,
+      allowedSecrets: member?.allowedSecrets ?? [],
     };
   }
   return { ok: true };

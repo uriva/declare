@@ -32,10 +32,7 @@ import { IssueVaultRequestCard } from "./IssueVaultRequestCard";
 import {
   formatAssigneeLabel,
   formatAssigneeTitle,
-  formatCommentModelTitle,
   formatFullTimestamp,
-  formatIssueUsageLabel,
-  formatIssueUsageTitle,
   formatModelShort,
   formatTimestamp,
   formatUserHandle,
@@ -1698,11 +1695,6 @@ export const IssuesTab = ({
                         · closed {formatTimestamp(selectedIssue.closedAt)}
                       </span>
                     )}
-                    {selectedIssue.usage && formatIssueUsageLabel(selectedIssue.usage) && (
-                      <span title={formatIssueUsageTitle(selectedIssue.usage)}>
-                        · {formatIssueUsageLabel(selectedIssue.usage)}
-                      </span>
-                    )}
                     {isSnoozedForViewer(selectedIssue, now) && (
                       <span
                         title={`Snoozed until ${formatFullTimestamp(selectedIssue.snoozedUntil!)}`}
@@ -1924,7 +1916,7 @@ export const IssuesTab = ({
                           </span>
                           {entry.model && isAgentAuthor(entry.author) && (
                             <span
-                              title={formatCommentModelTitle(entry.model, entry.turnUsage)}
+                              title={entry.model}
                               className="text-neutral-400 dark:text-neutral-400 truncate"
                             >
                               · {formatModelShort(entry.model)}

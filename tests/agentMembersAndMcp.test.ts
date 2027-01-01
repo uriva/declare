@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import app from "../worker/index";
 import type { Env } from "../worker/types";
 import {
+  checkAgentVaultSecretAccess,
   claimAgentEvents,
   dispatchAgentPushPings,
   heartbeatEventClaim,
@@ -13,7 +14,12 @@ import {
   upsertProjectAgentMember,
 } from "../worker/lib/agentMembers";
 import { createApiToken, enqueueWakeEvent } from "../worker/lib/controlPlane";
-import { createProject, upsertVaultSecret } from "../worker/lib/store";
+import {
+  createProject,
+  listVaultSecrets,
+  updateVaultSecretHosts,
+  upsertVaultSecret,
+} from "../worker/lib/store";
 
 const createSqliteD1 = (): { db: D1Database; raw: DatabaseSync } => {
   const raw = new DatabaseSync(":memory:");
@@ -778,5 +784,155 @@ describe("Per-project Agent Members, Vault scoping, Event Claiming, and Remote /
       agentHandle: "muse",
       wakeEventId: ev.id,
     });
+  });
+
+  it("enforces per-secret allowedAgents (defaulting to everyone) on Vault listing, HTTP proxy, and MCP", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const proj = await createProject(db, {
+      name: "Secret ACL Project",
+      ownerEmail: owner,
+      initialContent: "# Secret ACL\n",
+    });
+
+    const adminTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Admin",
+      scope: "agent",
+    });
+
+    const museRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      adminTok.token,
+      { body: { handle: "muse", displayName: "Muse", bio: "Facebook Ads" } },
+    );
+    const instinctRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      adminTok.token,
+      { body: { handle: "instinct", displayName: "Instinct", bio: "WhatsApp" } },
+    );
+    const museToken = (museRes.json as { token: string }).token;
+    const instinctToken = (instinctRes.json as { token: string }).token;
+
+    // 1. Default secret (allowedAgents omitted -> null -> everyone allowed)
+    const shared = await upsertVaultSecret(db, env.AUTH_SECRET, {
+      projectId: proj.project.id,
+      actorEmail: owner,
+      name: "SHARED_API_KEY",
+      value: "shared-secret-value",
+      hosts: ["api.shared.example"],
+    });
+    expect(shared.secret.allowedAgents).toBeNull();
+
+    // 2. Secret restricted to @muse only
+    const meta = await upsertVaultSecret(db, env.AUTH_SECRET, {
+      projectId: proj.project.id,
+      actorEmail: owner,
+      name: "META_ADS_TOKEN",
+      value: "meta-secret-value",
+      hosts: ["graph.facebook.com"],
+      allowedAgents: ["muse"],
+    });
+    expect(meta.secret.allowedAgents).toEqual(["muse"]);
+
+    // Access checks: both agents can use SHARED_API_KEY, only muse can use META_ADS_TOKEN
+    expect(
+      await checkAgentVaultSecretAccess(db, proj.project.id, "muse", [
+        "SHARED_API_KEY",
+        "META_ADS_TOKEN",
+      ]),
+    ).toEqual({ ok: true });
+    expect(
+      await checkAgentVaultSecretAccess(db, proj.project.id, "instinct", [
+        "SHARED_API_KEY",
+      ]),
+    ).toEqual({ ok: true });
+    expect(
+      await checkAgentVaultSecretAccess(db, proj.project.id, "instinct", [
+        "META_ADS_TOKEN",
+      ]),
+    ).toMatchObject({
+      ok: false,
+      disallowedSecrets: ["META_ADS_TOKEN"],
+    });
+
+    // Scoped GET /vault hides secrets restricted away from @instinct
+    const instinctVault = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/vault`,
+      instinctToken,
+    );
+    expect(
+      (instinctVault.json as { secrets: Array<{ name: string }> }).secrets.map(
+        (s) => s.name,
+      ),
+    ).toEqual(["SHARED_API_KEY"]);
+
+    const museVault = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/vault`,
+      museToken,
+    );
+    expect(
+      (museVault.json as { secrets: Array<{ name: string }> }).secrets.map(
+        (s) => s.name,
+      ),
+    ).toEqual(["META_ADS_TOKEN", "SHARED_API_KEY"]);
+
+    // HTTP /vault/proxy blocks @instinct from using META_ADS_TOKEN with 403 vault_secret_not_allowed
+    const blockedHttp = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/vault/proxy`,
+      instinctToken,
+      {
+        body: {
+          url: "https://graph.facebook.com/v19.0/me",
+          headers: { Authorization: "Bearer {{META_ADS_TOKEN}}" },
+        },
+      },
+    );
+    expect(blockedHttp.status).toBe(403);
+    expect((blockedHttp.json as { code: string }).code).toBe(
+      "vault_secret_not_allowed",
+    );
+
+    // MCP vault_proxy also blocks @instinct from using META_ADS_TOKEN
+    const blockedMcp = await mcpCall(env, instinctToken, "tools/call", {
+      name: "vault_proxy",
+      arguments: {
+        url: "https://graph.facebook.com/v19.0/me",
+        headers: { Authorization: "Bearer {{META_ADS_TOKEN}}" },
+      },
+    });
+    expect(
+      (blockedMcp.json?.result as { isError?: boolean })?.isError,
+    ).toBe(true);
+    expect(
+      (blockedMcp.json?.result as { content: Array<{ text: string }> }).content[0].text,
+    ).toContain("not allowed to access Vault secret");
+
+    // Updating allowedAgents back to null opens it up to everyone again
+    const updated = await updateVaultSecretHosts(db, env.AUTH_SECRET, {
+      projectId: proj.project.id,
+      secretId: meta.secret.id,
+      actorEmail: owner,
+      allowedAgents: null,
+    });
+    expect(updated.changed).toBe(true);
+    expect(updated.secret.allowedAgents).toBeNull();
+
+    const listed = await listVaultSecrets(db, proj.project.id);
+    expect(
+      listed.find((s) => s.name === "META_ADS_TOKEN")?.allowedAgents,
+    ).toBeNull();
+    expect(
+      await checkAgentVaultSecretAccess(db, proj.project.id, "instinct", [
+        "META_ADS_TOKEN",
+      ]),
+    ).toEqual({ ok: true });
   });
 });

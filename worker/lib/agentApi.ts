@@ -150,10 +150,8 @@ import {
   scrubOAuthText,
 } from "./oauth";
 import {
-  getProjectUsageCompact,
   parseUsageTimestamp,
   queryProjectUsage,
-  recordProjectUsage,
   recordTurnIssueTouch,
   recordTurnIssueTouchByNumber,
   sanitizeModelName,
@@ -339,7 +337,6 @@ export const handleAgentAction = async (
         webhooks,
         schedules,
         rawWakeEvents,
-        usage,
         sharedFiles,
         pendingChats,
         agentMembers,
@@ -355,7 +352,6 @@ export const handleAgentAction = async (
         listProjectWebhooks(c.env.DB, project.id),
         listProjectSchedules(c.env.DB, project.id),
         listRecentWakeEvents(c.env.DB, project.id, 15),
-        getProjectUsageCompact(c.env.DB, project.id),
         listProjectSharedFiles(c.env.DB, project.id),
         listProjectChatThreads(c.env.DB, project.id, {
           pendingOnly: true,
@@ -415,7 +411,6 @@ export const handleAgentAction = async (
           widgetMetrics,
           sharedFiles,
           pendingChats,
-          usage,
           options: {
             includeDocument:
               params.includeDocument !== undefined
@@ -3593,11 +3588,20 @@ export const registerControlPlaneRoutes = (
     const access = await deps.getProjectAccess(c, c.req.param("id"));
     if (!access) return c.json({ error: "Project not found" }, 404);
     const secrets = await listVaultSecrets(c.env.DB, access.project.id);
+    const scopedAgent = c.get("tokenAgentHandle")?.trim().toLowerCase() || null;
+    const filtered = scopedAgent
+      ? secrets.filter(
+          (s) =>
+            !s.allowedAgents ||
+            s.allowedAgents.some((h) => h.toLowerCase() === scopedAgent),
+        )
+      : secrets;
     return c.json({
-      secrets: secrets.map((s) => ({
+      secrets: filtered.map((s) => ({
         id: s.id,
         name: s.name,
         hosts: s.hosts,
+        allowedAgents: s.allowedAgents ?? null,
         hint: s.hint,
         kind: s.kind ?? "static",
         oauth: s.oauth ?? null,
@@ -3949,54 +3953,10 @@ export const registerControlPlaneRoutes = (
     });
   });
 
+  // Legacy token usage telemetry endpoint (no-op; token accounting moved out of control plane)
   app.post("/api/projects/:id/usage", async (c) => {
     const admin = await requireProjectAdmin(c, c.req.param("id"));
     if (!admin.ok) return admin.response;
-    const { access } = admin;
-    const body = (await c.req.json().catch(() => null)) as {
-      harness?: string;
-      model?: string | null;
-      threadId?: string | null;
-      turnId?: string | null;
-      wakeIssueNumbers?: number[] | null;
-      inputTokens?: number;
-      cacheReadTokens?: number;
-      cacheWriteTokens?: number;
-      outputTokens?: number;
-      costUsd?: number | null;
-      durationMs?: number | null;
-      subagentCount?: number;
-      createdAt?: number;
-    } | null;
-    if (!body || typeof body !== "object") {
-      return c.json({ error: "JSON usage payload is required" }, 400);
-    }
-    const totalCheck =
-      Number(body.inputTokens ?? 0) +
-      Number(body.cacheReadTokens ?? 0) +
-      Number(body.cacheWriteTokens ?? 0) +
-      Number(body.outputTokens ?? 0);
-    if (!Number.isFinite(totalCheck) || totalCheck <= 0) {
-      return c.json({ ok: true, skipped: true });
-    }
-    const res = await recordProjectUsage(c.env.DB, {
-      projectId: access.project.id,
-      harness: String(body.harness ?? "unknown"),
-      model: body.model ?? null,
-      threadId: body.threadId ?? null,
-      turnId: body.turnId ?? c.req.header("x-declare-turn-id") ?? null,
-      wakeIssueNumbers: Array.isArray(body.wakeIssueNumbers)
-        ? body.wakeIssueNumbers
-        : null,
-      inputTokens: Number(body.inputTokens ?? 0),
-      cacheReadTokens: Number(body.cacheReadTokens ?? 0),
-      cacheWriteTokens: Number(body.cacheWriteTokens ?? 0),
-      outputTokens: Number(body.outputTokens ?? 0),
-      costUsd: body.costUsd ?? null,
-      durationMs: body.durationMs ?? null,
-      subagentCount: Number(body.subagentCount ?? 0),
-      createdAt: body.createdAt,
-    });
-    return c.json({ ok: true, id: res.id, totalTokens: res.totalTokens }, 201);
+    return c.json({ ok: true, deprecated: true });
   });
 };

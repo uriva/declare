@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import type { OAuthTokenAuthMethod, VaultAccessLog, VaultSecret } from "../types";
+import type {
+  AgentMember,
+  OAuthTokenAuthMethod,
+  VaultAccessLog,
+  VaultSecret,
+} from "../types";
 import { api } from "../api";
 import {
   formatFullTimestamp,
@@ -31,13 +36,174 @@ interface VaultTabProps {
   projectId: string;
   projectSlug?: string;
   secrets: VaultSecret[];
+  agentMembers?: AgentMember[];
   isKilled: boolean;
-  onAdd: (input: { name: string; value: string; hosts: string[] }) => Promise<void>;
-  onUpdateHosts: (secretId: string, hosts: string[]) => Promise<void>;
+  onAdd: (input: {
+    name: string;
+    value: string;
+    hosts: string[];
+    allowedAgents?: string[] | null;
+  }) => Promise<void>;
+  onUpdateHosts: (
+    secretId: string,
+    hosts: string[],
+    allowedAgents?: string[] | null,
+  ) => Promise<void>;
   onDelete: (secretId: string) => Promise<void>;
   onStartOAuth?: (input: Parameters<typeof api.startOAuth>[1]) => Promise<void>;
   onRefreshOAuth?: (secretId: string) => Promise<void>;
 }
+
+const normalizeHandleChip = (raw: string): string =>
+  raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, "")
+    .replace(/[^a-z0-9_-]+/g, "")
+    .slice(0, 32);
+
+interface AgentAccessPickerProps {
+  value: string[] | null;
+  onChange: (next: string[] | null) => void;
+  knownHandles: string[];
+  disabled?: boolean;
+}
+
+const AgentAccessPicker = ({
+  value,
+  onChange,
+  knownHandles,
+  disabled = false,
+}: AgentAccessPickerProps) => {
+  const [expanded, setExpanded] = useState(value !== null);
+  const [customHandle, setCustomHandle] = useState("");
+
+  useEffect(() => {
+    if (value !== null) setExpanded(true);
+  }, [value]);
+
+  const allHandles = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const h of [...knownHandles, ...(value ?? [])]) {
+      const clean = normalizeHandleChip(h);
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  }, [knownHandles, value]);
+
+  if (!expanded && value === null && allHandles.length === 0) {
+    return (
+      <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+        <span>Access: All agents</span>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => setExpanded(true)}
+          className="text-neutral-500 hover:text-black dark:hover:text-white underline underline-offset-2 cursor-pointer disabled:opacity-40"
+        >
+          Restrict
+        </button>
+      </div>
+    );
+  }
+
+  const toggleHandle = (handle: string) => {
+    if (disabled) return;
+    if (value === null) {
+      onChange([handle]);
+      return;
+    }
+    if (value.includes(handle)) {
+      onChange(value.filter((h) => h !== handle));
+    } else {
+      onChange([...value, handle]);
+    }
+  };
+
+  const addCustomHandle = () => {
+    const clean = normalizeHandleChip(customHandle);
+    if (!clean) return;
+    if (value === null) {
+      onChange([clean]);
+    } else if (!value.includes(clean)) {
+      onChange([...value, clean]);
+    }
+    setCustomHandle("");
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center flex-wrap gap-1.5 text-xs">
+        <span className="text-neutral-500 dark:text-neutral-400">Agents:</span>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onChange(null)}
+          className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-40 ${
+            value === null
+              ? "bg-black text-white border-black dark:bg-white dark:text-[#0a0a0a] dark:border-white"
+              : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600"
+          }`}
+        >
+          All agents
+        </button>
+        {allHandles.map((handle) => {
+          const active = value !== null && value.includes(handle);
+          return (
+            <button
+              key={handle}
+              type="button"
+              disabled={disabled}
+              onClick={() => toggleHandle(handle)}
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-mono border transition-colors cursor-pointer disabled:opacity-40 ${
+                active
+                  ? "bg-black text-white border-black dark:bg-white dark:text-[#0a0a0a] dark:border-white"
+                  : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600"
+              }`}
+            >
+              @{handle}
+            </button>
+          );
+        })}
+        <div className="inline-flex items-center gap-1">
+          <input
+            type="text"
+            value={customHandle}
+            disabled={disabled}
+            onChange={(e) => setCustomHandle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addCustomHandle();
+              }
+            }}
+            placeholder="+ @agent"
+            aria-label="Restrict to agent handle"
+            className="w-24 px-2 py-0.5 text-[11px] font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-full focus:outline-none focus:border-black dark:focus:border-white disabled:opacity-40"
+          />
+          {customHandle.trim() && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={addCustomHandle}
+              className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 cursor-pointer"
+            >
+              Add
+            </button>
+          )}
+        </div>
+      </div>
+      {value !== null && value.length === 0 && (
+        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+          No agents selected — no agent will be able to use this secret until you select at least one or switch back to All agents.
+        </p>
+      )}
+    </div>
+  );
+};
 
 const getStatusBadgeClasses = (status: number): string => {
   if (status >= 200 && status < 300) {
@@ -56,6 +222,7 @@ export const VaultTab = ({
   projectId,
   projectSlug,
   secrets,
+  agentMembers = [],
   isKilled,
   onAdd,
   onUpdateHosts,
@@ -68,15 +235,22 @@ export const VaultTab = ({
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [hostsText, setHostsText] = useState("");
+  const [allowedAgents, setAllowedAgents] = useState<string[] | null>(null);
   const [hostsManuallyEdited, setHostsManuallyEdited] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingHostsText, setEditingHostsText] = useState("");
+  const [editingAllowedAgents, setEditingAllowedAgents] = useState<string[] | null>(null);
   const [savingHostsId, setSavingHostsId] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const knownAgentHandles = useMemo(
+    () => agentMembers.map((a) => a.handle),
+    [agentMembers],
+  );
 
   // OAuth 2.0 connection form state
   const defaultPreset = OAUTH_PROVIDER_PRESETS[0];
@@ -124,6 +298,8 @@ export const VaultTab = ({
     setExpandedLogId(null);
     setEditingId(null);
     setEditingHostsText("");
+    setEditingAllowedAgents(null);
+    setAllowedAgents(null);
     setEditError(null);
     setError(null);
   }, [projectId]);
@@ -247,10 +423,16 @@ export const VaultTab = ({
     setError(null);
     try {
       const hosts = parseVaultHosts(hostsText);
-      await onAdd({ name: name.trim(), value: value.trim(), hosts });
+      await onAdd({
+        name: name.trim(),
+        value: value.trim(),
+        hosts,
+        ...(allowedAgents !== null ? { allowedAgents } : {}),
+      });
       setName("");
       setValue("");
       setHostsText("");
+      setAllowedAgents(null);
       setHostsManuallyEdited(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save secret");
@@ -365,12 +547,16 @@ export const VaultTab = ({
   const startEditingHosts = (sec: VaultSecret) => {
     setEditingId(sec.id);
     setEditingHostsText(sec.hosts.join(", "));
+    setEditingAllowedAgents(
+      sec.allowedAgents != null ? [...sec.allowedAgents] : null,
+    );
     setEditError(null);
   };
 
   const cancelEditingHosts = () => {
     setEditingId(null);
     setEditingHostsText("");
+    setEditingAllowedAgents(null);
     setEditError(null);
   };
 
@@ -380,12 +566,13 @@ export const VaultTab = ({
     setEditError(null);
     try {
       const hosts = parseVaultHosts(editingHostsText);
-      await onUpdateHosts(sec.id, hosts);
+      await onUpdateHosts(sec.id, hosts, editingAllowedAgents);
       setEditingId(null);
       setEditingHostsText("");
+      setEditingAllowedAgents(null);
     } catch (err) {
       setEditError(
-        err instanceof Error ? err.message : "Failed to update allowed hosts",
+        err instanceof Error ? err.message : "Failed to update secret settings",
       );
     } finally {
       setSavingHostsId(null);
@@ -510,8 +697,8 @@ export const VaultTab = ({
                   <>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
                       Post-quantum encrypted at rest (HKDF-SHA-256 + AES-256-GCM with
-                      per-secret salt &amp; IV). Plaintext is never shown again; Claire
-                      sees names and host scopes only.
+                      per-secret salt &amp; IV). Plaintext is never shown again; agents
+                      see names and host scopes only.
                     </p>
 
                     <input
@@ -614,9 +801,16 @@ export const VaultTab = ({
 
                     {showEmptyHostsWarning && (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
-                        No allowed hosts set — Claire cannot call external APIs with this secret until hosts are added.
+                        No allowed hosts set — agents cannot call external APIs with this secret until hosts are added.
                       </p>
                     )}
+
+                    <AgentAccessPicker
+                      value={allowedAgents}
+                      onChange={setAllowedAgents}
+                      knownHandles={knownAgentHandles}
+                      disabled={saving}
+                    />
 
                     {error && (
                       <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
@@ -862,6 +1056,20 @@ export const VaultTab = ({
                                 OAuth{sec.oauth?.hasRefreshToken ? " · auto-refresh" : ""}
                               </span>
                             )}
+                            {sec.allowedAgents != null && (
+                              <span
+                                data-secret-agents={sec.allowedAgents.join(",")}
+                                className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                                  sec.allowedAgents.length === 0
+                                    ? "bg-amber-500/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300"
+                                    : "bg-neutral-100 dark:bg-[#1c1c1c] text-neutral-600 dark:text-neutral-300"
+                                }`}
+                              >
+                                {sec.allowedAgents.length === 0
+                                  ? "No agents"
+                                  : `Only ${sec.allowedAgents.map((h) => `@${h}`).join(", ")}`}
+                              </span>
+                            )}
                             <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
                               {sec.hint}
                             </span>
@@ -877,6 +1085,9 @@ export const VaultTab = ({
                               {sec.hosts.length > 0
                                 ? sec.hosts.join(", ")
                                 : "No allowed hosts"}
+                              {sec.allowedAgents == null && agentMembers.length > 1
+                                ? " · All agents"
+                                : ""}
                             </div>
                           )}
                           {sec.kind === "oauth2" && sec.oauth?.lastRefreshError && (
@@ -1002,6 +1213,12 @@ export const VaultTab = ({
                               })}
                             </div>
                           )}
+                          <AgentAccessPicker
+                            value={editingAllowedAgents}
+                            onChange={setEditingAllowedAgents}
+                            knownHandles={knownAgentHandles}
+                            disabled={isSavingHosts}
+                          />
                           {editError && (
                             <p className="text-xs text-red-600 dark:text-red-400">
                               {editError}
@@ -1022,7 +1239,7 @@ export const VaultTab = ({
                               disabled={isSavingHosts}
                               className="px-3.5 py-1 text-xs font-medium rounded-full bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-30 cursor-pointer"
                             >
-                              {isSavingHosts ? "Saving…" : "Save hosts"}
+                              {isSavingHosts ? "Saving…" : "Save"}
                             </button>
                           </div>
                         </div>

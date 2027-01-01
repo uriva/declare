@@ -1,4 +1,6 @@
 import type {
+  AgentMember,
+  AgentRole,
   AgentRun,
   ApiTokenInfo,
   ApiTokenScope,
@@ -340,7 +342,12 @@ export const api = {
     ),
   upsertSecret: (
     projectId: string,
-    input: { name: string; value: string; hosts: string[] },
+    input: {
+      name: string;
+      value: string;
+      hosts: string[];
+      allowedAgents?: string[] | null;
+    },
   ) =>
     request<{ secret: VaultSecret }>(`/api/projects/${projectId}/secrets`, {
       method: "POST",
@@ -399,13 +406,88 @@ export const api = {
       `/api/projects/${projectId}/oauth/${encodeURIComponent(secretId)}/refresh`,
       { method: "POST" },
     ),
-  updateSecretHosts: (projectId: string, secretId: string, hosts: string[]) =>
-    request<{ secret: unknown; changed: boolean }>(
+  updateSecretHosts: (
+    projectId: string,
+    secretId: string,
+    hosts: string[],
+    allowedAgents?: string[] | null,
+  ) =>
+    request<{ secret: VaultSecret; changed: boolean }>(
       `/api/projects/${projectId}/secrets/${secretId}`,
       {
         method: "PATCH",
-        body: JSON.stringify({ hosts }),
+        body: JSON.stringify(
+          allowedAgents !== undefined ? { hosts, allowedAgents } : { hosts },
+        ),
       },
+    ),
+  listAgentMembers: (projectId: string) =>
+    request<{ agents: AgentMember[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/members/agents`,
+    ),
+  createAgentMember: (
+    projectId: string,
+    input: {
+      handle: string;
+      displayName?: string | null;
+      bio?: string | null;
+      provider?: string | null;
+      role?: AgentRole;
+      allowedSecrets?: string[] | null;
+      eventKinds?: string[] | null;
+      pushUrl?: string | null;
+      pushSecret?: string | null;
+      createToken?: boolean;
+      tokenName?: string;
+    },
+  ) =>
+    request<{
+      agent: AgentMember;
+      token?: string;
+      tokenInfo?: ApiTokenInfo;
+      mcpUrl: string;
+    }>(`/api/projects/${encodeURIComponent(projectId)}/members/agents`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateAgentMember: (
+    projectId: string,
+    handle: string,
+    input: {
+      displayName?: string | null;
+      bio?: string | null;
+      provider?: string | null;
+      role?: AgentRole;
+      allowedSecrets?: string[] | null;
+      eventKinds?: string[] | null;
+      pushUrl?: string | null;
+      pushSecret?: string | null;
+    },
+  ) =>
+    request<{ agent: AgentMember }>(
+      `/api/projects/${encodeURIComponent(projectId)}/members/agents/${encodeURIComponent(handle)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    ),
+  deleteAgentMember: (projectId: string, handle: string) =>
+    request<{ ok: boolean; revokedTokens: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/members/agents/${encodeURIComponent(handle)}`,
+      { method: "DELETE" },
+    ),
+  subscribeIssue: (projectId: string, issueRef: string | number, agentHandle: string) =>
+    request<{ subscribed: boolean; agentHandle: string; subscribers: string[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(String(issueRef))}/subscribe`,
+      {
+        method: "POST",
+        body: JSON.stringify({ agentHandle }),
+      },
+    ),
+  unsubscribeIssue: (projectId: string, issueRef: string | number, agentHandle: string) =>
+    request<{ unsubscribed: boolean; agentHandle: string; subscribers: string[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/issues/${encodeURIComponent(String(issueRef))}/subscribe?agent=${encodeURIComponent(agentHandle)}`,
+      { method: "DELETE" },
     ),
   deleteSecret: (projectId: string, secretId: string) =>
     request<{ ok: boolean }>(`/api/projects/${projectId}/secrets/${secretId}`, {
@@ -557,22 +639,32 @@ export const api = {
         body: JSON.stringify(input),
       },
     ),
-  getChat: (projectId: string, limit?: number) =>
-    request<ProjectChatState>(
-      `/api/projects/${encodeURIComponent(projectId)}/chat${limit ? `?limit=${limit}` : ""}`,
-    ),
-  sendChatMessage: (projectId: string, body: string) =>
+  getChat: (projectId: string, limit?: number, agentHandle?: string) => {
+    const qs = new URLSearchParams();
+    if (limit) qs.set("limit", String(limit));
+    if (agentHandle) qs.set("agent", agentHandle);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ProjectChatState>(
+      `/api/projects/${encodeURIComponent(projectId)}/chat${suffix}`,
+    );
+  },
+  sendChatMessage: (projectId: string, body: string, agentHandle?: string) =>
     request<{ message: ChatMessage; woken: boolean; run?: AgentRun | null }>(
       `/api/projects/${encodeURIComponent(projectId)}/chat`,
       {
         method: "POST",
-        body: JSON.stringify({ body }),
+        body: JSON.stringify(
+          agentHandle ? { body, agentHandle } : { body },
+        ),
       },
     ),
-  markChatRead: (projectId: string) =>
-    request<{ ok: boolean; lastReadAt: number }>(
+  markChatRead: (projectId: string, agentHandle?: string) =>
+    request<{ ok: boolean; lastReadAt: number; agentHandle?: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/chat/read`,
-      { method: "POST" },
+      {
+        method: "POST",
+        body: JSON.stringify(agentHandle ? { agentHandle } : {}),
+      },
     ),
   wakeClaire: (projectId: string, prompt?: string) =>
     request<{ woken: boolean; message?: string; run?: AgentRun | null }>(

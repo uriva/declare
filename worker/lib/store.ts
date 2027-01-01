@@ -2961,6 +2961,48 @@ const parseOAuthMetaRow = (raw: unknown): VaultSecretOAuthInfo | null => {
   }
 };
 
+export const normalizeSecretAllowedAgents = (
+  raw: unknown,
+): string[] | null => {
+  if (raw == null) return null;
+  if (!Array.isArray(raw)) {
+    throw new Error("allowedAgents must be an array of agent handles or null");
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const cleaned = item
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, "");
+    if (!cleaned) continue;
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(cleaned)) {
+      throw new Error(
+        `Invalid agent handle "${item.trim()}" in allowedAgents (use lowercase letters, numbers, - or _).`,
+      );
+    }
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+};
+
+const parseAllowedAgentsRow = (raw: unknown): string[] | null => {
+  if (raw == null || typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => v.trim().toLowerCase())
+      .filter(Boolean);
+  } catch {
+    return null;
+  }
+};
+
 const mapVaultSecret = (r: Row): VaultSecret => {
   const kind = String(r.secret_kind ?? "static") === "oauth2" ? "oauth2" : "static";
   const oauth = kind === "oauth2" ? parseOAuthMetaRow(r.oauth_meta_json) : null;
@@ -2969,6 +3011,7 @@ const mapVaultSecret = (r: Row): VaultSecret => {
     projectId: String(r.project_id),
     name: String(r.name),
     hosts: JSON.parse(String(r.hosts_json || "[]")) as string[],
+    allowedAgents: parseAllowedAgentsRow(r.allowed_agents_json),
     hint: String(r.hint),
     kind,
     oauth,
@@ -2984,17 +3027,48 @@ export const normalizeSecretName = (raw: string): string =>
     .replace(/^_+|_+$/g, "")
     .slice(0, 64);
 
+const selectVaultSecretRowById = async (
+  db: D1Database,
+  secretId: string,
+): Promise<Row | null> => {
+  try {
+    return (await db
+      .prepare(
+        "SELECT id, project_id, name, hosts_json, allowed_agents_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE id = ?",
+      )
+      .bind(secretId)
+      .first()) as Row | null;
+  } catch {
+    return (await db
+      .prepare(
+        "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE id = ?",
+      )
+      .bind(secretId)
+      .first()) as Row | null;
+  }
+};
+
 export const listVaultSecrets = async (
   db: D1Database,
   projectId: string,
 ): Promise<VaultSecret[]> => {
-  const { results } = await db
-    .prepare(
-      "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE project_id = ? ORDER BY name ASC",
-    )
-    .bind(projectId)
-    .all();
-  return (results as Row[]).map(mapVaultSecret);
+  try {
+    const { results } = await db
+      .prepare(
+        "SELECT id, project_id, name, hosts_json, allowed_agents_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE project_id = ? ORDER BY name ASC",
+      )
+      .bind(projectId)
+      .all();
+    return (results as Row[]).map(mapVaultSecret);
+  } catch {
+    const { results } = await db
+      .prepare(
+        "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE project_id = ? ORDER BY name ASC",
+      )
+      .bind(projectId)
+      .all();
+    return (results as Row[]).map(mapVaultSecret);
+  }
 };
 
 export const listDecryptedVaultSecrets = async (
@@ -3052,6 +3126,7 @@ export const upsertVaultSecret = async (
     name: string;
     value: string;
     hosts: string[];
+    allowedAgents?: string[] | null;
   },
 ): Promise<{ secret: VaultSecret; event: LedgerEvent }> => {
   const name = normalizeSecretName(input.name);
@@ -3060,6 +3135,16 @@ export const upsertVaultSecret = async (
   if (!value) throw new Error("Secret value is required");
 
   const hosts = normalizeSecretHosts(input.hosts);
+  const hasAllowedAgentsUpdate = input.allowedAgents !== undefined;
+  const allowedAgents = hasAllowedAgentsUpdate
+    ? normalizeSecretAllowedAgents(input.allowedAgents)
+    : undefined;
+  const allowedAgentsJson =
+    allowedAgents === undefined
+      ? undefined
+      : allowedAgents === null
+        ? null
+        : JSON.stringify(allowedAgents);
   const encrypted = await encryptSecretValue(masterSecret, value);
   const hint = maskSecretValue(value);
   const now = Date.now();
@@ -3076,43 +3161,113 @@ export const upsertVaultSecret = async (
   if (existing) {
     id = String(existing.id);
     action = "secret.updated";
-    await db
-      .prepare(
-        "UPDATE project_secrets SET encrypted_value = ?, hosts_json = ?, hint = ?, secret_kind = 'static', oauth_meta_json = NULL, encrypted_oauth_json = NULL, updated_at = ? WHERE id = ?",
-      )
-      .bind(encrypted, JSON.stringify(hosts), hint, now, id)
-      .run();
+    if (hasAllowedAgentsUpdate) {
+      try {
+        await db
+          .prepare(
+            "UPDATE project_secrets SET encrypted_value = ?, hosts_json = ?, allowed_agents_json = ?, hint = ?, secret_kind = 'static', oauth_meta_json = NULL, encrypted_oauth_json = NULL, updated_at = ? WHERE id = ?",
+          )
+          .bind(
+            encrypted,
+            JSON.stringify(hosts),
+            allowedAgentsJson ?? null,
+            hint,
+            now,
+            id,
+          )
+          .run();
+      } catch {
+        await db
+          .prepare(
+            "UPDATE project_secrets SET encrypted_value = ?, hosts_json = ?, hint = ?, secret_kind = 'static', oauth_meta_json = NULL, encrypted_oauth_json = NULL, updated_at = ? WHERE id = ?",
+          )
+          .bind(encrypted, JSON.stringify(hosts), hint, now, id)
+          .run();
+      }
+    } else {
+      await db
+        .prepare(
+          "UPDATE project_secrets SET encrypted_value = ?, hosts_json = ?, hint = ?, secret_kind = 'static', oauth_meta_json = NULL, encrypted_oauth_json = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(encrypted, JSON.stringify(hosts), hint, now, id)
+        .run();
+    }
   } else {
     id = newId("sec");
     action = "secret.added";
-    await db
-      .prepare(
-        `INSERT INTO project_secrets (id, project_id, name, encrypted_value, hosts_json, hint, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(id, input.projectId, name, encrypted, JSON.stringify(hosts), hint, now, now)
-      .run();
+    if (hasAllowedAgentsUpdate && allowedAgentsJson !== null) {
+      try {
+        await db
+          .prepare(
+            `INSERT INTO project_secrets (id, project_id, name, encrypted_value, hosts_json, allowed_agents_json, hint, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            id,
+            input.projectId,
+            name,
+            encrypted,
+            JSON.stringify(hosts),
+            allowedAgentsJson,
+            hint,
+            now,
+            now,
+          )
+          .run();
+      } catch {
+        await db
+          .prepare(
+            `INSERT INTO project_secrets (id, project_id, name, encrypted_value, hosts_json, hint, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(id, input.projectId, name, encrypted, JSON.stringify(hosts), hint, now, now)
+          .run();
+      }
+    } else {
+      await db
+        .prepare(
+          `INSERT INTO project_secrets (id, project_id, name, encrypted_value, hosts_json, hint, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(id, input.projectId, name, encrypted, JSON.stringify(hosts), hint, now, now)
+        .run();
+    }
   }
 
+  const agentsSummary =
+    allowedAgents !== undefined && allowedAgents !== null
+      ? `; agents: ${allowedAgents.length > 0 ? allowedAgents.map((a) => `@${a}`).join(", ") : "none"}`
+      : "";
   const event = await appendEvent(db, {
     projectId: input.projectId,
     actor: input.actorEmail,
     action,
     summary: `${action === "secret.added" ? "Added" : "Updated"} vault secret "${name}"${
-      hosts.length > 0 ? ` (hosts: ${hosts.join(", ")})` : ""
+      hosts.length > 0 || agentsSummary
+        ? ` (${[hosts.length > 0 ? `hosts: ${hosts.join(", ")}` : "", agentsSummary.replace(/^; /, "")].filter(Boolean).join("; ")})`
+        : ""
     }`,
     targetType: "secret",
     targetId: id,
-    metadata: { name, hosts },
+    metadata: {
+      name,
+      hosts,
+      ...(allowedAgents !== undefined ? { allowedAgents } : {}),
+    },
   });
 
-  const row = (await db
-    .prepare(
-      "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE id = ?",
-    )
-    .bind(id)
-    .first()) as Row;
+  const row = (await selectVaultSecretRowById(db, id)) as Row;
   return { secret: mapVaultSecret(row), event };
+};
+
+const sameStringArrayOrNull = (
+  a: string[] | null,
+  b: string[] | null,
+): boolean => {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  if (a.length !== b.length) return false;
+  return a.every((v, i) => v === b[i]);
 };
 
 export const updateVaultSecretHosts = async (
@@ -3122,7 +3277,8 @@ export const updateVaultSecretHosts = async (
     projectId: string;
     secretId: string;
     actorEmail: string;
-    hosts: string[];
+    hosts?: string[];
+    allowedAgents?: string[] | null;
   },
 ): Promise<{
   secret: VaultSecret;
@@ -3130,19 +3286,44 @@ export const updateVaultSecretHosts = async (
   changed: boolean;
   event: LedgerEvent | null;
 }> => {
-  const existing = (await db
-    .prepare(
-      "SELECT id, project_id, name, encrypted_value, hosts_json, hint, created_at, updated_at FROM project_secrets WHERE id = ? AND project_id = ? LIMIT 1",
-    )
-    .bind(input.secretId, input.projectId)
-    .first()) as Row | null;
+  let existing: Row | null = null;
+  try {
+    existing = (await db
+      .prepare(
+        "SELECT id, project_id, name, encrypted_value, hosts_json, allowed_agents_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE id = ? AND project_id = ? LIMIT 1",
+      )
+      .bind(input.secretId, input.projectId)
+      .first()) as Row | null;
+  } catch {
+    existing = (await db
+      .prepare(
+        "SELECT id, project_id, name, encrypted_value, hosts_json, hint, created_at, updated_at FROM project_secrets WHERE id = ? AND project_id = ? LIMIT 1",
+      )
+      .bind(input.secretId, input.projectId)
+      .first()) as Row | null;
+  }
   if (!existing) throw new Error("Secret not found");
 
-  const hosts = normalizeSecretHosts(input.hosts);
   const previousHosts = JSON.parse(String(existing.hosts_json || "[]")) as string[];
-  const changed =
-    hosts.length !== previousHosts.length ||
-    hosts.some((h, i) => h !== previousHosts[i]);
+  const nextHosts =
+    input.hosts !== undefined ? normalizeSecretHosts(input.hosts) : previousHosts;
+  const hostsChanged =
+    input.hosts !== undefined &&
+    (nextHosts.length !== previousHosts.length ||
+      nextHosts.some((h, i) => h !== previousHosts[i]));
+
+  const previousAllowedAgents = parseAllowedAgentsRow(
+    existing.allowed_agents_json,
+  );
+  const nextAllowedAgents =
+    input.allowedAgents !== undefined
+      ? normalizeSecretAllowedAgents(input.allowedAgents)
+      : previousAllowedAgents;
+  const agentsChanged =
+    input.allowedAgents !== undefined &&
+    !sameStringArrayOrNull(nextAllowedAgents, previousAllowedAgents);
+
+  const changed = hostsChanged || agentsChanged;
   const value = await decryptSecretValue(
     masterSecret,
     String(existing.encrypted_value),
@@ -3159,29 +3340,56 @@ export const updateVaultSecretHosts = async (
 
   const now = Date.now();
   const name = String(existing.name);
-  await db
-    .prepare("UPDATE project_secrets SET hosts_json = ?, updated_at = ? WHERE id = ?")
-    .bind(JSON.stringify(hosts), now, input.secretId)
-    .run();
+  if (agentsChanged) {
+    const allowedAgentsJson =
+      nextAllowedAgents === null ? null : JSON.stringify(nextAllowedAgents);
+    await db
+      .prepare(
+        "UPDATE project_secrets SET hosts_json = ?, allowed_agents_json = ?, updated_at = ? WHERE id = ?",
+      )
+      .bind(JSON.stringify(nextHosts), allowedAgentsJson, now, input.secretId)
+      .run();
+  } else {
+    await db
+      .prepare("UPDATE project_secrets SET hosts_json = ?, updated_at = ? WHERE id = ?")
+      .bind(JSON.stringify(nextHosts), now, input.secretId)
+      .run();
+  }
 
+  const summaryParts: string[] = [];
+  if (hostsChanged) {
+    summaryParts.push(
+      `hosts ${nextHosts.length > 0 ? `(${nextHosts.join(", ")})` : "(none)"}`,
+    );
+  }
+  if (agentsChanged) {
+    summaryParts.push(
+      `agent access (${
+        nextAllowedAgents === null
+          ? "all agents"
+          : nextAllowedAgents.length > 0
+            ? nextAllowedAgents.map((a) => `@${a}`).join(", ")
+            : "no agents"
+      })`,
+    );
+  }
   const event = await appendEvent(db, {
     projectId: input.projectId,
     actor: input.actorEmail,
     action: "secret.updated",
-    summary: `Updated allowed hosts for vault secret "${name}"${
-      hosts.length > 0 ? ` (${hosts.join(", ")})` : " (none)"
-    }`,
+    summary: `Updated ${summaryParts.join(" and ")} for vault secret "${name}"`,
     targetType: "secret",
     targetId: input.secretId,
-    metadata: { name, hosts, previousHosts },
+    metadata: {
+      name,
+      hosts: nextHosts,
+      previousHosts,
+      allowedAgents: nextAllowedAgents,
+      previousAllowedAgents,
+    },
   });
 
-  const updatedRow = (await db
-    .prepare(
-      "SELECT id, project_id, name, hosts_json, hint, secret_kind, oauth_meta_json, created_at, updated_at FROM project_secrets WHERE id = ?",
-    )
-    .bind(input.secretId)
-    .first()) as Row;
+  const updatedRow = (await selectVaultSecretRowById(db, input.secretId)) as Row;
   return {
     secret: mapVaultSecret(updatedRow),
     value,

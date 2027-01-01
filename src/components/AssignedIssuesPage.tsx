@@ -11,7 +11,6 @@ import { sortAssignedIssues } from "../lib/assignedIssues";
 import {
   formatFullTimestamp,
   formatTimestamp,
-  formatTokenCount,
 } from "../lib/format";
 import {
   getTagBadgePresentation,
@@ -182,7 +181,6 @@ export const AssignedIssuesPage = ({
   const [snoozeTarget, setSnoozeTarget] = useState<AssignedIssueSummary | null>(
     null,
   );
-  const [usageWindow, setUsageWindow] = useState<"24h" | "7d" | "all">("7d");
   const [togglingProjectId, setTogglingProjectId] = useState<string | null>(
     null,
   );
@@ -232,31 +230,8 @@ export const AssignedIssuesPage = ({
       />
     ) : null;
 
-  const getWindowTokens = (p: ProjectSummary) => {
-    if (usageWindow === "24h") {
-      return {
-        total: p.usage24hTokens ?? 0,
-        uncached: p.usage24hUncachedTokens ?? 0,
-      };
-    }
-    if (usageWindow === "7d") {
-      return {
-        total: p.usage7dTokens ?? 0,
-        uncached: p.usage7dUncachedTokens ?? 0,
-      };
-    }
-    return {
-      total: p.usageTotalTokens ?? 0,
-      uncached: p.usageTotalUncachedTokens ?? 0,
-    };
-  };
-
   const sortedProjects = useMemo(() => {
     return [...projects].sort((a, b) => {
-      const aWin = getWindowTokens(a);
-      const bWin = getWindowTokens(b);
-      if (bWin.uncached !== aWin.uncached) return bWin.uncached - aWin.uncached;
-      if (bWin.total !== aWin.total) return bWin.total - aWin.total;
       if (a.status !== b.status) {
         const rank = (s: ProjectSummary["status"]) =>
           s === "active" ? 0 : s === "paused" ? 1 : 2;
@@ -264,21 +239,7 @@ export const AssignedIssuesPage = ({
       }
       return b.updatedAt - a.updatedAt;
     });
-  }, [projects, usageWindow]);
-
-  const totalWindowUncached = useMemo(
-    () =>
-      sortedProjects.reduce((sum, p) => sum + getWindowTokens(p).uncached, 0),
-    [sortedProjects, usageWindow],
-  );
-  const maxProjectUncached = useMemo(
-    () =>
-      sortedProjects.reduce(
-        (max, p) => Math.max(max, getWindowTokens(p).uncached),
-        0,
-      ),
-    [sortedProjects, usageWindow],
-  );
+  }, [projects]);
 
   const handleToggleStatus = async (
     proj: ProjectSummary,
@@ -369,7 +330,7 @@ export const AssignedIssuesPage = ({
                     : "text-neutral-500 hover:text-black hover:bg-neutral-100 dark:text-neutral-300 dark:hover:text-white dark:hover:bg-neutral-900"
                 }`}
               >
-                <span>Projects &amp; usage</span>
+                <span>Projects</span>
                 <span className="font-mono text-xs opacity-70 tabular-nums">
                   {projects.length}
                 </span>
@@ -403,24 +364,6 @@ export const AssignedIssuesPage = ({
                 Mark all read
               </button>
             )}
-            {view === "projects" && (
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
-                {(["24h", "7d", "all"] as const).map((win) => (
-                  <button
-                    key={win}
-                    type="button"
-                    onClick={() => setUsageWindow(win)}
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-mono transition-colors cursor-pointer ${
-                      usageWindow === win
-                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                    }`}
-                  >
-                    {win}
-                  </button>
-                ))}
-              </div>
-            )}
             {activeProjectsCount > 0 && (
               <button
                 type="button"
@@ -440,46 +383,18 @@ export const AssignedIssuesPage = ({
       </div>
 
       {/* Mobile contextual strip (only when a view has a quick filter/action) */}
-      {((view === "issues" && unreadIssues.length > 0) ||
-        view === "projects") && (
+      {view === "issues" && unreadIssues.length > 0 && (
         <div className="sm:hidden border-b border-neutral-100 dark:border-neutral-800/80 shrink-0 px-3.5 py-2 flex items-center justify-between gap-2">
-          {view === "issues" && unreadIssues.length > 0 && (
-            <>
-              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400">
-                {unreadIssues.length} unread
-              </span>
-              <button
-                type="button"
-                onClick={() => onMarkAllRead(unreadIssues)}
-                className="min-h-[34px] px-3 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-800 active:scale-95 transition-[colors,transform] cursor-pointer"
-              >
-                Mark all read
-              </button>
-            </>
-          )}
-          {view === "projects" && (
-            <>
-              <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
-                Token burn
-              </span>
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-neutral-100 dark:bg-[#161616]">
-                {(["24h", "7d", "all"] as const).map((win) => (
-                  <button
-                    key={win}
-                    type="button"
-                    onClick={() => setUsageWindow(win)}
-                    className={`min-h-[30px] px-3 rounded-full text-xs font-mono transition-colors cursor-pointer ${
-                      usageWindow === win
-                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                        : "text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white"
-                    }`}
-                  >
-                    {win}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
+          <span className="text-xs font-mono text-neutral-400 dark:text-neutral-400">
+            {unreadIssues.length} unread
+          </span>
+          <button
+            type="button"
+            onClick={() => onMarkAllRead(unreadIssues)}
+            className="min-h-[34px] px-3 rounded-full text-xs font-medium text-neutral-600 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-800 active:scale-95 transition-[colors,transform] cursor-pointer"
+          >
+            Mark all read
+          </button>
         </div>
       )}
 
@@ -536,22 +451,9 @@ export const AssignedIssuesPage = ({
                   {activeProjectsCount} active ·{" "}
                   {projects.filter((p) => p.status === "paused").length} paused
                 </span>
-                <span>
-                  {totalWindowUncached > 0
-                    ? `${formatTokenCount(totalWindowUncached)} uncached (${usageWindow})`
-                    : `No usage recorded (${usageWindow})`}
-                </span>
+                <span>{projects.length} total</span>
               </div>
               {sortedProjects.map((proj) => {
-                const win = getWindowTokens(proj);
-                const cached = Math.max(0, win.total - win.uncached);
-                const pct =
-                  maxProjectUncached > 0 && win.uncached > 0
-                    ? Math.max(
-                        4,
-                        Math.round((win.uncached / maxProjectUncached) * 100),
-                      )
-                    : 0;
                 const isPaused = proj.status === "paused";
                 const isKilled = proj.status === "killed";
                 const isAdmin = proj.viewerRole === "admin";
@@ -614,11 +516,11 @@ export const AssignedIssuesPage = ({
                       </div>
 
                       <div className="flex items-center gap-2.5 shrink-0">
-                        <span className="text-xs font-mono tabular-nums text-neutral-700 dark:text-neutral-300">
-                          {win.uncached > 0
-                            ? formatTokenCount(win.uncached)
-                            : "0"}
-                        </span>
+                        {proj.openIssuesCount > 0 && (
+                          <span className="text-xs font-mono tabular-nums text-neutral-400 dark:text-neutral-500">
+                            {proj.openIssuesCount} open
+                          </span>
+                        )}
                         {isAdmin && !isKilled && onToggleProjectStatus && (
                           <button
                             type="button"
@@ -652,29 +554,6 @@ export const AssignedIssuesPage = ({
                         )}
                       </div>
                     </div>
-
-                    {win.total > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="h-1.5 w-full rounded-full bg-neutral-100 dark:bg-neutral-800/90 overflow-hidden">
-                          {pct > 0 && (
-                            <div
-                              className={`h-full rounded-full transition-all ${
-                                isPaused
-                                  ? "bg-neutral-500 dark:bg-neutral-400"
-                                  : "bg-neutral-950 dark:bg-white"
-                              }`}
-                              style={{ width: `${pct}%` }}
-                            />
-                          )}
-                        </div>
-                        <div className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
-                          {formatTokenCount(win.uncached)} uncached
-                          {cached > 0
-                            ? ` · ${formatTokenCount(cached)} cached`
-                            : ""}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 );
               })}

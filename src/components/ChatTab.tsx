@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react";
 import type {
+  AgentMember,
   AgentRun,
   ChatMessage,
   HighlightFeedItem,
@@ -36,6 +37,9 @@ interface ChatTabProps {
   messages: ChatMessage[];
   issues: Issue[];
   runs: AgentRun[];
+  agentMembers?: AgentMember[];
+  selectedAgentHandle?: string;
+  onSelectAgentHandle?: (handle: string) => void;
   isMac?: boolean;
   quotedHighlight?: HighlightFeedItem | null;
   onClearQuotedHighlight?: () => void;
@@ -52,6 +56,9 @@ export const ChatTab = ({
   messages,
   issues,
   runs,
+  agentMembers = [],
+  selectedAgentHandle,
+  onSelectAgentHandle,
   isMac = false,
   quotedHighlight = null,
   onClearQuotedHighlight,
@@ -136,6 +143,23 @@ export const ChatTab = ({
       ? quotedHighlight
       : null;
 
+  const activeHandle = (
+    selectedAgentHandle ||
+    agentMembers[0]?.handle ||
+    "claire"
+  )
+    .trim()
+    .toLowerCase();
+  const activeAgentMember = useMemo(
+    () =>
+      agentMembers.find((a) => a.handle.toLowerCase() === activeHandle) ?? null,
+    [agentMembers, activeHandle],
+  );
+  const activeAgentLabel =
+    activeAgentMember?.displayName ||
+    (activeHandle === "claire" ? "Claire" : `@${activeHandle}`);
+  const showAgentSwitcher = agentMembers.length > 1 && Boolean(onSelectAgentHandle);
+
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
   const awaitingReply =
     !isInactive && lastMessage?.authorType === "human";
@@ -144,10 +168,11 @@ export const ChatTab = ({
       runs.find(
         (r) =>
           r.status === "running" &&
-          (r.role === "claire" ||
+          (r.agentName.toLowerCase() === activeHandle ||
+            (activeHandle === "claire" && r.role === "claire") ||
             r.currentStep.toLowerCase().includes("chat")),
       ) ?? null,
-    [runs],
+    [runs, activeHandle],
   );
 
   const trimmed = input.trim();
@@ -217,6 +242,42 @@ export const ChatTab = ({
         }
       }}
     >
+      {/* Per-agent chat switcher (only shown when project has multiple agents) */}
+      {showAgentSwitcher && (
+        <div
+          data-chat-agent-switcher
+          className="border-b border-neutral-100 dark:border-neutral-800/80 shrink-0"
+        >
+          <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-2 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {agentMembers.map((member) => {
+                const isSelected = member.handle.toLowerCase() === activeHandle;
+                return (
+                  <button
+                    key={member.handle}
+                    type="button"
+                    onClick={() => onSelectAgentHandle?.(member.handle)}
+                    title={member.bio ?? member.displayName}
+                    className={`px-2.5 py-1 text-xs font-mono rounded-full transition-colors cursor-pointer ${
+                      isSelected
+                        ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
+                        : "bg-neutral-100 text-neutral-600 hover:text-black dark:bg-[#161616] dark:text-neutral-300 dark:hover:text-white"
+                    }`}
+                  >
+                    @{member.handle}
+                  </button>
+                );
+              })}
+            </div>
+            {activeAgentMember?.bio && (
+              <span className="text-xs text-neutral-400 dark:text-neutral-500 truncate max-w-xs">
+                {activeAgentMember.bio}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Message stream */}
       <div
         ref={scrollRef}
@@ -230,12 +291,23 @@ export const ChatTab = ({
               </div>
               <div className="space-y-1.5">
                 <h2 className="text-base font-medium text-neutral-950 dark:text-white">
-                  Your private chat on {projectName}
+                  {showAgentSwitcher
+                    ? `Private chat with @${activeHandle}`
+                    : `Your private chat on ${projectName}`}
                 </h2>
                 <p className="text-sm text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Ask Claire questions, explore metrics, or brainstorm without
-                  cluttering shared Issues. Messages here are private to your
-                  account — not shared with other project members.
+                  {activeAgentMember?.bio ? (
+                    <>
+                      {activeAgentMember.bio}. Messages here are private to your
+                      account — not shared with other project members.
+                    </>
+                  ) : (
+                    <>
+                      Ask {activeAgentLabel} questions, explore metrics, or brainstorm
+                      without cluttering shared Issues. Messages here are private to
+                      your account — not shared with other project members.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -283,7 +355,7 @@ export const ChatTab = ({
                         />
                       </div>
                       <div className="flex items-center gap-2 px-1 text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
-                        <span>{msg.authorName || "claire"}</span>
+                        <span>{msg.authorName || activeHandle}</span>
                         {msg.model && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -312,8 +384,8 @@ export const ChatTab = ({
               />
               <span>
                 {activeChatRun
-                  ? `Claire · ${activeChatRun.currentStep}`
-                  : "Waiting for Claire to reply…"}
+                  ? `${activeAgentLabel} · ${activeChatRun.currentStep}`
+                  : `Waiting for ${activeAgentLabel} to reply…`}
               </span>
             </div>
           )}
@@ -443,12 +515,12 @@ export const ChatTab = ({
               rows={1}
               placeholder={
                 isInactive
-                  ? `Project is ${projectStatus} — resume it to chat with Claire.`
+                  ? `Project is ${projectStatus} — resume it to chat with ${activeAgentLabel}.`
                   : activeQuotedHighlight
                     ? "Say something about this highlight…"
-                    : "Message Claire privately…"
+                    : `Message ${activeAgentLabel} privately…`
               }
-              aria-label="Message Claire privately"
+              aria-label={`Message ${activeAgentLabel} privately`}
               className="flex-1 min-h-[26px] max-h-[180px] resize-none bg-transparent text-sm leading-6 text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none disabled:opacity-50"
             />
             <div className="flex items-center gap-1 shrink-0">
