@@ -1229,35 +1229,33 @@ export const normalizeWidgetData = (
           : inferGoodDirection(title, subtitle);
 
   let resolvedDelta = delta;
+  const headlineNum = current ?? parseNumericFromMetricText(value);
   if (!resolvedDelta && previousValue != null) {
-    const currNum = current ?? parseNumericFromMetricText(value);
-    if (currNum != null) {
-      resolvedDelta = computePercentDelta(currNum, previousValue);
+    if (headlineNum != null) {
+      resolvedDelta = computePercentDelta(headlineNum, previousValue);
     }
-  }
-  if (!resolvedDelta && series && looksLikeTimeSeries(chart, series)) {
-    const idx = findHeadlineSeriesIndex(value, series);
-    if (idx > 0) {
-      resolvedDelta = computePercentDelta(
-        series[idx].value,
-        series[idx - 1].value,
-      );
-    }
-  }
-  if (!resolvedDelta && !series && lines && lines.length > 0 && chart === "line") {
-    const combined = buildCombinedLinesSeries(lines);
-    if (combined.length >= 2) {
-      const parsedVal = parseNumericFromMetricText(value);
-      const idx = findHeadlineSeriesIndex(value, combined);
+  } else if (
+    !resolvedDelta &&
+    aggregation !== "sum" &&
+    aggregation !== "avg" &&
+    headlineNum != null
+  ) {
+    const fallbackSeries =
+      series && looksLikeTimeSeries(chart, series)
+        ? series
+        : !series && lines && lines.length > 0 && chart === "line"
+          ? buildCombinedLinesSeries(lines)
+          : null;
+    if (fallbackSeries && fallbackSeries.length >= 2) {
+      const idx = findHeadlineSeriesIndex(value, fallbackSeries);
       if (
         idx > 0 &&
-        parsedVal != null &&
-        Math.abs(combined[idx].value - parsedVal) <=
-          Math.max(0.01, Math.abs(combined[idx].value) * 0.005)
+        Math.abs(fallbackSeries[idx].value - headlineNum) <=
+          Math.max(0.01, Math.abs(fallbackSeries[idx].value) * 0.005)
       ) {
         resolvedDelta = computePercentDelta(
-          combined[idx].value,
-          combined[idx - 1].value,
+          fallbackSeries[idx].value,
+          fallbackSeries[idx - 1].value,
         );
       }
     }
