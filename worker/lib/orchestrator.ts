@@ -1,6 +1,7 @@
 import type { Env } from "../types";
-import type { AgentRun, Project, WakeEvent } from "../../src/types";
+import type { AgentRun, Project, WakeDeliveryMode, WakeEvent } from "../../src/types";
 import { deleteProjectChatData } from "./chat";
+import { dispatchAgentPushPings } from "./agentMembers";
 import {
   advanceProjectSchedule,
   enqueueWakeEvent,
@@ -83,6 +84,8 @@ export const wakeProjectAgents = async (
     actorEmail?: string | null;
     eventMetadata?: Record<string, unknown> | null;
     causeEventId?: string | null;
+    targetAgent?: string | null;
+    deliveryMode?: WakeDeliveryMode | null;
     skipLedgerEvent?: boolean;
     liveStep?: string | null;
   },
@@ -129,7 +132,12 @@ export const wakeProjectAgents = async (
       ...(input.taskDescription ? { instructions: input.taskDescription } : {}),
     },
     causeEventId,
+    ...(input.targetAgent ? { targetAgent: input.targetAgent } : {}),
+    ...(input.deliveryMode ? { deliveryMode: input.deliveryMode } : {}),
   });
+
+  // Best-effort signed push ping to subscribed cloud agents (e.g. prompt2bot, muse, instinct)
+  void dispatchAgentPushPings(env.DB, wakeEvent).catch(() => {});
 
   let run: AgentRun | null = null;
   try {

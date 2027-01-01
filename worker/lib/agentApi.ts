@@ -27,6 +27,22 @@ import type { Env } from "../types";
 import { getVaultKey } from "../types";
 import { captureServerEvent, getSafeExecutionCtx } from "./analytics";
 import {
+  ackEventClaim,
+  checkAgentVaultSecretAccess,
+  claimAgentEvents,
+  deleteProjectAgentMember,
+  dispatchAgentPushPings,
+  getProjectAgentMember,
+  heartbeatEventClaim,
+  listIssueSubscribedAgents,
+  listProjectAgentMembers,
+  releaseEventClaim,
+  sanitizeAgentMemberHandle,
+  subscribeAgentToIssue,
+  unsubscribeAgentFromIssue,
+  upsertProjectAgentMember,
+} from "./agentMembers";
+import {
   ackProjectWakeEvents,
   acquireProjectLock,
   checkExternalWakeStorm,
@@ -171,6 +187,7 @@ export type WorkerVariables = {
   userEmail: string;
   authType?: "session" | "token";
   tokenProjectId?: string | null;
+  tokenAgentHandle?: string | null;
   tokenScope?: ApiTokenScope | null;
 };
 
@@ -206,6 +223,8 @@ export const resolveAgentIdentity = (
   c: AppContext,
   params?: Record<string, unknown>,
 ): string => {
+  const boundHandle = c.get("tokenAgentHandle")?.trim();
+  if (boundHandle) return normalizeCanonicalAgentName(boundHandle);
   const fromHeader = c.req.header("x-declare-agent")?.trim();
   if (fromHeader) return normalizeCanonicalAgentName(fromHeader);
   const fromParam =
@@ -323,6 +342,7 @@ export const handleAgentAction = async (
         usage,
         sharedFiles,
         pendingChats,
+        agentMembers,
       ] = await Promise.all([
         getDocVersions(c.env.DB, project.id, 2),
         getIssuesWithComments(c.env.DB, project.id),
@@ -340,9 +360,11 @@ export const handleAgentAction = async (
         listProjectChatThreads(c.env.DB, project.id, {
           pendingOnly: true,
           onlyUserEmail: isAgentCaller ? null : viewerEmail || "__none__",
+          agentHandle: agentName,
           limitUsers: 10,
           messagesPerUser: 4,
         }),
+        listProjectAgentMembers(c.env.DB, project.id),
       ]);
 
       // Strictly keep private per-user chat wakes out of other users' state snapshots
@@ -375,8 +397,8 @@ export const handleAgentAction = async (
           latest?.content ?? null,
         ),
       ]);
-      return c.json(
-        buildCompactProjectState({
+      return c.json({
+        ...buildCompactProjectState({
           project,
           members,
           vaultSecrets,
@@ -414,7 +436,18 @@ export const handleAgentAction = async (
             eventsLimit,
           },
         }),
-      );
+        agentMembers: agentMembers.map((a) => ({
+          handle: a.handle,
+          displayName: a.displayName,
+          bio: a.bio,
+          provider: a.provider,
+          state: a.state,
+          allowedSecrets: a.allowedSecrets,
+          eventKinds: a.eventKinds,
+          activityText: a.activityText,
+          issueNumber: a.issueNumber,
+        })),
+      });
     }
 
     if (actionName === "read_document") {
@@ -559,9 +592,31 @@ export const handleAgentAction = async (
       const sanitizedVaultRequests = sanitizeIssueVaultRequests(
         params.vaultRequests,
       );
-      const assigneeType = String(
+      const rawAssigneeParam =
+        typeof params.assignee === "string" && params.assignee.trim()
+          ? params.assignee.trim()
+          : null;
+      let assigneeType = String(
         params.assigneeType ?? (sanitizedVaultRequests ? "human" : "bot"),
       ) as AssigneeType;
+      let explicitAgentLabel: string | null = params.assigneeLabel
+        ? normalizeCanonicalAgentName(String(params.assigneeLabel))
+        : null;
+      let resolvedAssigneeEmail = assigneeEmail;
+      if (rawAssigneeParam && !params.assigneeType) {
+        const lowerA = rawAssigneeParam.toLowerCase().replace(/^@+/, "");
+        if (lowerA === "human") {
+          assigneeType = "human";
+        } else if (lowerA.includes("@")) {
+          assigneeType = "human";
+          resolvedAssigneeEmail = resolvedAssigneeEmail ?? lowerA;
+        } else if (lowerA === "bot") {
+          assigneeType = "bot";
+        } else {
+          assigneeType = "bot";
+          explicitAgentLabel = normalizeCanonicalAgentName(lowerA);
+        }
+      }
       const issueKind = String(params.kind ?? "goal_blocker") as IssueKind;
       let experimentSpec = null;
       if (issueKind === "experiment" || params.experiment != null) {
@@ -620,11 +675,9 @@ export const handleAgentAction = async (
         assigneeType,
         assigneeLabel:
           assigneeType === "human"
-            ? assigneeEmail ??
+            ? resolvedAssigneeEmail ??
               (params.assigneeLabel ? String(params.assigneeLabel) : undefined)
-            : (params.assigneeLabel
-                ? normalizeCanonicalAgentName(String(params.assigneeLabel))
-                : agentName),
+            : explicitAgentLabel ?? agentName,
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
         docExcerpt: params.docExcerpt
           ? normalizeEscapedNewlines(String(params.docExcerpt))
@@ -640,6 +693,33 @@ export const handleAgentAction = async (
         experiment: experimentSpec,
       });
       await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
+
+      // Wake target agent if assigned to a different agent member (agent-to-agent delegation)
+      if (
+        res.issue.assigneeType === "bot" &&
+        res.issue.assigneeLabel &&
+        res.issue.assigneeLabel.toLowerCase() !== agentName.toLowerCase() &&
+        res.issue.nextWakeAt == null
+      ) {
+        const delegatedWake = await enqueueWakeEvent(c.env.DB, {
+          projectId: project.id,
+          kind: "issue.assigned",
+          actor: agentName,
+          targetAgent: res.issue.assigneeLabel.toLowerCase(),
+          summary: `${agentName} opened #${res.issue.number} for @${res.issue.assigneeLabel}: ${res.issue.title.slice(0, 100)}`,
+          causeEventId: res.event.id,
+          payload: {
+            issueId: res.issue.id,
+            issueNumber: res.issue.number,
+            issueTitle: res.issue.title,
+            assigneeLabel: res.issue.assigneeLabel,
+          },
+        });
+        deps.runInBackground(
+          c,
+          dispatchAgentPushPings(c.env.DB, delegatedWake).catch(() => {}),
+        );
+      }
 
       await updateClaireRunStep(
         c.env.DB,
@@ -803,6 +883,33 @@ export const handleAgentAction = async (
       });
       await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
+      // Wake target agent if assigned to a different agent member (agent-to-agent delegation)
+      if (
+        res.issue.assigneeType === "bot" &&
+        res.issue.assigneeLabel &&
+        res.issue.assigneeLabel.toLowerCase() !== agentName.toLowerCase() &&
+        res.issue.nextWakeAt == null
+      ) {
+        const delegatedWake = await enqueueWakeEvent(c.env.DB, {
+          projectId: project.id,
+          kind: "issue.assigned",
+          actor: agentName,
+          targetAgent: res.issue.assigneeLabel.toLowerCase(),
+          summary: `${agentName} opened #${res.issue.number} for @${res.issue.assigneeLabel}: ${res.issue.title.slice(0, 100)}`,
+          causeEventId: res.event.id,
+          payload: {
+            issueId: res.issue.id,
+            issueNumber: res.issue.number,
+            issueTitle: res.issue.title,
+            assigneeLabel: res.issue.assigneeLabel,
+          },
+        });
+        deps.runInBackground(
+          c,
+          dispatchAgentPushPings(c.env.DB, delegatedWake).catch(() => {}),
+        );
+      }
+
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -933,14 +1040,29 @@ export const handleAgentAction = async (
         if (!byNum) return c.json({ error: `Issue #${issueRef} not found` }, 404);
         resolvedIssueId = byNum.id;
       }
-      const rawTo = String(params.reassignTo ?? "").trim().toLowerCase();
-      if (rawTo !== "human" && rawTo !== "bot") {
-        throw new Error("reassignTo must be 'human' or 'bot'");
+      const rawToRaw = String(params.reassignTo ?? "").trim();
+      const rawTo = rawToRaw.toLowerCase().replace(/^@+/, "");
+      if (!rawTo) {
+        throw new Error("reassignTo must be 'human', 'bot', an email, or an agent handle");
       }
-      const reassignTo = rawTo as AssigneeType;
-      const reassignEmail = params.assigneeEmail
+      let reassignTo: AssigneeType;
+      let reassignEmail = params.assigneeEmail
         ? String(params.assigneeEmail)
         : undefined;
+      let targetBotLabel: string | undefined = params.assigneeLabel
+        ? normalizeCanonicalAgentName(String(params.assigneeLabel))
+        : undefined;
+      if (rawTo === "human") {
+        reassignTo = "human";
+      } else if (rawTo.includes("@")) {
+        reassignTo = "human";
+        reassignEmail = reassignEmail ?? rawTo;
+      } else if (rawTo === "bot") {
+        reassignTo = "bot";
+      } else {
+        reassignTo = "bot";
+        targetBotLabel = normalizeCanonicalAgentName(rawTo);
+      }
       const waitHours =
         params.waitHours !== undefined && params.waitHours !== null
           ? Number(params.waitHours)
@@ -951,14 +1073,37 @@ export const handleAgentAction = async (
         actor: agentName,
         reassignTo,
         reassignLabel:
-          reassignTo === "bot"
-            ? (params.assigneeLabel
-                ? normalizeCanonicalAgentName(String(params.assigneeLabel))
-                : agentName)
-            : reassignEmail,
+          reassignTo === "bot" ? (targetBotLabel ?? agentName) : reassignEmail,
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
       });
       await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
+
+      if (
+        res.issue.status === "open" &&
+        res.issue.assigneeType === "bot" &&
+        res.issue.assigneeLabel &&
+        res.issue.assigneeLabel.toLowerCase() !== agentName.toLowerCase() &&
+        res.issue.nextWakeAt == null
+      ) {
+        const delegatedWake = await enqueueWakeEvent(c.env.DB, {
+          projectId: project.id,
+          kind: "issue.assigned",
+          actor: agentName,
+          targetAgent: res.issue.assigneeLabel.toLowerCase(),
+          summary: `${agentName} reassigned #${res.issue.number} to @${res.issue.assigneeLabel}`,
+          causeEventId: res.event.id,
+          payload: {
+            issueId: res.issue.id,
+            issueNumber: res.issue.number,
+            issueTitle: res.issue.title,
+            assigneeLabel: res.issue.assigneeLabel,
+          },
+        });
+        deps.runInBackground(
+          c,
+          dispatchAgentPushPings(c.env.DB, delegatedWake).catch(() => {}),
+        );
+      }
 
       if (
         res.issue.status === "open" &&
@@ -1531,6 +1676,7 @@ export const handleAgentAction = async (
       const message = await appendUserChatMessage(c.env.DB, {
         projectId: project.id,
         userEmail: targetEmail,
+        agentHandle: agentName,
         authorType: "agent",
         authorName: agentName,
         body,
@@ -1713,6 +1859,7 @@ export const registerControlPlaneRoutes = (
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       projectId?: string | null;
+      agentHandle?: string | null;
       scope?: ApiTokenScope;
     };
     const projectId = body.projectId ? String(body.projectId).trim() : null;
@@ -1721,12 +1868,34 @@ export const registerControlPlaneRoutes = (
       if (!access) return c.json({ error: "Project not found" }, 404);
     }
     const scope = sanitizeApiTokenScope(body.scope);
+    let agentHandle: string | null = null;
+    if (body.agentHandle != null && String(body.agentHandle).trim()) {
+      if (!projectId) {
+        return c.json(
+          { error: "projectId is required when creating an agent-bound token" },
+          400,
+        );
+      }
+      try {
+        agentHandle = sanitizeAgentMemberHandle(body.agentHandle);
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : "Invalid agentHandle" },
+          400,
+        );
+      }
+    }
     const created = await createApiToken(c.env.DB, {
       userEmail,
       projectId,
+      agentHandle,
       name:
         body.name?.trim() ||
-        (scope === "human" ? "Human API token" : "CLI token"),
+        (scope === "human"
+          ? "Human API token"
+          : agentHandle
+            ? `${agentHandle} agent token`
+            : "CLI token"),
       scope,
     });
     captureServerEvent(c.env, getSafeExecutionCtx(c), {
@@ -1798,6 +1967,7 @@ export const registerControlPlaneRoutes = (
     );
     if (!admin.ok) return admin.response;
     const { access } = admin;
+    const agentHandle = resolveAgentIdentity(c);
     const rawUser = c.req.query("user")?.trim() || c.req.query("userEmail")?.trim() || "";
     const rawLimit = c.req.query("limit");
     const limit = rawLimit != null && rawLimit !== "" ? Number(rawLimit) : undefined;
@@ -1805,15 +1975,339 @@ export const registerControlPlaneRoutes = (
       const userEmail = normalizeChatEmail(rawUser);
       const messages = await listUserChatMessages(c.env.DB, access.project.id, userEmail, {
         limit: limit != null && Number.isFinite(limit) ? limit : undefined,
+        agentHandle,
       });
-      return c.json({ userEmail, messages });
+      return c.json({ userEmail, agentHandle, messages });
     }
     const threads = await listProjectChatThreads(c.env.DB, access.project.id, {
       pendingOnly: c.req.query("pending") === "true",
+      agentHandle,
       limitUsers: 25,
       messagesPerUser: 5,
     });
-    return c.json({ threads });
+    return c.json({ agentHandle, threads });
+  });
+
+  // --- Per-Project Agent Members (unified Human/Agent principals, scoped tokens & Vault allowlists) ---
+  app.get("/api/projects/:id/members/agents", async (c) => {
+    const access = await deps.getProjectAccess(c, c.req.param("id"));
+    if (!access) return c.json({ error: "Project not found" }, 404);
+    const agents = await listProjectAgentMembers(c.env.DB, access.project.id);
+    return c.json({ agents });
+  });
+
+  app.post("/api/projects/:id/members/agents", async (c) => {
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can add or configure agent members.",
+    );
+    if (!admin.ok) return admin.response;
+    if (c.get("tokenProjectId")) {
+      return c.json(
+        { error: "Project-scoped agent tokens cannot manage agent members." },
+        403,
+      );
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      handle?: string;
+      displayName?: string | null;
+      bio?: string | null;
+      provider?: string | null;
+      role?: AgentRole;
+      allowedSecrets?: string[] | null;
+      eventKinds?: string[] | null;
+      pushUrl?: string | null;
+      pushSecret?: string | null;
+      createToken?: boolean;
+      tokenName?: string;
+    };
+    try {
+      const agent = await upsertProjectAgentMember(c.env.DB, {
+        projectId: admin.access.project.id,
+        handle: String(body.handle ?? ""),
+        displayName: body.displayName,
+        bio: body.bio,
+        provider: body.provider,
+        role: body.role,
+        allowedSecrets: body.allowedSecrets,
+        eventKinds: body.eventKinds,
+        pushUrl: body.pushUrl,
+        pushSecret: body.pushSecret,
+      });
+      const shouldMintToken = body.createToken !== false;
+      const minted = shouldMintToken
+        ? await createApiToken(c.env.DB, {
+            userEmail: c.get("userEmail"),
+            projectId: admin.access.project.id,
+            agentHandle: agent.handle,
+            name: body.tokenName?.trim() || `${agent.displayName} (${agent.handle})`,
+            scope: "agent",
+          })
+        : null;
+      const origin = resolveBaseUrl(c.env, new URL(c.req.url).origin);
+      return c.json(
+        {
+          agent,
+          ...(minted ? { token: minted.token, tokenInfo: minted.info } : {}),
+          mcpUrl: `${origin}/mcp`,
+        },
+        201,
+      );
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to save agent member" },
+        400,
+      );
+    }
+  });
+
+  app.patch("/api/projects/:id/members/agents/:handle", async (c) => {
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can update agent members.",
+    );
+    if (!admin.ok) return admin.response;
+    if (c.get("tokenProjectId")) {
+      return c.json(
+        { error: "Project-scoped agent tokens cannot update agent members." },
+        403,
+      );
+    }
+    const body = (await c.req.json().catch(() => ({}))) as {
+      displayName?: string | null;
+      bio?: string | null;
+      provider?: string | null;
+      role?: AgentRole;
+      allowedSecrets?: string[] | null;
+      eventKinds?: string[] | null;
+      pushUrl?: string | null;
+      pushSecret?: string | null;
+    };
+    try {
+      const existing = await getProjectAgentMember(
+        c.env.DB,
+        admin.access.project.id,
+        c.req.param("handle"),
+      );
+      if (!existing) {
+        return c.json({ error: "Agent member not found" }, 404);
+      }
+      const agent = await upsertProjectAgentMember(c.env.DB, {
+        projectId: admin.access.project.id,
+        handle: existing.handle,
+        displayName: body.displayName,
+        bio: body.bio,
+        provider: body.provider,
+        role: body.role,
+        allowedSecrets: body.allowedSecrets,
+        eventKinds: body.eventKinds,
+        pushUrl: body.pushUrl,
+        pushSecret: body.pushSecret,
+      });
+      return c.json({ agent });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to update agent member" },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/projects/:id/members/agents/:handle", async (c) => {
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can remove agent members.",
+    );
+    if (!admin.ok) return admin.response;
+    if (c.get("tokenProjectId")) {
+      return c.json(
+        { error: "Project-scoped agent tokens cannot remove agent members." },
+        403,
+      );
+    }
+    try {
+      const res = await deleteProjectAgentMember(
+        c.env.DB,
+        admin.access.project.id,
+        c.req.param("handle"),
+      );
+      if (!res.deleted) return c.json({ error: "Agent member not found" }, 404);
+      return c.json({ ok: true, revokedTokens: res.revokedTokens });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to remove agent member" },
+        400,
+      );
+    }
+  });
+
+  // --- Lease-based Event Claiming (Subscriptions API for multi-agent / cloud / MCP clients) ---
+  app.post("/api/projects/:id/events/claim", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      limit?: number;
+      leaseSeconds?: number;
+      eventKinds?: string[] | null;
+      allowConcurrent?: boolean;
+    };
+    const agentHandle = resolveAgentIdentity(c);
+    try {
+      const result = await claimAgentEvents(c.env.DB, {
+        projectId: admin.access.project.id,
+        agentHandle,
+        limit: body.limit,
+        leaseSeconds: body.leaseSeconds,
+        eventKinds: body.eventKinds,
+        allowConcurrent: Boolean(body.allowConcurrent),
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to claim events" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/projects/:id/claims/:claimId/heartbeat", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      leaseSeconds?: number;
+      activityText?: string | null;
+      issueNumber?: number | null;
+    };
+    const agentHandle = resolveAgentIdentity(c);
+    const updated = await heartbeatEventClaim(c.env.DB, {
+      projectId: admin.access.project.id,
+      agentHandle,
+      claimId: c.req.param("claimId"),
+      leaseSeconds: body.leaseSeconds,
+      activityText: body.activityText,
+      issueNumber:
+        body.issueNumber !== undefined
+          ? sanitizeOptionalIssueNumber(body.issueNumber)
+          : undefined,
+    });
+    if (!updated) {
+      return c.json({ error: "Active claim not found for this agent" }, 404);
+    }
+    return c.json({ claim: updated });
+  });
+
+  app.post("/api/projects/:id/claims/:claimId/ack", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const agentHandle = resolveAgentIdentity(c);
+    const acked = await ackEventClaim(c.env.DB, {
+      projectId: admin.access.project.id,
+      agentHandle,
+      claimId: c.req.param("claimId"),
+    });
+    if (!acked) {
+      return c.json({ error: "Claim not found for this agent" }, 404);
+    }
+    return c.json({ ok: true, claim: acked.claim, hasMore: acked.hasMore });
+  });
+
+  // --- Per-issue Agent Thread Subscriptions ---
+  app.post("/api/projects/:id/issues/:ref/subscribe", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const ref = c.req.param("ref").trim();
+    const issue = /^#?\d+$/.test(ref)
+      ? await getIssueByNumber(
+          c.env.DB,
+          admin.access.project.id,
+          Number(ref.replace(/^#/, "")),
+        )
+      : await getIssueById(c.env.DB, admin.access.project.id, ref);
+    if (!issue) return c.json({ error: `Issue ${ref} not found` }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      agentHandle?: string;
+    };
+    const bound = c.get("tokenAgentHandle")?.trim();
+    const targetHandle = bound || body.agentHandle || resolveAgentIdentity(c);
+    try {
+      await subscribeAgentToIssue(
+        c.env.DB,
+        admin.access.project.id,
+        issue.id,
+        targetHandle,
+      );
+      const subscribers = await listIssueSubscribedAgents(
+        c.env.DB,
+        admin.access.project.id,
+        issue.id,
+      );
+      return c.json({ ok: true, issueNumber: issue.number, subscribers });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to subscribe" },
+        400,
+      );
+    }
+  });
+
+  app.delete("/api/projects/:id/issues/:ref/subscribe", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const ref = c.req.param("ref").trim();
+    const issue = /^#?\d+$/.test(ref)
+      ? await getIssueByNumber(
+          c.env.DB,
+          admin.access.project.id,
+          Number(ref.replace(/^#/, "")),
+        )
+      : await getIssueById(c.env.DB, admin.access.project.id, ref);
+    if (!issue) return c.json({ error: `Issue ${ref} not found` }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      agentHandle?: string;
+    };
+    const bound = c.get("tokenAgentHandle")?.trim();
+    const targetHandle =
+      bound ||
+      body.agentHandle ||
+      c.req.query("agent") ||
+      resolveAgentIdentity(c);
+    try {
+      await unsubscribeAgentFromIssue(
+        c.env.DB,
+        admin.access.project.id,
+        issue.id,
+        targetHandle,
+      );
+      const subscribers = await listIssueSubscribedAgents(
+        c.env.DB,
+        admin.access.project.id,
+        issue.id,
+      );
+      return c.json({ ok: true, issueNumber: issue.number, subscribers });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to unsubscribe" },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/projects/:id/claims/:claimId/release", async (c) => {
+    const admin = await requireProjectAdmin(c, c.req.param("id"));
+    if (!admin.ok) return admin.response;
+    const agentHandle = resolveAgentIdentity(c);
+    const released = await releaseEventClaim(c.env.DB, {
+      projectId: admin.access.project.id,
+      agentHandle,
+      claimId: c.req.param("claimId"),
+    });
+    if (!released) {
+      return c.json({ error: "Active claim not found for this agent" }, 404);
+    }
+    return c.json({ ok: true, claim: released });
   });
 
   app.post("/api/projects/:id/agent/:action", async (c) => {
@@ -3235,6 +3729,40 @@ export const registerControlPlaneRoutes = (
       targetHost = null;
     }
     const referencedNames = extractReferencedSecretNames(proxyReq);
+    const secretScope = await checkAgentVaultSecretAccess(
+      c.env.DB,
+      access.project.id,
+      actor,
+      referencedNames,
+    );
+    if (!secretScope.ok) {
+      await appendVaultAccessLog(c.env.DB, {
+        projectId: access.project.id,
+        actor,
+        action: "vault.proxy_blocked",
+        method: proxyReq.method ?? "GET",
+        host: targetHost,
+        path: null,
+        status: 403,
+        secretsUsed: secretScope.disallowedSecrets,
+        errorCode: "vault_secret_not_allowed",
+        summary: `Agent "${actor}" blocked from Vault secret(s): ${secretScope.disallowedSecrets.join(", ")}`,
+        metadata: {
+          method: proxyReq.method ?? "GET",
+          host: targetHost,
+          disallowedSecrets: secretScope.disallowedSecrets,
+          code: "vault_secret_not_allowed",
+        },
+      });
+      return c.json(
+        {
+          error: `Agent "${actor}" is not allowed to access Vault secret(s): ${secretScope.disallowedSecrets.join(", ")}`,
+          code: "vault_secret_not_allowed",
+          disallowedSecrets: secretScope.disallowedSecrets,
+        },
+        403,
+      );
+    }
     const resolvedSecrets = await resolveVaultSecretsWithOAuthRefresh({
       db: c.env.DB,
       masterSecret: getVaultKey(c.env),

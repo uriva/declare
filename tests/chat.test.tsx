@@ -30,6 +30,7 @@ interface StoredMsg {
   id: string;
   project_id: string;
   user_email: string;
+  agent_handle: string;
   author_type: string;
   author_name: string;
   body: string;
@@ -61,14 +62,18 @@ const createChatMockDb = () => {
         async all() {
           if (sql.includes("FROM project_chat_messages")) {
             const projectId = String(args[0]);
+            const hasAgentFilter = sql.includes("AND agent_handle = ?");
             if (sql.includes("GROUP BY user_email")) {
-              const onlyUser = sql.includes("AND user_email = ?")
-                ? String(args[1])
+              const hasUser = sql.includes("AND user_email = ?");
+              const onlyUser = hasUser ? String(args[1]) : null;
+              const agentHandle = hasAgentFilter
+                ? String(args[hasUser ? 2 : 1])
                 : null;
               const byUser = new Map<string, { count: number; maxAt: number }>();
               for (const m of messages) {
                 if (m.project_id !== projectId) continue;
                 if (onlyUser && m.user_email !== onlyUser) continue;
+                if (agentHandle && m.agent_handle !== agentHandle) continue;
                 const cur = byUser.get(m.user_email) ?? { count: 0, maxAt: 0 };
                 cur.count += 1;
                 cur.maxAt = Math.max(cur.maxAt, m.created_at);
@@ -84,16 +89,21 @@ const createChatMockDb = () => {
               return { results };
             }
             const userEmail = String(args[1]);
+            const agentHandle = hasAgentFilter ? String(args[2]) : null;
+            const tailOffset = hasAgentFilter ? 3 : 2;
             const filtered = messages.filter(
-              (m) => m.project_id === projectId && m.user_email === userEmail,
+              (m) =>
+                m.project_id === projectId &&
+                m.user_email === userEmail &&
+                (!agentHandle || m.agent_handle === agentHandle),
             );
             if (sql.includes("ORDER BY created_at DESC")) {
-              const limit = Number(args[2] ?? 80);
+              const limit = Number(args[tailOffset] ?? 80);
               const desc = [...filtered].sort((a, b) => b.created_at - a.created_at);
               return { results: desc.slice(0, limit) };
             }
-            const since = Number(args[2] ?? 0);
-            const limit = Number(args[3] ?? 80);
+            const since = Number(args[tailOffset] ?? 0);
+            const limit = Number(args[tailOffset + 1] ?? 80);
             const asc = filtered
               .filter((m) => m.created_at > since)
               .sort((a, b) => a.created_at - b.created_at);
@@ -105,6 +115,11 @@ const createChatMockDb = () => {
           return { results: [] };
         },
         async first() {
+          if (sql.includes("FROM project_chat_agent_reads")) {
+            const key = `${args[0]}::${args[1]}::${args[2]}`;
+            const val = reads.get(key);
+            return val != null ? { last_read_at: val } : null;
+          }
           if (sql.includes("FROM project_chat_reads")) {
             const key = `${args[0]}::${args[1]}`;
             const val = reads.get(key);
@@ -168,17 +183,39 @@ const createChatMockDb = () => {
         },
         async run() {
           if (sql.includes("INSERT INTO project_chat_messages")) {
-            messages.push({
-              id: String(args[0]),
-              project_id: String(args[1]),
-              user_email: String(args[2]),
-              author_type: String(args[3]),
-              author_name: String(args[4]),
-              body: String(args[5]),
-              model: args[6] ? String(args[6]) : null,
-              turn_id: args[7] ? String(args[7]) : null,
-              created_at: Number(args[8]),
-            });
+            const hasAgentCol = sql.includes("agent_handle");
+            if (hasAgentCol) {
+              messages.push({
+                id: String(args[0]),
+                project_id: String(args[1]),
+                user_email: String(args[2]),
+                agent_handle: String(args[3]),
+                author_type: String(args[4]),
+                author_name: String(args[5]),
+                body: String(args[6]),
+                model: args[7] ? String(args[7]) : null,
+                turn_id: args[8] ? String(args[8]) : null,
+                created_at: Number(args[9]),
+              });
+            } else {
+              messages.push({
+                id: String(args[0]),
+                project_id: String(args[1]),
+                user_email: String(args[2]),
+                agent_handle: "claire",
+                author_type: String(args[3]),
+                author_name: String(args[4]),
+                body: String(args[5]),
+                model: args[6] ? String(args[6]) : null,
+                turn_id: args[7] ? String(args[7]) : null,
+                created_at: Number(args[8]),
+              });
+            }
+          } else if (sql.includes("INSERT INTO project_chat_agent_reads")) {
+            const key = `${args[0]}::${args[1]}::${args[2]}`;
+            const ts = Number(args[3]);
+            const prev = reads.get(key) ?? 0;
+            reads.set(key, Math.max(prev, ts));
           } else if (sql.includes("INSERT INTO project_chat_reads")) {
             const key = `${args[0]}::${args[1]}`;
             const ts = Number(args[2]);
@@ -189,7 +226,10 @@ const createChatMockDb = () => {
             for (let i = messages.length - 1; i >= 0; i--) {
               if (messages[i].project_id === pid) messages.splice(i, 1);
             }
-          } else if (sql.includes("DELETE FROM project_chat_reads")) {
+          } else if (
+            sql.includes("DELETE FROM project_chat_reads") ||
+            sql.includes("DELETE FROM project_chat_agent_reads")
+          ) {
             const pid = String(args[0]);
             for (const key of [...reads.keys()]) {
               if (key.startsWith(`${pid}::`)) reads.delete(key);

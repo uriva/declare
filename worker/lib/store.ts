@@ -1512,7 +1512,7 @@ export const getIssuesWithComments = async (
 ): Promise<Issue[]> => {
   const normalizedViewer = viewerEmail?.trim().toLowerCase() || null;
   const now = Date.now();
-  const [issuesRes, commentsRes, readsRes, notifsRes, snoozesRes] = await Promise.all([
+  const [issuesRes, commentsRes, readsRes, notifsRes, snoozesRes, subsRes] = await Promise.all([
     db
       .prepare(
         `SELECT * FROM issues WHERE project_id = ?
@@ -1551,6 +1551,13 @@ export const getIssuesWithComments = async (
           .all()
           .catch(() => ({ results: [] as Row[] }))
       : Promise.resolve({ results: [] as Row[] }),
+    db
+      .prepare(
+        "SELECT issue_id, agent_handle FROM issue_agent_subscriptions WHERE project_id = ? ORDER BY subscribed_at ASC",
+      )
+      .bind(projectId)
+      .all()
+      .catch(() => ({ results: [] as Row[] })),
   ]);
 
   const byIssue = new Map<string, IssueComment[]>();
@@ -1582,9 +1589,22 @@ export const getIssuesWithComments = async (
     }
   }
 
+  const subsByIssue = new Map<string, string[]>();
+  for (const row of subsRes.results as Row[]) {
+    const iid = String(row.issue_id);
+    const handle = String(row.agent_handle);
+    const list = subsByIssue.get(iid) ?? [];
+    if (!list.includes(handle)) list.push(handle);
+    subsByIssue.set(iid, list);
+  }
+
   return (issuesRes.results as Row[]).map((r) => {
     const issue = mapIssue(r);
     issue.comments = byIssue.get(issue.id) ?? [];
+    const subs = subsByIssue.get(issue.id);
+    if (subs && subs.length > 0) {
+      issue.subscribers = subs;
+    }
     if (normalizedViewer) {
       const notif = notifMap.get(issue.id);
       issue.isNotified = issue.status === "open" && Boolean(notif);

@@ -16,6 +16,7 @@ import type {
   ProjectSchedule,
   ProjectStatus,
   ProjectWebhook,
+  WakeDeliveryMode,
   WakeEvent,
 } from "../../src/types";
 import { newId, randomToken, sha256Hex } from "./crypto";
@@ -159,6 +160,7 @@ const mapApiToken = (r: Row): ApiTokenInfo => ({
   id: String(r.id),
   userEmail: String(r.user_email),
   projectId: r.project_id ? String(r.project_id) : null,
+  agentHandle: r.agent_handle ? String(r.agent_handle) : null,
   name: String(r.name),
   scope: sanitizeApiTokenScope(r.scope),
   tokenPrefix: String(r.token_prefix),
@@ -172,12 +174,25 @@ export const createApiToken = async (
   input: {
     userEmail: string;
     projectId?: string | null;
+    agentHandle?: string | null;
     name: string;
     scope?: ApiTokenScope;
   },
 ): Promise<{ token: string; info: ApiTokenInfo }> => {
   const scope = sanitizeApiTokenScope(input.scope);
-  const defaultName = scope === "human" ? "Human API token" : "CLI token";
+  const agentHandle =
+    typeof input.agentHandle === "string" && input.agentHandle.trim()
+      ? input.agentHandle.trim().toLowerCase().slice(0, 32)
+      : null;
+  if (agentHandle && !input.projectId) {
+    throw new Error("Agent-bound tokens must be scoped to a specific projectId");
+  }
+  const defaultName =
+    scope === "human"
+      ? "Human API token"
+      : agentHandle
+        ? `${agentHandle} agent token`
+        : "CLI token";
   const cleanName = input.name.trim().slice(0, 80) || defaultName;
   const email = input.userEmail.trim().toLowerCase();
   const id = newId("tok");
@@ -186,23 +201,66 @@ export const createApiToken = async (
   const tokenPrefix = rawToken.slice(0, 12);
   const now = Date.now();
 
-  await db
-    .prepare(
-      `INSERT INTO api_tokens
-       (id, user_email, project_id, name, scope, token_hash, token_prefix, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      id,
-      email,
-      input.projectId ?? null,
-      cleanName,
-      scope,
-      tokenHash,
-      tokenPrefix,
-      now,
-    )
-    .run();
+  if (agentHandle) {
+    try {
+      await db
+        .prepare(
+          `INSERT INTO api_tokens
+           (id, user_email, project_id, agent_handle, name, scope, token_hash, token_prefix, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          email,
+          input.projectId ?? null,
+          agentHandle,
+          cleanName,
+          scope,
+          tokenHash,
+          tokenPrefix,
+          now,
+        )
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/no such column|has no column named/i.test(msg)) throw err;
+      await db
+        .prepare(
+          `INSERT INTO api_tokens
+           (id, user_email, project_id, name, scope, token_hash, token_prefix, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          email,
+          input.projectId ?? null,
+          cleanName,
+          scope,
+          tokenHash,
+          tokenPrefix,
+          now,
+        )
+        .run();
+    }
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO api_tokens
+         (id, user_email, project_id, name, scope, token_hash, token_prefix, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        email,
+        input.projectId ?? null,
+        cleanName,
+        scope,
+        tokenHash,
+        tokenPrefix,
+        now,
+      )
+      .run();
+  }
 
   return {
     token: rawToken,
@@ -210,6 +268,7 @@ export const createApiToken = async (
       id,
       userEmail: email,
       projectId: input.projectId ?? null,
+      agentHandle,
       name: cleanName,
       scope,
       tokenPrefix,
@@ -289,19 +348,57 @@ export const resolveApiToken = async (
 
 // --- Wake Events ---
 
-const mapWakeEvent = (r: Row): WakeEvent => ({
-  id: Number(r.id),
-  projectId: String(r.project_id),
-  kind: String(r.kind),
-  actor: String(r.actor),
-  summary: String(r.summary),
-  payload: r.payload_json
-    ? (JSON.parse(String(r.payload_json)) as Record<string, unknown>)
-    : null,
-  causeEventId: r.cause_event_id ? String(r.cause_event_id) : null,
-  ...(r.target_agent ? { targetAgent: String(r.target_agent) } : {}),
-  createdAt: Number(r.created_at),
-});
+export const inferDefaultWakeDeliveryMode = (
+  kind: string,
+  targetAgent?: string | null,
+): WakeDeliveryMode => {
+  if (targetAgent && targetAgent.trim()) return "direct";
+  const k = kind.trim().toLowerCase();
+  if (
+    k === "doc.created" ||
+    k === "doc.updated" ||
+    k === "document.updated" ||
+    k === "vault.updated" ||
+    k.startsWith("shared_file.")
+  ) {
+    return "broadcast";
+  }
+  return "claimable";
+};
+
+export const sanitizeWakeDeliveryMode = (
+  raw: unknown,
+  fallback: WakeDeliveryMode = "broadcast",
+): WakeDeliveryMode => {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "direct" || s === "claimable" || s === "broadcast") return s;
+  return fallback;
+};
+
+const mapWakeEvent = (r: Row): WakeEvent => {
+  const targetAgent = r.target_agent ? String(r.target_agent) : null;
+  const kind = String(r.kind);
+  const deliveryMode: WakeDeliveryMode = r.delivery_mode
+    ? sanitizeWakeDeliveryMode(
+        r.delivery_mode,
+        inferDefaultWakeDeliveryMode(kind, targetAgent),
+      )
+    : inferDefaultWakeDeliveryMode(kind, targetAgent);
+  return {
+    id: Number(r.id),
+    projectId: String(r.project_id),
+    kind,
+    actor: String(r.actor),
+    summary: String(r.summary),
+    payload: r.payload_json
+      ? (JSON.parse(String(r.payload_json)) as Record<string, unknown>)
+      : null,
+    causeEventId: r.cause_event_id ? String(r.cause_event_id) : null,
+    ...(targetAgent ? { targetAgent } : {}),
+    deliveryMode,
+    createdAt: Number(r.created_at),
+  };
+};
 
 export const enqueueWakeEvent = async (
   db: D1Database,
@@ -313,6 +410,7 @@ export const enqueueWakeEvent = async (
     payload?: Record<string, unknown> | null;
     causeEventId?: string | null;
     targetAgent?: string | null;
+    deliveryMode?: WakeDeliveryMode | null;
     now?: number;
   },
 ): Promise<WakeEvent> => {
@@ -322,28 +420,77 @@ export const enqueueWakeEvent = async (
     typeof input.targetAgent === "string" && input.targetAgent.trim()
       ? input.targetAgent.trim().toLowerCase().slice(0, 40)
       : null;
+  const deliveryMode: WakeDeliveryMode = targetAgent
+    ? "direct"
+    : input.deliveryMode
+      ? sanitizeWakeDeliveryMode(
+          input.deliveryMode,
+          inferDefaultWakeDeliveryMode(input.kind, null),
+        )
+      : inferDefaultWakeDeliveryMode(input.kind, null);
+
   let row: Row | null = null;
-  if (targetAgent) {
-    try {
-      row = (await db
-        .prepare(
-          `INSERT INTO wake_events
-           (project_id, kind, actor, summary, payload_json, cause_event_id, target_agent, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           RETURNING *`,
-        )
-        .bind(
-          input.projectId,
-          input.kind,
-          input.actor,
-          input.summary.trim().slice(0, 500),
-          payloadJson,
-          input.causeEventId ?? null,
-          targetAgent,
-          now,
-        )
-        .first()) as Row | null;
-    } catch {
+  try {
+    row = (await db
+      .prepare(
+        `INSERT INTO wake_events
+         (project_id, kind, actor, summary, payload_json, cause_event_id, target_agent, delivery_mode, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING *`,
+      )
+      .bind(
+        input.projectId,
+        input.kind,
+        input.actor,
+        input.summary.trim().slice(0, 500),
+        payloadJson,
+        input.causeEventId ?? null,
+        targetAgent,
+        deliveryMode,
+        now,
+      )
+      .first()) as Row | null;
+  } catch {
+    if (targetAgent) {
+      try {
+        row = (await db
+          .prepare(
+            `INSERT INTO wake_events
+             (project_id, kind, actor, summary, payload_json, cause_event_id, target_agent, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             RETURNING *`,
+          )
+          .bind(
+            input.projectId,
+            input.kind,
+            input.actor,
+            input.summary.trim().slice(0, 500),
+            payloadJson,
+            input.causeEventId ?? null,
+            targetAgent,
+            now,
+          )
+          .first()) as Row | null;
+      } catch {
+        row = (await db
+          .prepare(
+            `INSERT INTO wake_events
+             (project_id, kind, actor, summary, payload_json, cause_event_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             RETURNING *`,
+          )
+          .bind(
+            input.projectId,
+            input.kind,
+            input.actor,
+            input.summary.trim().slice(0, 500),
+            payloadJson,
+            input.causeEventId ?? null,
+            now,
+          )
+          .first()) as Row | null;
+      }
+    } else {
       row = (await db
         .prepare(
           `INSERT INTO wake_events
@@ -362,24 +509,6 @@ export const enqueueWakeEvent = async (
         )
         .first()) as Row | null;
     }
-  } else {
-    row = (await db
-      .prepare(
-        `INSERT INTO wake_events
-         (project_id, kind, actor, summary, payload_json, cause_event_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         RETURNING *`,
-      )
-      .bind(
-        input.projectId,
-        input.kind,
-        input.actor,
-        input.summary.trim().slice(0, 500),
-        payloadJson,
-        input.causeEventId ?? null,
-        now,
-      )
-      .first()) as Row | null;
   }
   if (!row) {
     return {
@@ -391,10 +520,12 @@ export const enqueueWakeEvent = async (
       payload: input.payload ?? null,
       causeEventId: input.causeEventId ?? null,
       ...(targetAgent ? { targetAgent } : {}),
+      deliveryMode,
       createdAt: now,
     };
   }
-  return mapWakeEvent(row);
+  const mapped = mapWakeEvent(row);
+  return { ...mapped, deliveryMode: mapped.deliveryMode ?? deliveryMode };
 };
 
 export const listWakeEventsAfter = async (

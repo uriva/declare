@@ -230,6 +230,25 @@ describe("IssuesTab issue view project name", () => {
     expect(html).not.toContain('title="Open פרויקט בדיקה"');
   });
 
+  it("displays subscribed followers in the issue header when agents are following an issue", () => {
+    const issue = makeIssue({
+      number: 11,
+      title: "Coordinate Meta ads and WhatsApp",
+      assigneeType: "bot",
+      assigneeLabel: "muse",
+      subscribers: ["muse", "instinct"],
+    });
+
+    const html = renderIssues({
+      issues: [issue],
+      selectedIssueNumber: 11,
+    });
+
+    expect(html).toContain('data-issue-followers="muse,instinct"');
+    expect(html).toContain("following:");
+    expect(html).toContain("@muse, @instinct");
+  });
+
   it("does not clutter the issues list view with redundant project name pills", () => {
     const issue = makeIssue({
       number: 3,

@@ -59,6 +59,7 @@ import {
   listUserChatMessages,
   markUserChatRead,
   MAX_CHAT_MESSAGE_LENGTH,
+  normalizeChatAgentHandle,
 } from "./lib/chat";
 import {
   buildAccountExportFilename,
@@ -69,6 +70,8 @@ import {
   type AppContext,
   type WorkerVariables,
 } from "./lib/agentApi";
+import { registerMcpRoutes } from "./lib/mcpServer";
+import { resolveIssueDirectWakeAgents } from "./lib/agentMembers";
 import {
   captureServerEvent,
   DEFAULT_POSTHOG_HOST,
@@ -582,6 +585,7 @@ app.get("/api/auth/me", async (c) => {
       authType: "token",
       tokenScope: resolved.scope,
       tokenProjectId: resolved.projectId,
+      tokenAgentHandle: resolved.agentHandle ?? null,
       analytics,
     });
   }
@@ -732,6 +736,7 @@ app.use("/api/*", async (c, next) => {
     c.set("userEmail", normalizeEmail(resolved.userEmail));
     c.set("authType", "token");
     c.set("tokenProjectId", resolved.projectId);
+    c.set("tokenAgentHandle", resolved.agentHandle ?? null);
     c.set("tokenScope", resolved.scope);
     if (
       resolved.scope === "human" &&
@@ -762,6 +767,7 @@ app.use("/api/*", async (c, next) => {
   c.set("userEmail", normalizeEmail(email));
   c.set("authType", "session");
   c.set("tokenProjectId", null);
+  c.set("tokenAgentHandle", null);
   c.set("tokenScope", null);
   await next();
   if (!c.res.headers.has("Cache-Control")) {
@@ -2001,11 +2007,14 @@ app.get("/api/projects/:id", async (c) => {
   return c.json(detail);
 });
 
-// --- Per-User Private Chat with Claire (strictly scoped to signed-in userEmail) ---
+// --- Per-User Private Chat with Project Agent (strictly scoped to signed-in userEmail + agentHandle) ---
 app.get("/api/projects/:id/chat", async (c) => {
   const actorEmail = c.get("userEmail");
   const access = await getProjectAccess(c, c.req.param("id"));
   if (!access) return c.json({ error: "Project not found" }, 404);
+  const agentHandle = normalizeChatAgentHandle(
+    c.req.query("agent") ?? c.req.query("agentHandle") ?? "claire",
+  );
   const rawLimit = c.req.query("limit");
   const limit =
     rawLimit != null && rawLimit !== "" && Number.isFinite(Number(rawLimit))
@@ -2016,6 +2025,7 @@ app.get("/api/projects/:id/chat", async (c) => {
     access.project.id,
     actorEmail,
     limit,
+    agentHandle,
   );
   return c.json(chatState);
 });
@@ -2031,7 +2041,14 @@ app.post("/api/projects/:id/chat", async (c) => {
       400,
     );
   }
-  const body = (await c.req.json().catch(() => ({}))) as { body?: string };
+  const body = (await c.req.json().catch(() => ({}))) as {
+    body?: string;
+    agentHandle?: string;
+    agent?: string;
+  };
+  const agentHandle = normalizeChatAgentHandle(
+    body.agentHandle ?? body.agent ?? "claire",
+  );
   const text = typeof body.body === "string" ? body.body.trim() : "";
   if (!text) {
     return c.json({ error: "Message body is required" }, 400);
@@ -2048,6 +2065,7 @@ app.post("/api/projects/:id/chat", async (c) => {
   const message = await appendUserChatMessage(c.env.DB, {
     projectId: project.id,
     userEmail: actorEmail,
+    agentHandle,
     authorType: "human",
     authorName: actorEmail,
     body: text,
@@ -2057,17 +2075,19 @@ app.post("/api/projects/:id/chat", async (c) => {
     c.env.DB,
     project.id,
     actorEmail,
-    { limit: 8 },
+    { limit: 8, agentHandle },
   );
 
   const wakeResult = await wakeProjectAgents(c.env, project, {
     kind: "chat.message",
-    reason: `Private chat message from ${actorEmail}`,
+    reason: `Private chat message from ${actorEmail} to ${agentHandle}`,
     actorEmail,
+    targetAgent: agentHandle,
     skipLedgerEvent: true,
     liveStep: "Replying in chat",
     eventMetadata: {
       userEmail: actorEmail,
+      agentHandle,
       messageId: message.id,
       body: text,
       recentMessages: recentMessages.map((m) => ({
@@ -2094,12 +2114,25 @@ app.post("/api/projects/:id/chat/read", async (c) => {
   const actorEmail = c.get("userEmail");
   const access = await getProjectAccess(c, c.req.param("id"));
   if (!access) return c.json({ error: "Project not found" }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    agentHandle?: string;
+    agent?: string;
+  };
+  const agentHandle = normalizeChatAgentHandle(
+    body.agentHandle ??
+      body.agent ??
+      c.req.query("agent") ??
+      c.req.query("agentHandle") ??
+      "claire",
+  );
   const lastReadAt = await markUserChatRead(
     c.env.DB,
     access.project.id,
     actorEmail,
+    Date.now(),
+    agentHandle,
   );
-  return c.json({ ok: true, lastReadAt });
+  return c.json({ ok: true, lastReadAt, agentHandle });
 });
 
 app.get("/api/projects/:id/shared-files", async (c) => {
@@ -2171,7 +2204,9 @@ app.post("/api/projects/:id/highlights", async (c) => {
     }
   }
   const author =
-    c.get("tokenScope") === "agent" ? "claire" : c.get("userEmail");
+    c.get("tokenScope") === "agent"
+      ? c.get("tokenAgentHandle") || "claire"
+      : c.get("userEmail");
   const { highlight } = await createProjectHighlight(c.env.DB, {
     projectId: access.project.id,
     author,
@@ -3777,7 +3812,7 @@ app.post("/api/projects/:id/issues", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     title?: string;
     body?: string;
-    assignee?: "human" | "bot" | "claire";
+    assignee?: string;
     assigneeType?: "human" | "bot";
     assigneeEmail?: string;
     parentIssueId?: string;
@@ -3794,13 +3829,19 @@ app.post("/api/projects/:id/issues", async (c) => {
 
   const rawAssignee = String(body.assignee ?? body.assigneeType ?? "human")
     .trim()
-    .toLowerCase();
-  const assigneeType: AssigneeType =
-    rawAssignee === "bot" || rawAssignee === "claire" ? "bot" : "human";
+    .toLowerCase()
+    .replace(/^@+/, "");
+  const isHumanAssignee =
+    !rawAssignee || rawAssignee === "human" || rawAssignee.includes("@");
+  const assigneeType: AssigneeType = isHumanAssignee ? "human" : "bot";
   const assigneeLabel =
     assigneeType === "bot"
-      ? "claire"
-      : body.assigneeEmail?.trim() || actorEmail;
+      ? rawAssignee === "bot" || rawAssignee === "coordinator"
+        ? "claire"
+        : rawAssignee.slice(0, 32)
+      : rawAssignee.includes("@")
+        ? rawAssignee
+        : body.assigneeEmail?.trim() || actorEmail;
 
   const parentRef =
     body.parentIssueId?.trim() ||
@@ -3859,33 +3900,55 @@ app.post("/api/projects/:id/issues", async (c) => {
     );
   }
 
-  const wokeClaire = shouldWakeClaireOnHumanIssueOpen({
-    projectStatus: project.status,
-    assigneeType: res.issue.assigneeType,
-    title: res.issue.title,
-    body: res.issue.body,
-    wakeClaire: body.wakeClaire,
-  });
+  const directTargets =
+    project.status === "active" && body.wakeClaire !== false
+      ? await resolveIssueDirectWakeAgents(c.env.DB, {
+          projectId: project.id,
+          issueId: res.issue.id,
+          assigneeType: res.issue.assigneeType,
+          assigneeLabel: res.issue.assigneeLabel,
+          text: `${res.issue.title}\n${res.issue.body}`,
+        })
+      : [];
+
+  const wokeClaire =
+    directTargets.length > 0 ||
+    shouldWakeClaireOnHumanIssueOpen({
+      projectStatus: project.status,
+      assigneeType: res.issue.assigneeType,
+      title: res.issue.title,
+      body: res.issue.body,
+      wakeClaire: body.wakeClaire,
+    });
 
   if (wokeClaire) {
     const ownershipNote =
       res.issue.assigneeType === "human"
         ? `\n\nNote: This issue belongs to human ${res.issue.assigneeLabel}. Help only with what was asked and do NOT take over or close their issue unless explicitly told.`
         : "";
-    await wakeProjectAgents(c.env, project, {
-      kind: "issue.human_opened",
-      reason: `Opened #${res.issue.number}: ${res.issue.title.slice(0, 100)}`,
-      actorEmail,
-      causeEventId: res.event.id,
-      eventMetadata: {
-        issueId: res.issue.id,
-        issueNumber: res.issue.number,
-        issueTitle: res.issue.title,
-        assigneeType: res.issue.assigneeType,
-        assigneeLabel: res.issue.assigneeLabel,
-      },
-      taskDescription: `${actorEmail} opened issue #${res.issue.number} ("${res.issue.title}")${res.issue.assigneeType === "bot" ? " assigned to you" : ` (${res.issue.assigneeLabel})`}:\n\n"${res.issue.body}"${ownershipNote}`,
-    });
+    const targets: Array<string | null> =
+      directTargets.length > 0 ? directTargets : [null];
+    for (let i = 0; i < targets.length; i++) {
+      const targetAgent = targets[i];
+      await wakeProjectAgents(c.env, project, {
+        kind: "issue.human_opened",
+        reason: `Opened #${res.issue.number}: ${res.issue.title.slice(0, 100)}`,
+        actorEmail,
+        causeEventId: res.event.id,
+        skipLedgerEvent: i > 0,
+        ...(targetAgent
+          ? { targetAgent, deliveryMode: "direct" as const }
+          : { deliveryMode: "claimable" as const }),
+        eventMetadata: {
+          issueId: res.issue.id,
+          issueNumber: res.issue.number,
+          issueTitle: res.issue.title,
+          assigneeType: res.issue.assigneeType,
+          assigneeLabel: res.issue.assigneeLabel,
+        },
+        taskDescription: `${actorEmail} opened issue #${res.issue.number} ("${res.issue.title}")${res.issue.assigneeType === "bot" ? " assigned to you" : ` (${res.issue.assigneeLabel})`}:\n\n"${res.issue.body}"${ownershipNote}`,
+      });
+    }
   }
 
   return c.json({ ...res, wokeClaire }, 201);
@@ -3906,7 +3969,7 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
   const body = (await c.req.json()) as {
     body?: string;
     reassignToClaire?: boolean;
-    reassignTo?: AssigneeType;
+    reassignTo?: string;
     assigneeEmail?: string;
     wakeClaire?: boolean;
   };
@@ -3914,18 +3977,30 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
     return c.json({ error: "Comment body is required" }, 400);
   }
 
+  const rawReassign =
+    typeof body.reassignTo === "string"
+      ? body.reassignTo.trim().toLowerCase().replace(/^@+/, "")
+      : "";
   const reassignTo: AssigneeType | undefined =
-    body.reassignTo === "bot" || body.reassignTo === "human"
-      ? body.reassignTo
-      : body.reassignToClaire
+    rawReassign === "human" || rawReassign.includes("@")
+      ? "human"
+      : rawReassign
         ? "bot"
-        : undefined;
+        : body.reassignToClaire
+          ? "bot"
+          : undefined;
   const reassignLabel =
     reassignTo === "bot"
-      ? "claire"
-      : body.assigneeEmail?.trim()
-        ? body.assigneeEmail.trim()
-        : undefined;
+      ? rawReassign && rawReassign !== "bot" && rawReassign !== "coordinator"
+        ? rawReassign.slice(0, 32)
+        : existing.assigneeType === "bot" && existing.assigneeLabel
+          ? existing.assigneeLabel
+          : "claire"
+      : rawReassign.includes("@")
+        ? rawReassign
+        : body.assigneeEmail?.trim()
+          ? body.assigneeEmail.trim()
+          : undefined;
 
   const res = await addIssueComment(c.env.DB, {
     projectId: project.id,
@@ -3956,12 +4031,25 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
     );
   }
 
-  const wokeClaire = shouldWakeClaireOnHumanComment({
-    projectStatus: project.status,
-    resultingAssigneeType: res.issue.assigneeType,
-    body: body.body,
-    wakeClaire: body.wakeClaire,
-  });
+  const directTargets =
+    project.status === "active" && body.wakeClaire !== false
+      ? await resolveIssueDirectWakeAgents(c.env.DB, {
+          projectId: project.id,
+          issueId: res.issue.id,
+          assigneeType: res.issue.assigneeType,
+          assigneeLabel: res.issue.assigneeLabel,
+          text: body.body,
+        })
+      : [];
+
+  const wokeClaire =
+    directTargets.length > 0 ||
+    shouldWakeClaireOnHumanComment({
+      projectStatus: project.status,
+      resultingAssigneeType: res.issue.assigneeType,
+      body: body.body,
+      wakeClaire: body.wakeClaire,
+    });
 
   if (wokeClaire) {
     const isClosed = res.issue.status !== "open";
@@ -3970,22 +4058,31 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
       : res.issue.assigneeType === "human"
         ? `\n\nNote: Issue #${res.issue.number} remains assigned to human ${res.issue.assigneeLabel}. Help only with what was asked and do NOT take over or close their issue unless explicitly told.`
         : "";
-    await wakeProjectAgents(c.env, project, {
-      kind: "issue.human_replied",
-      reason: `Reply on #${res.issue.number}: ${body.body.trim().slice(0, 100)}`,
-      actorEmail,
-      causeEventId: res.event.id,
-      eventMetadata: {
-        issueId: res.issue.id,
-        issueNumber: res.issue.number,
-        issueTitle: res.issue.title,
-        issueStatus: res.issue.status,
-        commentId: res.comment.id,
-        assigneeType: res.issue.assigneeType,
-        assigneeLabel: res.issue.assigneeLabel,
-      },
-      taskDescription: `${actorEmail} replied on ${isClosed ? `${res.issue.status} ` : ""}issue #${res.issue.number} ("${res.issue.title}"):\n\n"${body.body.trim()}"${ownershipNote}`,
-    });
+    const targets: Array<string | null> =
+      directTargets.length > 0 ? directTargets : [null];
+    for (let i = 0; i < targets.length; i++) {
+      const targetAgent = targets[i];
+      await wakeProjectAgents(c.env, project, {
+        kind: "issue.human_replied",
+        reason: `Reply on #${res.issue.number}: ${body.body.trim().slice(0, 100)}`,
+        actorEmail,
+        causeEventId: res.event.id,
+        skipLedgerEvent: i > 0,
+        ...(targetAgent
+          ? { targetAgent, deliveryMode: "direct" as const }
+          : { deliveryMode: "claimable" as const }),
+        eventMetadata: {
+          issueId: res.issue.id,
+          issueNumber: res.issue.number,
+          issueTitle: res.issue.title,
+          issueStatus: res.issue.status,
+          commentId: res.comment.id,
+          assigneeType: res.issue.assigneeType,
+          assigneeLabel: res.issue.assigneeLabel,
+        },
+        taskDescription: `${actorEmail} replied on ${isClosed ? `${res.issue.status} ` : ""}issue #${res.issue.number} ("${res.issue.title}"):\n\n"${body.body.trim()}"${ownershipNote}`,
+      });
+    }
   }
 
   return c.json({ ...res, wokeClaire }, 201);
@@ -4278,6 +4375,9 @@ app.post("/api/projects/:id/issues/:issueId/unread", async (c) => {
 
 // --- Agent Control Plane (tokens, state, SSE wake stream, locks, webhooks, schedules) ---
 registerControlPlaneRoutes(app, { getProjectAccess, runInBackground });
+
+// --- Remote Streamable HTTP MCP endpoint (strictly scoped per project + agent member) ---
+registerMcpRoutes(app, { getProjectAccess, runInBackground });
 
 const escapeHtmlAttr = (value: string): string =>
   value

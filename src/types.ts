@@ -172,6 +172,7 @@ export interface Issue {
   status: IssueStatus;
   assigneeType: AssigneeType;
   assigneeLabel: string;
+  subscribers?: string[];
   workerBotId: string | null;
   workerConversationsLink: string | null;
   parentIssueId: string | null;
@@ -516,6 +517,7 @@ export interface ApiTokenInfo {
   id: string;
   userEmail: string;
   projectId: string | null;
+  agentHandle?: string | null;
   name: string;
   scope: ApiTokenScope;
   tokenPrefix: string;
@@ -523,6 +525,54 @@ export interface ApiTokenInfo {
   createdAt: number;
   revokedAt: number | null;
 }
+
+export interface AgentMember {
+  projectId: string;
+  handle: string;
+  displayName: string;
+  bio: string | null;
+  provider: string | null;
+  role: AgentRole;
+  state: AgentState;
+  allowedSecrets: string[] | null;
+  eventKinds: string[] | null;
+  pushUrl: string | null;
+  hasPushSecret: boolean;
+  activityText: string | null;
+  activityUpdatedAt: number | null;
+  issueNumber: number | null;
+  lastWakeId: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type EventClaimStatus = "active" | "acked" | "released" | "expired";
+
+export interface EventClaim {
+  claimId: string;
+  projectId: string;
+  agentHandle: string;
+  status: EventClaimStatus;
+  eventIds: number[];
+  maxEventId: number;
+  leaseExpiresAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ClaimedEventsResult {
+  claim: EventClaim | null;
+  events: WakeEvent[];
+  busy?: boolean;
+  activeClaimId?: string | null;
+}
+
+export interface AckClaimResult {
+  claim: EventClaim;
+  hasMore: boolean;
+}
+
+export type WakeDeliveryMode = "direct" | "claimable" | "broadcast";
 
 export interface WakeEvent {
   id: number;
@@ -533,6 +583,7 @@ export interface WakeEvent {
   payload: Record<string, unknown> | null;
   causeEventId: string | null;
   targetAgent?: string | null;
+  deliveryMode?: WakeDeliveryMode;
   createdAt: number;
 }
 
@@ -701,6 +752,7 @@ export interface ChatMessage {
   id: string;
   projectId: string;
   userEmail: string;
+  agentHandle?: string;
   authorType: ChatMessageAuthorType;
   authorName: string;
   body: string;
@@ -713,10 +765,12 @@ export interface ProjectChatState {
   messages: ChatMessage[];
   lastReadAt: number | null;
   unreadCount: number;
+  agentHandle?: string;
 }
 
 export interface PendingProjectChatSummary {
   userEmail: string;
+  agentHandle?: string;
   messageCount: number;
   latestMessageAt: number;
   awaitingReply: boolean;

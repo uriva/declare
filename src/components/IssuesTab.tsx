@@ -1714,10 +1714,25 @@ export const IssuesTab = ({
                     )}
                   </div>
 
-                  <AssigneeBadge
-                    issue={selectedIssue}
-                    viewerEmail={viewerEmail}
-                  />
+                  <div className="flex items-center gap-2 flex-wrap justify-end">
+                    {selectedIssue.subscribers &&
+                      selectedIssue.subscribers.length > 0 && (
+                        <span
+                          data-issue-followers={selectedIssue.subscribers.join(",")}
+                          title={`Following: ${selectedIssue.subscribers.map((h) => `@${h}`).join(", ")}`}
+                          className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400"
+                        >
+                          following:{" "}
+                          {selectedIssue.subscribers
+                            .map((h) => `@${h}`)
+                            .join(", ")}
+                        </span>
+                      )}
+                    <AssigneeBadge
+                      issue={selectedIssue}
+                      viewerEmail={viewerEmail}
+                    />
+                  </div>
                 </div>
 
               <h1

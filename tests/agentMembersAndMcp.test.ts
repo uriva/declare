@@ -1,0 +1,782 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import app from "../worker/index";
+import type { Env } from "../worker/types";
+import {
+  claimAgentEvents,
+  dispatchAgentPushPings,
+  heartbeatEventClaim,
+  ackEventClaim,
+  releaseEventClaim,
+  upsertProjectAgentMember,
+} from "../worker/lib/agentMembers";
+import { createApiToken, enqueueWakeEvent } from "../worker/lib/controlPlane";
+import { createProject, upsertVaultSecret } from "../worker/lib/store";
+
+const createSqliteD1 = (): { db: D1Database; raw: DatabaseSync } => {
+  const raw = new DatabaseSync(":memory:");
+  const migrationsDir = resolve(process.cwd(), "migrations");
+  const files = readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  for (const file of files) {
+    const sql = readFileSync(resolve(migrationsDir, file), "utf8");
+    raw.exec(sql);
+  }
+
+  const makeBound = (sql: string, args: unknown[]) => ({
+    async first<T = Record<string, unknown>>() {
+      const stmt = raw.prepare(sql);
+      const row = stmt.get(...(args as never[])) as T | undefined;
+      return row ?? null;
+    },
+    async all<T = Record<string, unknown>>() {
+      const stmt = raw.prepare(sql);
+      const results = stmt.all(...(args as never[])) as T[];
+      return { results, success: true, meta: {} };
+    },
+    async run() {
+      const stmt = raw.prepare(sql);
+      const info = stmt.run(...(args as never[]));
+      return {
+        success: true,
+        meta: { changes: Number(info.changes ?? 0) },
+      };
+    },
+  });
+
+  const db = {
+    prepare(sql: string) {
+      return {
+        bind(...args: unknown[]) {
+          return makeBound(sql, args);
+        },
+        first: () => makeBound(sql, []).first(),
+        all: () => makeBound(sql, []).all(),
+        run: () => makeBound(sql, []).run(),
+      };
+    },
+    async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+      const out = [];
+      for (const s of stmts) {
+        out.push(await s.run());
+      }
+      return out;
+    },
+  } as unknown as D1Database;
+
+  return { db, raw };
+};
+
+const makeEnv = (db: D1Database): Env => ({
+  DB: db,
+  ASSETS: {
+    fetch: async () => new Response("ok", { status: 200 }),
+  } as unknown as Fetcher,
+  AUTH_SECRET: "test-auth-secret",
+  TOOL_SECRET: "test-tool-secret",
+  BASE_URL: "https://declare.test",
+});
+
+const apiReq = async (
+  env: Env,
+  path: string,
+  token: string,
+  init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+) => {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    ...(init?.headers ?? {}),
+  };
+  const res = await app.fetch(
+    new Request(`https://declare.test${path}`, {
+      method: init?.method ?? (init?.body !== undefined ? "POST" : "GET"),
+      headers,
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    }),
+    env,
+  );
+  const text = await res.text();
+  let json: unknown = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = text;
+  }
+  return { status: res.status, json, res };
+};
+
+const mcpCall = async (
+  env: Env,
+  token: string | null,
+  method: string,
+  params?: Record<string, unknown>,
+  id: number | string | null = 1,
+) => {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+  const res = await app.fetch(
+    new Request("https://declare.test/mcp", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        ...(id !== null ? { id } : {}),
+        method,
+        ...(params ? { params } : {}),
+      }),
+    }),
+    env,
+  );
+  const text = await res.text();
+  const json = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+  return { status: res.status, json };
+};
+
+describe("Per-project Agent Members, Vault scoping, Event Claiming, and Remote /mcp", () => {
+  it("manages per-project agent members with isolated tokens, Vault secret allowlists, and non-spoofable identity", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const projA = await createProject(db, {
+      name: "Alpha Ads",
+      ownerEmail: owner,
+      initialContent: "# Alpha Ads\n\n---\n\n# Goals\nGrow signups.\n",
+    });
+    const projB = await createProject(db, {
+      name: "Beta App",
+      ownerEmail: owner,
+      initialContent: "# Beta App\n",
+    });
+
+    // Admin token to provision project-scoped agent members
+    const adminTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Admin",
+      scope: "agent",
+    });
+
+    // Add Muse (Facebook Ads specialist) scoped ONLY to META_ADS_TOKEN
+    const createMuse = await apiReq(
+      env,
+      `/api/projects/${projA.project.id}/members/agents`,
+      adminTok.token,
+      {
+        body: {
+          handle: "muse",
+          displayName: "Muse",
+          bio: "Facebook & Meta Ads specialist",
+          provider: "prompt2bot",
+          allowedSecrets: ["META_ADS_TOKEN"],
+          eventKinds: ["webhook.*"],
+        },
+      },
+    );
+    expect(createMuse.status).toBe(201);
+    const museData = createMuse.json as {
+      agent: { handle: string; bio: string; allowedSecrets: string[] };
+      token: string;
+      mcpUrl: string;
+    };
+    expect(museData.agent.handle).toBe("muse");
+    expect(museData.agent.allowedSecrets).toEqual(["META_ADS_TOKEN"]);
+    expect(museData.mcpUrl).toBe("https://declare.test/mcp");
+    expect(museData.token.startsWith("dcl_")).toBe(true);
+
+    // /api/auth/me exposes project + agent binding
+    const meRes = await apiReq(env, "/api/auth/me", museData.token);
+    expect(meRes.status).toBe(200);
+    expect(meRes.json).toMatchObject({
+      authenticated: true,
+      tokenProjectId: projA.project.id,
+      tokenAgentHandle: "muse",
+      tokenScope: "agent",
+    });
+
+    // Strict per-project isolation: Muse's token CANNOT access Project B
+    const crossProj = await apiReq(
+      env,
+      `/api/projects/${projB.project.id}/state`,
+      museData.token,
+    );
+    expect(crossProj.status).toBe(404);
+
+    // Vault scoping: Muse CANNOT proxy STRIPE_SECRET even if it exists on Project A
+    await upsertVaultSecret(db, env.TOOL_SECRET!, {
+      projectId: projA.project.id,
+      actorEmail: owner,
+      name: "STRIPE_SECRET",
+      value: "sk_live_secret_12345",
+      hosts: ["api.stripe.com"],
+    });
+    const blockedVault = await apiReq(
+      env,
+      `/api/projects/${projA.project.id}/vault/proxy`,
+      museData.token,
+      {
+        headers: { "X-Declare-Agent": "claire" }, // spoofing attempt ignored!
+        body: {
+          url: "https://api.stripe.com/v1/charges",
+          headers: { Authorization: "Bearer {{STRIPE_SECRET}}" },
+        },
+      },
+    );
+    expect(blockedVault.status).toBe(403);
+    expect((blockedVault.json as { code?: string }).code).toBe(
+      "vault_secret_not_allowed",
+    );
+
+    // Highlight posted with Muse's token is attributed to 'muse' even if X-Declare-Agent tries to spoof
+    const hlRes = await apiReq(
+      env,
+      `/api/projects/${projA.project.id}/highlights`,
+      museData.token,
+      {
+        headers: { "X-Declare-Agent": "claire" },
+        body: { tldr: "Paused underperforming Meta ad set; CPA dropped 22%." },
+      },
+    );
+    expect(hlRes.status).toBe(201);
+    expect((hlRes.json as { highlight: { author: string } }).highlight.author).toBe(
+      "muse",
+    );
+
+    // Deleting agent member immediately revokes its scoped tokens
+    const delRes = await apiReq(
+      env,
+      `/api/projects/${projA.project.id}/members/agents/muse`,
+      adminTok.token,
+      { method: "DELETE" },
+    );
+    expect(delRes.status).toBe(200);
+    expect((delRes.json as { revokedTokens: number }).revokedTokens).toBe(1);
+
+    const afterRevoke = await apiReq(env, "/api/auth/me", museData.token);
+    expect(afterRevoke.status).toBe(401);
+  });
+
+  it("claims events with 3-mode semantics (direct, claimable up-for-grabs, broadcast), per-agent busy serialization, and ack hasMore", async () => {
+    const { db } = createSqliteD1();
+    const proj = await createProject(db, {
+      name: "Multi Agent",
+      ownerEmail: "uri@example.com",
+      initialContent: "# Multi Agent\n",
+    });
+
+    await upsertProjectAgentMember(db, {
+      projectId: proj.project.id,
+      handle: "ops",
+      bio: "General operations",
+      eventKinds: ["*"],
+    });
+    await upsertProjectAgentMember(db, {
+      projectId: proj.project.id,
+      handle: "muse",
+      bio: "Facebook Ads",
+      eventKinds: ["webhook.*", "doc.updated"],
+    });
+    await upsertProjectAgentMember(db, {
+      projectId: proj.project.id,
+      handle: "instinct",
+      bio: "WhatsApp",
+    });
+
+    const t0 = 1_750_000_000_000;
+    // 1. Direct event to Muse
+    const evMuseChat = await enqueueWakeEvent(db, {
+      projectId: proj.project.id,
+      kind: "chat.message",
+      actor: "uri@example.com",
+      targetAgent: "muse",
+      summary: "DM to Muse about Meta budget",
+      now: t0,
+    });
+    // 2. Claimable (up-for-grabs) webhook event — only ONE subscribed agent should win it!
+    const evPoolWebhook = await enqueueWakeEvent(db, {
+      projectId: proj.project.id,
+      kind: "webhook.received",
+      actor: "webhook:meta",
+      deliveryMode: "claimable",
+      summary: "Meta ad spend alert",
+      now: t0 + 100,
+    });
+    // 3. Broadcast doc.updated — EVERY subscribed agent gets its own copy!
+    const evDocBroadcast = await enqueueWakeEvent(db, {
+      projectId: proj.project.id,
+      kind: "doc.updated",
+      actor: "uri@example.com",
+      deliveryMode: "broadcast",
+      summary: "Goals updated",
+      now: t0 + 150,
+    });
+
+    // Instinct gets nothing (no direct events, no broadcast/pool subscription)
+    const instinctClaim = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "instinct",
+      now: t0 + 200,
+    });
+    expect(instinctClaim.claim).toBeNull();
+    expect(instinctClaim.events).toEqual([]);
+
+    // Muse claims first -> wins its direct DM, the up-for-grabs webhook, AND its copy of broadcast doc.updated
+    const museClaim1 = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      leaseSeconds: 60,
+      now: t0 + 200,
+    });
+    expect(museClaim1.claim).not.toBeNull();
+    expect(museClaim1.events.map((e) => e.id)).toEqual([
+      evMuseChat.id,
+      evPoolWebhook.id,
+      evDocBroadcast.id,
+    ]);
+    expect(museClaim1.events.map((e) => e.deliveryMode)).toEqual([
+      "direct",
+      "claimable",
+      "broadcast",
+    ]);
+
+    // A second concurrent push ping for Muse sees busy: true (strictly serialized per agent)
+    const evMidTurn = await enqueueWakeEvent(db, {
+      projectId: proj.project.id,
+      kind: "chat.message",
+      actor: "uri@example.com",
+      targetAgent: "muse",
+      summary: "Follow-up while Muse is busy",
+      now: t0 + 2_000,
+    });
+    const museBusy = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      now: t0 + 5_000,
+    });
+    expect(museBusy.claim).toBeNull();
+    expect(museBusy.busy).toBe(true);
+    expect(museBusy.activeClaimId).toBe(museClaim1.claim!.claimId);
+
+    // Ops claims next -> gets ONLY broadcast doc.updated (NOT Muse's DM and NOT the up-for-grabs webhook Muse already won!)
+    const opsClaim = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "ops",
+      now: t0 + 300,
+    });
+    expect(opsClaim.events.map((e) => e.id)).toEqual([evDocBroadcast.id]);
+    await ackEventClaim(db, {
+      projectId: proj.project.id,
+      agentHandle: "ops",
+      claimId: opsClaim.claim!.claimId,
+      now: t0 + 400,
+    });
+
+    // Heartbeat extends Muse's lease and updates Happening now live status
+    const hb = await heartbeatEventClaim(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      claimId: museClaim1.claim!.claimId,
+      leaseSeconds: 120,
+      activityText: "Reviewing Facebook CPA spike",
+      issueNumber: 7,
+      now: t0 + 10_000,
+    });
+    expect(hb?.leaseExpiresAt).toBe(t0 + 130_000);
+
+    // Release returns Muse's up-for-grabs webhook back to the pool so Ops CAN grab it!
+    const rel = await releaseEventClaim(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      claimId: museClaim1.claim!.claimId,
+      now: t0 + 15_000,
+    });
+    expect(rel?.status).toBe("released");
+
+    const opsGrabsPool = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "ops",
+      now: t0 + 15_500,
+    });
+    expect(opsGrabsPool.events.map((e) => e.id)).toEqual([evPoolWebhook.id]);
+    await ackEventClaim(db, {
+      projectId: proj.project.id,
+      agentHandle: "ops",
+      claimId: opsGrabsPool.claim!.claimId,
+      now: t0 + 15_600,
+    });
+
+    // Muse reclaims its remaining events (DM #1, broadcast doc, and mid-turn DM #2 — webhook already handled by Ops)
+    const museReclaim = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      leaseSeconds: 60,
+      limit: 2,
+      now: t0 + 16_000,
+    });
+    expect(museReclaim.events.map((e) => e.id)).toEqual([
+      evMuseChat.id,
+      evDocBroadcast.id,
+    ]);
+
+    // Ack reports hasMore: true because evMidTurn is still waiting!
+    const acked = await ackEventClaim(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      claimId: museReclaim.claim!.claimId,
+      now: t0 + 20_000,
+    });
+    expect(acked?.claim.status).toBe("acked");
+    expect(acked?.hasMore).toBe(true);
+
+    // Next claim scoops up evMidTurn and acking it reports hasMore: false
+    const museFollowup = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      now: t0 + 21_000,
+    });
+    expect(museFollowup.events.map((e) => e.id)).toEqual([evMidTurn.id]);
+    const finalAck = await ackEventClaim(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      claimId: museFollowup.claim!.claimId,
+      now: t0 + 22_000,
+    });
+    expect(finalAck?.hasMore).toBe(false);
+  });
+
+  it("routes issue updates to assignee, subscribed followers, and @mentioned agents — and surfaces followers on the issue", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const proj = await createProject(db, {
+      name: "Followers Project",
+      ownerEmail: owner,
+      initialContent: "# Followers Project\n",
+    });
+
+    const humanTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Human",
+      scope: "human",
+    });
+    const adminTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Admin",
+      scope: "agent",
+    });
+
+    const mkAgent = async (handle: string, bio: string) => {
+      const r = await apiReq(
+        env,
+        `/api/projects/${proj.project.id}/members/agents`,
+        adminTok.token,
+        { body: { handle, displayName: handle, bio } },
+      );
+      return (r.json as { token: string }).token;
+    };
+
+    const museToken = await mkAgent("muse", "Facebook Ads");
+    const instinctToken = await mkAgent("instinct", "WhatsApp");
+    const billingToken = await mkAgent("billing", "Stripe");
+    const uninvolvedToken = await mkAgent("seo", "SEO");
+
+    // Human opens an issue assigned to @muse
+    const openRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/issues`,
+      humanTok.token,
+      {
+        body: {
+          title: "Launch summer ad funnel",
+          body: "Please set up the Meta campaign.",
+          assignee: "muse",
+        },
+      },
+    );
+    expect(openRes.status).toBe(201);
+    const issueNum = (openRes.json as { issue: { number: number } }).issue.number;
+
+    // Muse claims the initial open event and acks it
+    const museInit = await claimAgentEvents(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+    });
+    expect(museInit.events).toHaveLength(1);
+    await ackEventClaim(db, {
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      claimId: museInit.claim!.claimId,
+    });
+
+    // Instinct subscribes to the issue thread via MCP
+    const subMcp = await mcpCall(env, instinctToken, "tools/call", {
+      name: "subscribe_issue",
+      arguments: { issueNumber: issueNum },
+    });
+    const subParsed = JSON.parse(
+      (subMcp.json?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { ok: boolean; subscribers: string[] };
+    expect(subParsed).toEqual({
+      ok: true,
+      issueNumber: issueNum,
+      subscribers: ["instinct"],
+    });
+
+    // Project detail exposes issue.subscribers for the UI ("following: @instinct")
+    const projDetail = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}`,
+      humanTok.token,
+    );
+    const issuesList = (
+      projDetail.json as { issues: Array<{ number: number; subscribers?: string[] }> }
+    ).issues;
+    expect(issuesList.find((i) => i.number === issueNum)?.subscribers).toEqual([
+      "instinct",
+    ]);
+
+    // Human comments mentioning @billing -> wakes muse (assignee), instinct (follower), and billing (@mentioned), NOT seo!
+    const commentRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/issues/${issueNum}/comments`,
+      humanTok.token,
+      { body: { body: "Approved! @billing please confirm the card limit too." } },
+    );
+    expect(commentRes.status).toBe(201);
+
+    const museNext = await claimAgentEvents(db, { projectId: proj.project.id, agentHandle: "muse" });
+    const instinctNext = await claimAgentEvents(db, { projectId: proj.project.id, agentHandle: "instinct" });
+    const billingNext = await claimAgentEvents(db, { projectId: proj.project.id, agentHandle: "billing" });
+    const seoNext = await claimAgentEvents(db, { projectId: proj.project.id, agentHandle: "seo" });
+
+    expect(museNext.events).toHaveLength(1);
+    expect(instinctNext.events).toHaveLength(1);
+    expect(billingNext.events).toHaveLength(1);
+    expect(seoNext.events).toHaveLength(0);
+    // Keep unused token variable checked via MCP ping
+    expect((await mcpCall(env, uninvolvedToken, "ping")).status).toBe(200);
+    expect((await mcpCall(env, billingToken, "ping")).status).toBe(200);
+    expect((await mcpCall(env, museToken, "ping")).status).toBe(200);
+  });
+
+  it("isolates per-agent private chat threads and supports full Streamable HTTP /mcp workflow + agent-to-agent delegation", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const proj = await createProject(db, {
+      name: "Control Plane",
+      ownerEmail: owner,
+      initialContent: "# Control Plane\n\n---\n\n# Goals\nLaunch ads.\n",
+    });
+
+    const humanTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Human",
+      scope: "human",
+    });
+    const globalAgentTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Global Agent",
+      scope: "agent",
+    });
+
+    // Provision Claire + Muse project-scoped agent members
+    const claireRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      globalAgentTok.token,
+      { body: { handle: "claire", displayName: "Claire", bio: "Coordinator" } },
+    );
+    const museRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      globalAgentTok.token,
+      {
+        body: {
+          handle: "muse",
+          displayName: "Muse",
+          bio: "Facebook Ads",
+          allowedSecrets: ["META_ADS_TOKEN"],
+        },
+      },
+    );
+    const claireToken = (claireRes.json as { token: string }).token;
+    const museToken = (museRes.json as { token: string }).token;
+
+    // MCP auth guards: missing token -> 401, human token -> 403, global non-project token -> 403
+    expect((await mcpCall(env, null, "initialize")).status).toBe(401);
+    expect((await mcpCall(env, humanTok.token, "initialize")).status).toBe(403);
+    expect((await mcpCall(env, globalAgentTok.token, "initialize")).status).toBe(
+      403,
+    );
+
+    // MCP initialize & tools/list with Muse's project-scoped token
+    const initRes = await mcpCall(env, museToken, "initialize");
+    expect(initRes.status).toBe(200);
+    expect(JSON.stringify(initRes.json)).toContain("@muse");
+    expect(JSON.stringify(initRes.json)).toContain("Control Plane");
+
+    const listRes = await mcpCall(env, museToken, "tools/list");
+    expect(listRes.status).toBe(200);
+    const tools = (
+      listRes.json?.result as { tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }> }
+    ).tools;
+    expect(tools.map((t) => t.name)).toContain("claim_events");
+    expect(tools.map((t) => t.name)).toContain("reply_chat");
+    expect(tools.map((t) => t.name)).toContain("vault_proxy");
+    // No tool requires projectId (bound via Bearer token)
+    for (const t of tools) {
+      expect(t.inputSchema.properties?.projectId).toBeUndefined();
+    }
+
+    // Human sends separate private chats to Muse and Claire
+    const sendMuseChat = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/chat`,
+      humanTok.token,
+      { body: { agentHandle: "muse", body: "Pause the retargeting ad set" } },
+    );
+    expect(sendMuseChat.status).toBe(201);
+    const sendClaireChat = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/chat`,
+      humanTok.token,
+      { body: { agentHandle: "claire", body: "Check deploy logs" } },
+    );
+    expect(sendClaireChat.status).toBe(201);
+
+    // Muse claims events via MCP -> receives ONLY Muse's chat
+    const museClaimMcp = await mcpCall(env, museToken, "tools/call", {
+      name: "claim_events",
+      arguments: {},
+    });
+    const claimedPayload = JSON.parse(
+      (museClaimMcp.json?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { claim: { claimId: string }; events: Array<{ kind: string; payload: { agentHandle: string } }> };
+    expect(claimedPayload.events).toHaveLength(1);
+    expect(claimedPayload.events[0].kind).toBe("chat.message");
+    expect(claimedPayload.events[0].payload.agentHandle).toBe("muse");
+
+    // Muse replies in its own private chat thread via MCP
+    const replyMcp = await mcpCall(env, museToken, "tools/call", {
+      name: "reply_chat",
+      arguments: {
+        userEmail: owner,
+        body: "Paused retargeting ad set on Meta.",
+      },
+    });
+    expect((replyMcp.json?.result as { isError?: boolean }).isError).toBeUndefined();
+
+    // Human verifies Muse and Claire chat threads are strictly separated
+    const museThread = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/chat?agent=muse`,
+      humanTok.token,
+    );
+    const claireThread = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/chat?agent=claire`,
+      humanTok.token,
+    );
+    expect(
+      (museThread.json as { messages: Array<{ body: string }> }).messages.map(
+        (m) => m.body,
+      ),
+    ).toEqual([
+      "Pause the retargeting ad set",
+      "Paused retargeting ad set on Meta.",
+    ]);
+    expect(
+      (claireThread.json as { messages: Array<{ body: string }> }).messages.map(
+        (m) => m.body,
+      ),
+    ).toEqual(["Check deploy logs"]);
+
+    // Agent-to-agent delegation: Claire opens an issue assigned to @muse via MCP
+    const openForMuse = await mcpCall(env, claireToken, "tools/call", {
+      name: "open_issue",
+      arguments: {
+        title: "Launch $20/day test campaign",
+        body: "New landing page is live — please start a small Meta test.",
+        assignee: "muse",
+      },
+    });
+    const opened = JSON.parse(
+      (openForMuse.json?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { issue: { number: number; assigneeLabel: string } };
+    expect(opened.issue.assigneeLabel).toBe("muse");
+
+    // Muse acks first claim and claims the delegated issue.assigned event!
+    await mcpCall(env, museToken, "tools/call", {
+      name: "ack_claim",
+      arguments: { claimId: claimedPayload.claim.claimId },
+    });
+    const delegatedClaim = await mcpCall(env, museToken, "tools/call", {
+      name: "claim_events",
+      arguments: {},
+    });
+    const delegatedParsed = JSON.parse(
+      (delegatedClaim.json?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { events: Array<{ kind: string; payload: { issueNumber: number } }> };
+    expect(delegatedParsed.events).toHaveLength(1);
+    expect(delegatedParsed.events[0].kind).toBe("issue.assigned");
+    expect(delegatedParsed.events[0].payload.issueNumber).toBe(
+      opened.issue.number,
+    );
+  });
+
+  it("sends signed HMAC-SHA256 push pings to cloud agents with pushUrl configured", async () => {
+    const { db } = createSqliteD1();
+    const proj = await createProject(db, {
+      name: "Push Test",
+      ownerEmail: "uri@example.com",
+      initialContent: "# Push Test\n",
+    });
+
+    await upsertProjectAgentMember(db, {
+      projectId: proj.project.id,
+      handle: "muse",
+      provider: "prompt2bot",
+      pushUrl: "https://prompt2bot.example/webhooks/declare",
+      pushSecret: "whsec_test_123",
+    });
+
+    const ev = await enqueueWakeEvent(db, {
+      projectId: proj.project.id,
+      kind: "chat.message",
+      actor: "uri@example.com",
+      targetAgent: "muse",
+      summary: "Hello Muse",
+    });
+
+    const calls: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: String(init?.body ?? ""),
+      });
+      return new Response("ok", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const sent = await dispatchAgentPushPings(db, ev, mockFetch);
+    expect(sent).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://prompt2bot.example/webhooks/declare");
+    expect(calls[0].headers["X-Declare-Agent"]).toBe("muse");
+    expect(calls[0].headers["X-Declare-Signature"]).toMatch(/^sha256=[a-f0-9]{64}$/);
+    expect(JSON.parse(calls[0].body)).toMatchObject({
+      type: "declare.wake",
+      projectId: proj.project.id,
+      agentHandle: "muse",
+      wakeEventId: ev.id,
+    });
+  });
+});
