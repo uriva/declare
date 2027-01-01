@@ -26,7 +26,6 @@ import {
   Plus,
   Sparkles,
   Sun,
-  Terminal,
   Trash2,
   Users,
   X,
@@ -153,7 +152,6 @@ import {
 } from "./lib/comments";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { BillingModal } from "./components/BillingModal";
-import { ConnectAgentModal } from "./components/ConnectAgentModal";
 import { OnboardingTour } from "./components/OnboardingTour";
 import { isStarterDocContent } from "./lib/docGraph";
 import {
@@ -458,7 +456,6 @@ export const App = () => {
     null,
   );
   const pendingBillingSuccessRef = useRef(false);
-  const [showConnectAgentModal, setShowConnectAgentModal] = useState(false);
   const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
   const [billingLoading, setBillingLoading] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -878,7 +875,7 @@ export const App = () => {
     const onPopState = () => {
       trackPageview();
       setShowNewModal(false);
-      setShowConnectAgentModal(false);
+      setShowCollaboratorsModal(false);
       setShowMobileMenu(false);
       const nextMovieToken = parsePublicMovieToken(window.location.pathname);
       setPublicMovieToken(nextMovieToken);
@@ -1587,8 +1584,8 @@ export const App = () => {
   }, [authState, showBillingModal, showMobileMenu, loadBillingStatus]);
 
   useEffect(() => {
-    if (showConnectAgentModal) trackEvent("connect_modal_opened");
-  }, [showConnectAgentModal]);
+    if (showCollaboratorsModal) trackEvent("connect_modal_opened");
+  }, [showCollaboratorsModal]);
 
   useEffect(() => {
     if (showBillingModal) trackEvent("billing_modal_opened");
@@ -3639,8 +3636,12 @@ export const App = () => {
 
                   <button
                     onClick={() => setShowCollaboratorsModal(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
-                    title={`Members (${detail.members.length + (detail.agentMembers?.length ?? 0)})`}
+                    className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+                    title={
+                      (activeDetail?.connectedWatchers?.length ?? 0) > 0
+                        ? `Members (${detail.members.length + (detail.agentMembers?.length ?? 0)}) · Agent connected`
+                        : `Members (${detail.members.length + (detail.agentMembers?.length ?? 0)})`
+                    }
                     aria-label={`Members (${detail.members.length + (detail.agentMembers?.length ?? 0)})`}
                   >
                     <Users className="w-4 h-4" />
@@ -3648,6 +3649,18 @@ export const App = () => {
                       <span className="text-xs font-mono">
                         {detail.members.length + (detail.agentMembers?.length ?? 0)}
                       </span>
+                    )}
+                    {project && project.status === "active" && activeDetail && (
+                      <span
+                        aria-hidden="true"
+                        className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                          (activeDetail.connectedWatchers?.length ?? 0) > 0
+                            ? "bg-emerald-500"
+                            : isWaitingForWatcher
+                              ? "bg-neutral-400 animate-pulse"
+                              : "bg-amber-500"
+                        }`}
+                      />
                     )}
                   </button>
 
@@ -3694,52 +3707,34 @@ export const App = () => {
             </>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowConnectAgentModal(true)}
-            className="relative p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
-            title={
-              project
-                ? (activeDetail?.connectedWatchers?.length ?? 0) > 0
-                  ? `Agent connected (${activeDetail!.connectedWatchers!.map((w) => w.label).join(", ")})`
-                  : isWaitingForWatcher
-                    ? "Checking for connected agent…"
-                    : "Connect agent & API"
-                : "Connect agent & API"
-            }
-            aria-label="Connect agent & API"
-          >
-            <Terminal className="w-4 h-4" />
-            {project && project.status === "active" && activeDetail ? (
-              <span
-                aria-hidden="true"
-                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                  (activeDetail.connectedWatchers?.length ?? 0) > 0
-                    ? "bg-emerald-500"
-                    : isWaitingForWatcher
-                      ? "bg-neutral-400 animate-pulse"
-                      : "bg-amber-500"
-                }`}
-              />
-            ) : !project &&
-              projects.some(
+          {!project && (
+            <button
+              type="button"
+              onClick={() => setShowCollaboratorsModal(true)}
+              className="relative p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
+              title="Members & API"
+              aria-label="Members & API"
+            >
+              <Users className="w-4 h-4" />
+              {projects.some(
                 (p) => p.status === "active" && p.viewerRole === "admin",
-              ) ? (
-              <span
-                aria-hidden="true"
-                className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                  projects.some(
-                    (p) =>
-                      p.status === "active" &&
-                      p.viewerRole === "admin" &&
-                      Boolean(p.activeWatcher),
-                  )
-                    ? "bg-emerald-500"
-                    : "bg-amber-500"
-                }`}
-              />
-            ) : null}
-          </button>
+              ) && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                    projects.some(
+                      (p) =>
+                        p.status === "active" &&
+                        p.viewerRole === "admin" &&
+                        Boolean(p.activeWatcher),
+                    )
+                      ? "bg-emerald-500"
+                      : "bg-amber-500"
+                  }`}
+                />
+              )}
+            </button>
+          )}
 
           <a
             href={ASSIGNED_ISSUES_PATH}
@@ -3922,20 +3917,12 @@ export const App = () => {
         <div className="flex items-center gap-0.5 sm:hidden shrink-0 -mr-1.5">
           <button
             type="button"
-            onClick={() => setShowConnectAgentModal(true)}
+            onClick={() => setShowCollaboratorsModal(true)}
             className="relative p-2 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
-            title={
-              project
-                ? (activeDetail?.connectedWatchers?.length ?? 0) > 0
-                  ? `Agent connected (${activeDetail!.connectedWatchers!.map((w) => w.label).join(", ")})`
-                  : isWaitingForWatcher
-                    ? "Checking for connected agent…"
-                    : "Connect agent & API"
-                : "Connect agent & API"
-            }
-            aria-label="Connect agent & API"
+            title={project ? "Members" : "Members & API"}
+            aria-label={project ? "Members" : "Members & API"}
           >
-            <Terminal className="w-4 h-4" />
+            <Users className="w-4 h-4" />
             {project && project.status === "active" && activeDetail ? (
               <span
                 aria-hidden="true"
@@ -4181,18 +4168,20 @@ export const App = () => {
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowMobileMenu(false);
-                      setShowConnectAgentModal(true);
-                    }}
-                    className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
-                  >
-                    <Terminal className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
-                    <span>Connect agent &amp; API</span>
-                  </button>
+                  {!project && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        setShowCollaboratorsModal(true);
+                      }}
+                      className="w-full min-h-[48px] px-4 rounded-xl text-left text-[15px] text-neutral-800 dark:text-neutral-100 active:bg-neutral-100 dark:active:bg-neutral-800/80 flex items-center gap-3 cursor-pointer"
+                    >
+                      <Users className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
+                      <span>Members &amp; API</span>
+                    </button>
+                  )}
 
                   {billingStatus?.stripeConfigured && (
                     <button
@@ -4398,7 +4387,7 @@ export const App = () => {
             {isProjectAdmin && (
               <button
                 type="button"
-                onClick={() => setShowConnectAgentModal(true)}
+                onClick={() => setShowCollaboratorsModal(true)}
                 className="px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-full font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] hover:opacity-90 active:scale-95 transition-[opacity,transform] cursor-pointer shrink-0"
               >
                 Connect agent
@@ -5407,73 +5396,105 @@ export const App = () => {
         />
       )}
 
-      {showCollaboratorsModal && project && detail && (
+      {showCollaboratorsModal && (
         <CollaboratorsModal
-          projectId={project.id}
-          projectName={project.name}
-          members={detail.members}
-          agentMembers={detail.agentMembers ?? []}
-          projectTokens={detail.projectTokens ?? []}
-          entityActivity={detail.entityActivity ?? {}}
+          projectId={project?.id ?? null}
+          projectSlug={project?.slug ?? null}
+          projectName={project?.name ?? null}
+          projectCount={projects.length}
+          members={project ? (detail?.members ?? []) : []}
+          agentMembers={project ? (detail?.agentMembers ?? []) : []}
+          projectTokens={project ? (detail?.projectTokens ?? []) : []}
+          entityActivity={project ? (detail?.entityActivity ?? {}) : {}}
+          webhooks={project ? (detail?.webhooks ?? []) : []}
+          schedules={project ? (detail?.schedules ?? []) : []}
+          locks={project ? (detail?.locks ?? []) : []}
           viewerEmail={userEmail}
-          viewerRole={detail.viewerRole}
+          viewerRole={detail?.viewerRole ?? "admin"}
           onClose={() => setShowCollaboratorsModal(false)}
+          onCreateProject={() => {
+            setShowCollaboratorsModal(false);
+            setShowNewModal(true);
+          }}
           onUpgradeRequired={() => {
             setShowCollaboratorsModal(false);
             openBillingModal("Collaborators require the Pro plan ($5/month).");
           }}
-          onInvite={async (email, role) => {
-            const res = await api.inviteMember(project.id, { email, role });
-            await loadDetail(project.id, false);
-            flash(
-              res.emailSent
-                ? `Invited ${formatUserHandle(email)} — email sent`
-                : `Added ${formatUserHandle(email)} (email not sent${res.emailError ? `: ${res.emailError}` : ""})`,
-            );
-            return res;
-          }}
-          onUpdateRole={async (email, role) => {
-            await api.updateMemberRole(project.id, email, role);
-            await Promise.all([
-              loadDetail(project.id, false),
-              loadProjects().catch(() => {}),
-            ]);
-            flash(`Updated ${formatUserHandle(email)} to ${role}`);
-          }}
-          onRemove={async (email) => {
-            await api.removeMember(project.id, email);
-            await Promise.all([
-              loadDetail(project.id, false),
-              loadProjects().catch(() => {}),
-            ]);
-            flash(`Removed ${formatUserHandle(email)}`);
-          }}
-          onUpdateAgent={async (currentHandle, input) => {
-            const res = await api.updateAgentMember(
-              project.id,
-              currentHandle,
-              input,
-            );
-            await loadDetail(project.id, false);
-            flash(`Updated @${res.agent.handle}`);
-          }}
-          onRemoveAgent={async (handle) => {
-            await api.deleteAgentMember(project.id, handle);
-            await loadDetail(project.id, false);
-            flash(`Removed @${handle}`);
-          }}
+          onInvite={
+            project
+              ? async (email, role) => {
+                  const res = await api.inviteMember(project.id, {
+                    email,
+                    role,
+                  });
+                  await loadDetail(project.id, false);
+                  flash(
+                    res.emailSent
+                      ? `Invited ${formatUserHandle(email)} — email sent`
+                      : `Added ${formatUserHandle(email)} (email not sent${res.emailError ? `: ${res.emailError}` : ""})`,
+                  );
+                  return res;
+                }
+              : undefined
+          }
+          onUpdateRole={
+            project
+              ? async (email, role) => {
+                  await api.updateMemberRole(project.id, email, role);
+                  await Promise.all([
+                    loadDetail(project.id, false),
+                    loadProjects().catch(() => {}),
+                  ]);
+                  flash(`Updated ${formatUserHandle(email)} to ${role}`);
+                }
+              : undefined
+          }
+          onRemove={
+            project
+              ? async (email) => {
+                  await api.removeMember(project.id, email);
+                  await Promise.all([
+                    loadDetail(project.id, false),
+                    loadProjects().catch(() => {}),
+                  ]);
+                  flash(`Removed ${formatUserHandle(email)}`);
+                }
+              : undefined
+          }
+          onUpdateAgent={
+            project
+              ? async (currentHandle, input) => {
+                  const res = await api.updateAgentMember(
+                    project.id,
+                    currentHandle,
+                    input,
+                  );
+                  await loadDetail(project.id, false);
+                  flash(`Updated @${res.agent.handle}`);
+                }
+              : undefined
+          }
+          onRemoveAgent={
+            project
+              ? async (handle) => {
+                  await api.deleteAgentMember(project.id, handle);
+                  await loadDetail(project.id, false);
+                  flash(`Removed @${handle}`);
+                }
+              : undefined
+          }
           onRevokeToken={async (tok) => {
-            if (tok.projectId === project.id) {
+            if (project && tok.projectId === project.id) {
               await api.revokeProjectToken(project.id, tok.id);
             } else {
               await api.revokeToken(tok.id);
             }
-            await loadDetail(project.id, false);
+            if (project) await loadDetail(project.id, false);
             flash(`Revoked key ${tok.name}`);
           }}
-          onConnectAgent={() => {
-            setShowCollaboratorsModal(false);
-            setShowConnectAgentModal(true);
+          onChanged={() => {
+            if (project) void loadDetail(project.id, false);
+            void loadProjects().catch(() => {});
           }}
         />
       )}
@@ -5531,54 +5552,6 @@ export const App = () => {
                 ? `Sent to ${succeeded}/${targets.length} active projects (${failed} failed)`
                 : `Sent to all ${succeeded} active ${succeeded === 1 ? "project" : "projects"}`,
             );
-          }}
-        />
-      )}
-
-      {showConnectAgentModal && (
-        <ConnectAgentModal
-          project={project}
-          projects={projects}
-          projectCount={projects.length}
-          onCreateProject={() => {
-            setShowConnectAgentModal(false);
-            setShowNewModal(true);
-          }}
-          members={project ? (detail?.members ?? []) : []}
-          agentMembers={project ? (detail?.agentMembers ?? []) : []}
-          viewerEmail={userEmail}
-          viewerRole={detail?.viewerRole ?? "admin"}
-          locks={project ? (detail?.locks ?? []) : []}
-          connectedWatchers={project ? (detail?.connectedWatchers ?? []) : []}
-          checkingConnection={project ? isWaitingForWatcher : false}
-          webhooks={project ? (detail?.webhooks ?? []) : []}
-          schedules={project ? (detail?.schedules ?? []) : []}
-          agents={project ? (detail?.agents ?? []) : []}
-          onControlAgent={
-            project
-              ? (name, input) => handleControlAgent(project.id, name, input)
-              : undefined
-          }
-          onUpdateCoordinator={
-            project
-              ? async (email) => {
-                  await api.updateSettings(project.id, {
-                    coordinatorEmail: email,
-                  });
-                  await Promise.all([
-                    loadDetail(project.id, false),
-                    loadProjects().catch(() => {}),
-                  ]);
-                  flash(
-                    `Coordinator set to ${formatUserHandle(email)}'s agent`,
-                  );
-                }
-              : undefined
-          }
-          onClose={() => setShowConnectAgentModal(false)}
-          onChanged={() => {
-            if (project) void loadDetail(project.id, false);
-            void loadProjects().catch(() => {});
           }}
         />
       )}

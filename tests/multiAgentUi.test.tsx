@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { VaultTab } from "../src/components/VaultTab";
-import { ConnectAgentModal } from "../src/components/ConnectAgentModal";
 import { ChatTab } from "../src/components/ChatTab";
 import {
   CollaboratorsModal,
@@ -11,7 +10,6 @@ import { formatModelShort } from "../src/lib/format";
 import type {
   AgentMember,
   ApiTokenInfo,
-  Project,
   ProjectMember,
   VaultSecret,
 } from "../src/types";
@@ -49,25 +47,6 @@ const makeSecret = (overrides: Partial<VaultSecret> = {}): VaultSecret => ({
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_000,
   ...overrides,
-});
-
-const makeProject = (): Project => ({
-  id: "prj_1",
-  slug: "demo-project",
-  name: "Demo Project",
-  ownerEmail: "uri@example.com",
-  coordinatorEmail: null,
-  status: "active",
-  repoSlug: null,
-  githubWebhookSecret: "whsec_1",
-  claireBotId: null,
-  claireChatLink: null,
-  claireConversationsLink: null,
-  claireViewChatGroupId: null,
-  maxOpenIssues: 12,
-  maxHumanIssues: 3,
-  createdAt: 1_700_000_000_000,
-  updatedAt: 1_700_000_000_000,
 });
 
 describe("Multi-agent UI surfaces", () => {
@@ -114,46 +93,40 @@ describe("Multi-agent UI surfaces", () => {
     expect(html).toContain("@instinct");
   });
 
-  it("ConnectAgentModal renders minimal handle + display name creation dialog (no roles/bio) and inline Edit action", () => {
+  it("CollaboratorsModal consolidates Add Agent (handle + display name only), Connect, Personal API key, and inline Edit", () => {
     const members = [
       makeAgent({ handle: "claire", displayName: "Claire" }),
       makeAgent({ handle: "bob-marketing", displayName: "Bob from marketing" }),
     ];
 
-    const chooseHtml = renderToStaticMarkup(
-      <ConnectAgentModal
-        project={makeProject()}
-        projectCount={1}
-        viewerRole="admin"
-        agentMembers={members}
-        onClose={vi.fn()}
-        onChanged={vi.fn()}
-      />,
-    );
-    expect(chooseHtml).toContain("Add a project agent (MCP / API)");
-    expect(chooseHtml).toContain("2 agents");
-
     const addViewHtml = renderToStaticMarkup(
-      <ConnectAgentModal
-        project={makeProject()}
+      <CollaboratorsModal
+        projectId="prj_1"
+        projectSlug="demo-project"
+        projectName="Demo Project"
         projectCount={1}
-        viewerRole="admin"
+        members={[]}
         agentMembers={members}
-        initialView="agent-member"
+        viewerEmail="uri@example.com"
+        viewerRole="admin"
+        initialOpenAddAgent={true}
         onClose={vi.fn()}
-        onChanged={vi.fn()}
+        onUpdateAgent={vi.fn()}
+        onRemoveAgent={vi.fn()}
       />,
     );
-    expect(addViewHtml).toContain("Add a project agent");
+    expect(addViewHtml).toContain("Members");
+    expect(addViewHtml).toContain("Personal API key");
     expect(addViewHtml).toContain("Handle");
     expect(addViewHtml).toContain("Display name");
-    expect(addViewHtml).toContain("Add agent &amp; create token");
+    expect(addViewHtml).toContain("Add agent &amp; create key");
     expect(addViewHtml).not.toContain("Specialty / bio");
     expect(addViewHtml).not.toContain("Event wakeups");
     expect(addViewHtml).not.toContain("Push wake webhook URL");
     expect(addViewHtml).toContain("@claire");
     expect(addViewHtml).toContain("@bob-marketing");
     expect(addViewHtml).toContain("Bob from marketing");
+    expect(addViewHtml).toContain("Connect");
     expect(addViewHtml).toContain('aria-label="Edit agent @claire"');
     expect(formatModelShort("antigravity · gemini-4-neon-medium")).toBe(
       "antigravity · gemini-4-neon-medium",
@@ -308,7 +281,6 @@ describe("Multi-agent UI surfaces", () => {
         onUpdateAgent={vi.fn()}
         onRemoveAgent={vi.fn()}
         onRevokeToken={vi.fn()}
-        onConnectAgent={vi.fn()}
       />,
     );
 

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ConnectAgentModal } from "../src/components/ConnectAgentModal";
+import { CollaboratorsModal } from "../src/components/CollaboratorsModal";
 import { ProjectSwitcher } from "../src/components/ProjectSwitcher";
 import type { Project, ProjectSummary } from "../src/types";
 
@@ -91,20 +91,19 @@ describe("ProjectSwitcher zero-project onboarding", () => {
   });
 });
 
-describe("ConnectAgentModal zero-project & mobile guidance", () => {
+describe("CollaboratorsModal (unified Members & API) zero-project & mobile guidance", () => {
   it("renders a top zero-project callout with Create your first project CTA and mobile-only laptop-handoff note when projectCount is 0", () => {
     const html = renderToStaticMarkup(
-      <ConnectAgentModal
-        project={null}
-        projects={[]}
+      <CollaboratorsModal
+        projectId={null}
         projectCount={0}
+        viewerEmail="uri@example.com"
         onCreateProject={() => {}}
         onClose={() => {}}
-        onChanged={() => {}}
       />,
     );
 
-    expect(html).toContain("Create a project first to run an agent");
+    expect(html).toContain("Create a project first to connect an agent");
 
     const calloutMatch = html.match(
       /<div[^>]*data-zero-project-callout[^>]*>([\s\S]*?)<\/div>/,
@@ -124,18 +123,16 @@ describe("ConnectAgentModal zero-project & mobile guidance", () => {
 
   it("omits the zero-project callout when projects exist while keeping the unobtrusive mobile-only note", () => {
     const project = makeProject({ id: "prj_1", slug: "alpha", name: "Alpha" });
-    const projects = [
-      makeProjectSummary({ id: "prj_1", slug: "alpha", name: "Alpha" }),
-    ];
 
     const html = renderToStaticMarkup(
-      <ConnectAgentModal
-        project={project}
-        projects={projects}
+      <CollaboratorsModal
+        projectId={project.id}
+        projectSlug={project.slug}
+        projectName={project.name}
         projectCount={1}
+        viewerEmail="uri@example.com"
         onCreateProject={() => {}}
         onClose={() => {}}
-        onChanged={() => {}}
       />,
     );
 
@@ -144,36 +141,6 @@ describe("ConnectAgentModal zero-project & mobile guidance", () => {
     expect(html).not.toContain("Connect an orchestrator");
     expect(html).toContain("data-mobile-terminal-note");
     expect(html).toContain("sm:hidden");
-  });
-
-  it("keeps the zero-project callout and mobile note on user-api view and hides both on manage view", () => {
-    const apiHtml = renderToStaticMarkup(
-      <ConnectAgentModal
-        project={null}
-        projects={[]}
-        projectCount={0}
-        initialView="user-api"
-        onCreateProject={() => {}}
-        onClose={() => {}}
-        onChanged={() => {}}
-      />,
-    );
-    expect(apiHtml).toContain("data-zero-project-callout");
-    expect(apiHtml).toContain("data-mobile-terminal-note");
-
-    const manageHtml = renderToStaticMarkup(
-      <ConnectAgentModal
-        project={null}
-        projects={[]}
-        projectCount={0}
-        initialView="manage"
-        onCreateProject={() => {}}
-        onClose={() => {}}
-        onChanged={() => {}}
-      />,
-    );
-    expect(manageHtml).not.toContain("data-zero-project-callout");
-    expect(manageHtml).not.toContain("data-mobile-terminal-note");
   });
 });
 
@@ -188,21 +155,21 @@ describe("App zero-project mobile navigation and modal lifecycle wiring", () => 
     );
   });
 
-  it("closes NewProjectModal and ConnectAgentModal on browser popstate navigation", () => {
+  it("closes NewProjectModal and CollaboratorsModal on browser popstate navigation", () => {
     const popstateBlock = appSrc.match(
       /const onPopState = \(\) => \{[\s\S]*?parsePublicMovieToken/,
     );
     expect(popstateBlock).not.toBeNull();
     expect(popstateBlock?.[0]).toContain("setShowNewModal(false);");
-    expect(popstateBlock?.[0]).toContain("setShowConnectAgentModal(false);");
+    expect(popstateBlock?.[0]).toContain("setShowCollaboratorsModal(false);");
   });
 
-  it("wires onCreateProject into both ProjectSwitcher and ConnectAgentModal", () => {
+  it("wires onCreateProject into both ProjectSwitcher and CollaboratorsModal", () => {
     expect(appSrc).toMatch(
       /<ProjectSwitcher[\s\S]*?onCreateProject=\{\(\) => setShowNewModal\(true\)\}/,
     );
     expect(appSrc).toMatch(
-      /<ConnectAgentModal[\s\S]*?projectCount=\{projects\.length\}[\s\S]*?onCreateProject=\{\(\) => \{\s*setShowConnectAgentModal\(false\);\s*setShowNewModal\(true\);\s*\}\}/,
+      /<CollaboratorsModal[\s\S]*?projectCount=\{projects\.length\}[\s\S]*?onCreateProject=\{\(\) => \{\s*setShowCollaboratorsModal\(false\);\s*setShowNewModal\(true\);\s*\}\}/,
     );
   });
 });
