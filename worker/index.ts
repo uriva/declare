@@ -259,6 +259,28 @@ const app = new Hono<{
   Variables: WorkerVariables;
 }>();
 
+const isLocalHostname = (rawHostname: string): boolean => {
+  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local")
+  );
+};
+
+// Redirect plain-HTTP requests on non-local hosts to HTTPS (301), preserving path and query string
+app.use("*", async (c, next) => {
+  const url = new URL(c.req.url);
+  if (url.protocol === "http:" && !isLocalHostname(url.hostname)) {
+    url.protocol = "https:";
+    return c.redirect(url.toString(), 301);
+  }
+  await next();
+});
+
 const runInBackground = (
   c: AppContext,
   task: Promise<unknown>,
