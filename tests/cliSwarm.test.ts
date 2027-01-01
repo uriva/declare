@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildDefaultAgentIdentity,
   buildExperimentPayload,
   buildHarnessInvocation,
   buildRuntimeTurnEnv,
@@ -236,11 +237,34 @@ describe("buildWakePrompt proactive banners, agent handle identity, and runtime 
     expect(cliRefSection).not.toContain("--role worker|verifier|strategist");
   });
 
-  it("sanitizes agent handles and injects isolated per-project DECLARE_TOKEN env", () => {
+  it("sanitizes agent handles, builds smart default agent identities, and injects isolated per-project DECLARE_TOKEN env", () => {
     expect(sanitizeCliAgentHandle("@My Agent!")).toBe("my-agent");
+    expect(sanitizeCliAgentHandle("Uri's Antigravity")).toBe("uri-antigravity");
     expect(sanitizeCliAgentHandle("")).toBe("agent");
+    expect(
+      buildDefaultAgentIdentity({
+        email: "uri.valevski@gmail.com",
+        harness: "agy",
+      }),
+    ).toEqual({
+      displayName: "Uri's Antigravity",
+      handle: "uri-antigravity",
+    });
+    expect(
+      buildDefaultAgentIdentity({ email: null, harness: "claude" }),
+    ).toEqual({
+      displayName: "Claude",
+      handle: "claude",
+    });
+    expect(
+      formatExternalAttributionSignature({
+        agentName: "uri-antigravity",
+        displayName: "Uri's Antigravity",
+      }),
+    ).toBe("- Uri's Antigravity via declare.uriv.me on behalf of the user");
     expect(resolveDefaultAgentHandle({ harness: "agy" })).toBe("agy");
     expect(resolveDefaultAgentHandle({ explicitHandle: "@Muse", harness: "agy" })).toBe("muse");
+    expect(resolveDefaultAgentHandle({ explicitName: "Uri's Antigravity", harness: "agy" })).toBe("uri-antigravity");
     expect(resolveDefaultAgentHandle({ customCmd: "echo hi" })).toBe("custom");
 
     const env = buildRuntimeTurnEnv({

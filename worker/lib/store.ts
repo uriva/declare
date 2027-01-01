@@ -338,6 +338,7 @@ const mapIssue = (r: Row): Issue => {
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
     closedAt: r.closed_at ? Number(r.closed_at) : null,
+    author: r.author ? String(r.author) : null,
     authorModel: r.author_model ? String(r.author_model) : null,
     authorTurnId: r.author_turn_id ? String(r.author_turn_id) : null,
     ...(experiment ? { experiment } : {}),
@@ -2157,6 +2158,7 @@ export const openIssue = async (
   const vaultRequests = sanitizeIssueVaultRequests(input.vaultRequests);
   const vaultRequestsJson = vaultRequests ? JSON.stringify(vaultRequests) : null;
 
+  const author = input.actor?.trim() ? input.actor.trim().slice(0, 120) : null;
   const authorModel = input.model?.trim() ? input.model.trim().slice(0, 120) : null;
   const authorTurnId = input.turnId?.trim() ? input.turnId.trim().slice(0, 80) : null;
 
@@ -2167,7 +2169,43 @@ export const openIssue = async (
         ? ((await db
             .prepare(
               `INSERT INTO issues
-               (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author_model, author_turn_id, experiment_json)
+               (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author, author_model, author_turn_id, experiment_json)
+               VALUES (
+                 ?, ?,
+                 (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
+                 ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               )
+               RETURNING number`,
+            )
+            .bind(
+              id,
+              input.project.id,
+              input.project.id,
+              input.title.trim(),
+              input.body.trim(),
+              input.kind,
+              tagLabel,
+              tagColor,
+              input.assigneeType,
+              label,
+              input.parentIssueId ?? null,
+              input.docExcerpt?.trim() || null,
+              input.proposedDocEdit?.trim() || null,
+              actionsJson,
+              nextWakeAt,
+              now,
+              now,
+              vaultRequestsJson,
+              author,
+              authorModel,
+              authorTurnId,
+              experimentJson,
+            )
+            .first()) as Row | null)
+        : ((await db
+            .prepare(
+              `INSERT INTO issues
+               (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author, author_model, author_turn_id)
                VALUES (
                  ?, ?,
                  (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
@@ -2194,41 +2232,7 @@ export const openIssue = async (
               now,
               now,
               vaultRequestsJson,
-              authorModel,
-              authorTurnId,
-              experimentJson,
-            )
-            .first()) as Row | null)
-        : ((await db
-            .prepare(
-              `INSERT INTO issues
-               (id, project_id, number, title, body, kind, tag_label, tag_color, status, assignee_type, assignee_label, parent_issue_id, doc_excerpt, proposed_doc_edit, actions_json, next_wake_at, created_at, updated_at, vault_requests_json, author_model, author_turn_id)
-               VALUES (
-                 ?, ?,
-                 (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE project_id = ?),
-                 ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-               )
-               RETURNING number`,
-            )
-            .bind(
-              id,
-              input.project.id,
-              input.project.id,
-              input.title.trim(),
-              input.body.trim(),
-              input.kind,
-              tagLabel,
-              tagColor,
-              input.assigneeType,
-              label,
-              input.parentIssueId ?? null,
-              input.docExcerpt?.trim() || null,
-              input.proposedDocEdit?.trim() || null,
-              actionsJson,
-              nextWakeAt,
-              now,
-              now,
-              vaultRequestsJson,
+              author,
               authorModel,
               authorTurnId,
             )

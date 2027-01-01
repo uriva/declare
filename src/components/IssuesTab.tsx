@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowLeft, Check, Clock, Link2, MoreHorizontal, RotateCcw, X } from "lucide-react";
 import type {
+  AgentMember,
   AgentRun,
   DocVersion,
   Issue,
@@ -94,6 +95,7 @@ interface IssuesTabProps {
   runs?: AgentRun[];
   locks?: ProjectLock[];
   agents?: ProjectAgent[];
+  agentMembers?: AgentMember[];
   viewerEmail: string | null;
   selectedIssueNumber: number | null;
   navigationNonce?: number;
@@ -430,6 +432,7 @@ export const IssuesTab = ({
   runs = [],
   locks = [],
   agents = [],
+  agentMembers = [],
   viewerEmail,
   selectedIssueNumber,
   navigationNonce = 0,
@@ -456,6 +459,28 @@ export const IssuesTab = ({
   const openCount = openIssuesList.length;
   const mineIssuesList = issues.filter((i) => isInUserQueue(i, viewerEmail));
   const mineCount = mineIssuesList.length;
+
+  const agentDisplayByHandle = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of agentMembers) {
+      const key = a.handle.trim().toLowerCase();
+      if (key && a.displayName?.trim()) {
+        map.set(key, a.displayName.trim());
+      }
+    }
+    return map;
+  }, [agentMembers]);
+
+  const formatEntryAuthor = useCallback(
+    (author: string): string => {
+      const clean = author.trim();
+      const key = clean.replace(/^@+/, "").toLowerCase();
+      const display = agentDisplayByHandle.get(key);
+      if (display) return display;
+      return formatUserHandle(clean);
+    },
+    [agentDisplayByHandle],
+  );
 
   const [filterState, setFilterState] = useState<
     IssueTabFilterSelection<IssueFilter>
@@ -1912,7 +1937,7 @@ export const IssuesTab = ({
                             title={entry.author}
                             className="text-neutral-900 dark:text-white shrink-0"
                           >
-                            {formatUserHandle(entry.author)}
+                            {formatEntryAuthor(entry.author)}
                           </span>
                           {entry.model && isAgentAuthor(entry.author) && (
                             <span

@@ -173,6 +173,7 @@ export interface Issue {
   notifiedAt?: number | null;
   notifiedCommentId?: string | null;
   snoozedUntil?: number | null;
+  author?: string | null;
   authorModel?: string | null;
   authorTurnId?: string | null;
   experiment?: ExperimentSpec | null;
@@ -219,6 +220,7 @@ export interface AssignedIssueSummary {
   notifiedAt?: number | null;
   notifiedCommentId?: string | null;
   snoozedUntil?: number | null;
+  author?: string | null;
   authorModel?: string | null;
   authorTurnId?: string | null;
   experiment?: ExperimentSpec | null;

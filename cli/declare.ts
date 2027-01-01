@@ -32,12 +32,15 @@ export const formatDeclarePublicHost = (url?: string | null): string => {
 
 export const formatExternalAttributionSignature = (opts?: {
   agentName?: string | null;
+  displayName?: string | null;
   harness?: string | null;
   serverUrl?: string | null;
 }): string => {
+  const explicitDisplay = opts?.displayName?.trim();
   const rawLabel = (opts?.agentName ?? opts?.harness ?? "").trim().toLowerCase();
-  const displayAgent =
-    rawLabel === "agy"
+  const displayAgent = explicitDisplay
+    ? explicitDisplay
+    : rawLabel === "agy"
       ? "antigravity"
       : rawLabel.replace(/^@+/, "") || "agent";
   const host = formatDeclarePublicHost(opts?.serverUrl);
@@ -55,6 +58,7 @@ interface CliConfig {
   defaultProjectId?: string;
   lastHarness?: SupportedHarness;
   lastModels?: Record<string, string>;
+  lastAgentNames?: Record<string, string>;
   lastProjectScope?: "all" | "selected";
   lastProjectIds?: string[];
 }
@@ -426,19 +430,77 @@ export const sanitizeCliAgentHandle = (raw?: string | null): string => {
     .trim()
     .toLowerCase()
     .replace(/^@+/, "")
+    .replace(/['’]s\b/g, "")
+    .replace(/['’]/g, "")
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^[-_]+|[-_]+$/g, "")
     .slice(0, 32);
   return cleaned || "agent";
 };
 
+export const formatHarnessDisplayName = (
+  harness?: SupportedHarness | null,
+  customCmd?: string | null,
+): string => {
+  switch (harness) {
+    case "agy":
+      return "Antigravity";
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "gemini":
+      return "Gemini";
+    case "opencode":
+      return "OpenCode";
+    case "t3":
+      return "T3";
+    default:
+      return customCmd?.trim() ? "Custom Agent" : "Agent";
+  }
+};
+
+export const buildDefaultAgentIdentity = (opts: {
+  email?: string | null;
+  harness?: SupportedHarness | null;
+  customCmd?: string | null;
+}): { handle: string; displayName: string } => {
+  const harnessLabel = formatHarnessDisplayName(opts.harness, opts.customCmd);
+  const localPart = (opts.email ?? "").trim().split("@")[0] ?? "";
+  const firstToken = localPart
+    .split(/[._+-]+/)
+    .map((s) => s.trim())
+    .find(Boolean);
+  if (firstToken && /^[a-z][a-z0-9]{1,20}$/i.test(firstToken)) {
+    const ownerName =
+      firstToken.charAt(0).toUpperCase() + firstToken.slice(1).toLowerCase();
+    const displayName = `${ownerName}'s ${harnessLabel}`;
+    return {
+      displayName,
+      handle: sanitizeCliAgentHandle(displayName),
+    };
+  }
+  return {
+    displayName: harnessLabel,
+    handle: sanitizeCliAgentHandle(harnessLabel),
+  };
+};
+
 export const resolveDefaultAgentHandle = (opts: {
   explicitHandle?: string | null;
+  explicitName?: string | null;
+  email?: string | null;
   harness?: SupportedHarness | null;
   customCmd?: string | null;
 }): string => {
   if (opts.explicitHandle?.trim()) {
     return sanitizeCliAgentHandle(opts.explicitHandle);
+  }
+  if (opts.explicitName?.trim()) {
+    return sanitizeCliAgentHandle(opts.explicitName);
+  }
+  if (opts.email?.trim()) {
+    return buildDefaultAgentIdentity(opts).handle;
   }
   if (opts.harness) {
     return sanitizeCliAgentHandle(opts.harness);
@@ -1007,6 +1069,7 @@ export const buildWakePrompt = (
     inlineSkillText?: string | null;
     skillUpdated?: boolean;
     agentName?: string;
+    agentDisplayName?: string;
     harness?: string | null;
     serverUrl?: string | null;
   },
@@ -1014,6 +1077,7 @@ export const buildWakePrompt = (
   const handle = sanitizeCliAgentHandle(options?.agentName);
   const attributionSignature = formatExternalAttributionSignature({
     agentName: options?.agentName ?? handle,
+    displayName: options?.agentDisplayName,
     harness: options?.harness,
     serverUrl: options?.serverUrl,
   });
@@ -4886,6 +4950,7 @@ export const ensureProjectAgentCredentials = async (opts: {
   authToken: string;
   projectId: string;
   handle: string;
+  displayName?: string | null;
   harness?: SupportedHarness | null;
   boundTokenProjectId?: string | null;
   boundTokenAgentHandle?: string | null;
@@ -4914,7 +4979,9 @@ export const ensureProjectAgentCredentials = async (opts: {
   }
 
   const fetchFn = opts.fetchImpl ?? fetch;
-  const displayName = handle.charAt(0).toUpperCase() + handle.slice(1);
+  const displayName =
+    opts.displayName?.trim() ||
+    handle.charAt(0).toUpperCase() + handle.slice(1);
   const res = await fetchFn(
     `${opts.url.replace(/\/+$/, "")}/api/projects/${encodeURIComponent(opts.projectId)}/members/agents`,
     {
@@ -4930,7 +4997,7 @@ export const ensureProjectAgentCredentials = async (opts: {
         defaultEventKinds: ["*"],
         startFromLatest: true,
         createToken: true,
-        tokenName: `${handle} (${hostname()})`,
+        tokenName: `${displayName} (${hostname()})`,
       }),
     },
   );
@@ -4971,6 +5038,7 @@ interface WatchSingleProjectOpts {
   projectId: string;
   projectLabel: string;
   agentHandle: string;
+  agentDisplayName?: string;
   boundTokenProjectId?: string | null;
   boundTokenAgentHandle?: string | null;
   harness: SupportedHarness | null;
@@ -5079,7 +5147,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     delete projectState.lastTurnAt;
   }
 
-  let activeModel = opts.model ?? projectState.model;
+  let activeModel = opts.model;
   let fallbackIndex = 0;
   let consecutiveFailures = 0;
   let quotaHalted = false;
@@ -5098,6 +5166,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       authToken: conn.token,
       projectId,
       handle: opts.agentHandle,
+      displayName: opts.agentDisplayName,
       harness,
       boundTokenProjectId: opts.boundTokenProjectId,
       boundTokenAgentHandle: opts.boundTokenAgentHandle,
@@ -5206,6 +5275,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             authToken: conn.token,
             projectId,
             handle: agentHandle,
+            displayName: opts.agentDisplayName,
             harness,
             forceReenroll: true,
           });
@@ -5442,6 +5512,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         inlineSkillText,
         skillUpdated,
         agentName: agentHandle,
+        agentDisplayName: opts.agentDisplayName,
         harness,
         serverUrl: conn.url,
       });
@@ -6271,6 +6342,7 @@ const promptText = async (opts: {
 const persistWatchPreferences = (patch: {
   lastHarness?: SupportedHarness;
   lastModelForHarness?: { harness: SupportedHarness; model: string };
+  lastAgentNameForHarness?: { key: string; name: string };
   lastProjectScope?: "all" | "selected";
   lastProjectIds?: string[];
 }): void => {
@@ -6281,12 +6353,20 @@ const persistWatchPreferences = (patch: {
     if (patch.lastModelForHarness) {
       nextModels[patch.lastModelForHarness.harness] = patch.lastModelForHarness.model;
     }
+    const nextAgentNames = { ...(existing.lastAgentNames ?? {}) };
+    if (patch.lastAgentNameForHarness) {
+      nextAgentNames[patch.lastAgentNameForHarness.key] =
+        patch.lastAgentNameForHarness.name;
+    }
     saveConfig({
       url: existing.url,
       token: existing.token,
       ...(existing.defaultProjectId ? { defaultProjectId: existing.defaultProjectId } : {}),
       lastHarness: patch.lastHarness ?? existing.lastHarness,
       ...(Object.keys(nextModels).length > 0 ? { lastModels: nextModels } : {}),
+      ...(Object.keys(nextAgentNames).length > 0
+        ? { lastAgentNames: nextAgentNames }
+        : {}),
       lastProjectScope: patch.lastProjectScope ?? existing.lastProjectScope,
       ...(patch.lastProjectIds !== undefined
         ? { lastProjectIds: patch.lastProjectIds }
@@ -6315,14 +6395,19 @@ const runWatchLoop = async (
   const interactive = isInteractiveTerminal() && !boolFlag(flags, "non-interactive");
   const savedConfig = loadConfig();
 
-  // Check if the configured token is already scoped to a single project/agent
+  // Check if the configured token is already scoped to a single project/agent and grab user email for smart default agent naming
+  let authEmail: string | null = null;
   let boundTokenProjectId: string | null = null;
   let boundTokenAgentHandle: string | null = null;
   try {
     const authRes = (await apiCall(conn, "/api/auth/me")) as {
+      email?: string | null;
       tokenProjectId?: string | null;
       tokenAgentHandle?: string | null;
     };
+    if (typeof authRes?.email === "string" && authRes.email.trim()) {
+      authEmail = authRes.email.trim();
+    }
     if (typeof authRes?.tokenProjectId === "string" && authRes.tokenProjectId.trim()) {
       boundTokenProjectId = authRes.tokenProjectId.trim();
     }
@@ -6544,26 +6629,59 @@ const runWatchLoop = async (
     }
   }
 
-  if (interactive && !customCmd && harness) {
-    persistWatchPreferences({
-      lastHarness: harness,
-      ...(HARNESS_SUPPORTS_MODEL.has(harness)
-        ? { lastModelForHarness: { harness, model: model ?? "" } }
-        : {}),
-      ...(prefProjectScope ? { lastProjectScope: prefProjectScope } : {}),
-      ...(prefProjectIds ? { lastProjectIds: prefProjectIds } : {}),
+  // 4. Resolve agent display name & handle (prompt interactively once and remember per harness)
+  const harnessKey = customCmd ? "custom" : String(harness ?? "agent");
+  const defaultIdentity = buildDefaultAgentIdentity({
+    email: authEmail,
+    harness,
+    customCmd,
+  });
+  const explicitNameFlag =
+    strFlag(flags, "name") || process.env.DECLARE_AGENT_NAME;
+  const explicitHandleFlag =
+    strFlag(flags, "handle", "as", "agent", "agent-name") ||
+    process.env.DECLARE_AGENT;
+  const savedAgentName = savedConfig.lastAgentNames?.[harnessKey];
+
+  let agentDisplayName =
+    explicitNameFlag?.trim() || savedAgentName?.trim() || defaultIdentity.displayName;
+  if (
+    !boundTokenAgentHandle &&
+    !explicitNameFlag &&
+    !explicitHandleFlag &&
+    interactive
+  ) {
+    const typedName = await promptText({
+      title: "Agent name",
+      placeholder: defaultIdentity.displayName,
+      initialValue: savedAgentName?.trim() || defaultIdentity.displayName,
     });
+    agentDisplayName = typedName || defaultIdentity.displayName;
   }
 
   const agentHandle = boundTokenAgentHandle
     ? sanitizeCliAgentHandle(boundTokenAgentHandle)
     : resolveDefaultAgentHandle({
-        explicitHandle:
-          strFlag(flags, "handle", "as", "agent", "agent-name") ||
-          process.env.DECLARE_AGENT,
+        explicitHandle: explicitHandleFlag,
+        explicitName: agentDisplayName,
+        email: authEmail,
         harness,
         customCmd,
       });
+
+  if (interactive) {
+    persistWatchPreferences({
+      ...(!customCmd && harness ? { lastHarness: harness } : {}),
+      ...(!customCmd && harness && HARNESS_SUPPORTS_MODEL.has(harness)
+        ? { lastModelForHarness: { harness, model: model ?? "" } }
+        : {}),
+      ...(!boundTokenAgentHandle
+        ? { lastAgentNameForHarness: { key: harnessKey, name: agentDisplayName } }
+        : {}),
+      ...(prefProjectScope ? { lastProjectScope: prefProjectScope } : {}),
+      ...(prefProjectIds ? { lastProjectIds: prefProjectIds } : {}),
+    });
+  }
 
   const explicitThreadId = strFlag(flags, "thread");
   const resetThread = boolFlag(flags, "new-thread");
@@ -6641,6 +6759,7 @@ const runWatchLoop = async (
     "p",
     "projects",
     "all",
+    "name",
     "handle",
     "as",
     "agent",
@@ -6806,6 +6925,7 @@ const runWatchLoop = async (
         projectId: explicitProjectId,
         projectLabel: explicitProjectId,
         agentHandle,
+        agentDisplayName,
         boundTokenProjectId,
         boundTokenAgentHandle,
         harness,
@@ -6890,6 +7010,7 @@ const runWatchLoop = async (
           projectId: proj.id,
           projectLabel: label,
           agentHandle,
+          agentDisplayName,
           boundTokenProjectId,
           boundTokenAgentHandle,
           harness,
@@ -7055,7 +7176,7 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
-  dcl watch [--project <id> | --projects <p1,p2> | --all] [--handle <name>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--fallback-models <m1,m2>] [--effort <level>] [--concurrency <N>] [--max-turn-ram <size|0>] [--poll-seconds <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--worktree <branch>] [--thread <id>] [--new-thread] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id> | --projects <p1,p2> | --all] [--name "Uri's Antigravity"] [--handle <name>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--fallback-models <m1,m2>] [--effort <level>] [--concurrency <N>] [--max-turn-ram <size|0>] [--poll-seconds <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--worktree <branch>] [--thread <id>] [--new-thread] [--inline-skill] [--cmd "<cmd>"]
   dcl export [--out <file.json>]
   dcl skill install [--dir <path>]
   dcl --version

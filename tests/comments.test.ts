@@ -53,16 +53,17 @@ describe("buildIssueThreadEntries", () => {
     createdAt,
   });
 
-  it("places the opening issue body as the first comment entry in a unified thread", () => {
+  it("places the opening issue body as the first comment entry in a unified thread with its real author", () => {
     const entries = buildIssueThreadEntries({
       id: "iss_1",
+      author: "uri-antigravity",
       body: "Opening summary",
       proposedDocEdit: "# Proposed",
       actions: [{ label: "Approve", reply: "Approve", style: "primary" }],
       createdAt: 1000,
       comments: [
         makeComment("cmt_1", "owner@example.com", 2000),
-        makeComment("cmt_2", "claire", 3000),
+        makeComment("cmt_2", "uri-antigravity", 3000),
       ],
     });
 
@@ -70,7 +71,7 @@ describe("buildIssueThreadEntries", () => {
     expect(entries[0]).toEqual({
       id: "iss_1",
       isOpening: true,
-      author: "claire",
+      author: "uri-antigravity",
       body: "Opening summary",
       proposedDocEdit: "# Proposed",
       actions: [{ label: "Approve", reply: "Approve", style: "primary" }],
@@ -84,8 +85,18 @@ describe("buildIssueThreadEntries", () => {
     expect(entries[2]).toMatchObject({
       id: "cmt_2",
       isOpening: false,
-      author: "claire",
+      author: "uri-antigravity",
     });
+
+    const fallbackEntries = buildIssueThreadEntries({
+      id: "iss_legacy",
+      body: "Legacy issue without author column",
+      proposedDocEdit: null,
+      actions: null,
+      createdAt: 1000,
+      comments: [],
+    });
+    expect(fallbackEntries[0]?.author).toBe("agent");
   });
 
   it("omits the opening entry only when body, proposedDocEdit, and actions are all empty", () => {
@@ -701,7 +712,7 @@ describe("optimistic issue replies", () => {
     expect(next.issues[0].comments).toHaveLength(1);
     expect(next.issues[0].comments?.[0]).toEqual(pending.comment);
     expect(next.issues[0].assigneeType).toBe("bot");
-    expect(next.issues[0].assigneeLabel).toBe("claire");
+    expect(next.issues[0].assigneeLabel).toBe("agent");
     expect(next.issues[0].nextWakeAt).toBeNull();
     expect(next.issues[0].updatedAt).toBe(2000);
     expect(next.issues[0].isUnread).toBe(false);

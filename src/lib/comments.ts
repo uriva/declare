@@ -29,10 +29,12 @@ export const buildIssueThreadEntries = (
     | "proposedDocEdit"
     | "actions"
     | "vaultRequests"
+    | "author"
     | "authorModel"
     | "createdAt"
     | "comments"
-  >,
+  > &
+    Partial<Pick<Issue, "assigneeType" | "assigneeLabel">>,
 ): IssueThreadEntry[] => {
   const entries: IssueThreadEntry[] = [];
   const hasOpeningContent =
@@ -42,10 +44,15 @@ export const buildIssueThreadEntries = (
     Boolean(issue.vaultRequests && issue.vaultRequests.length > 0);
 
   if (hasOpeningContent) {
+    const openingAuthor =
+      issue.author?.trim() ||
+      (issue.assigneeType === "bot" && issue.assigneeLabel?.trim()
+        ? issue.assigneeLabel.trim()
+        : "agent");
     entries.push({
       id: issue.id,
       isOpening: true,
-      author: "claire",
+      author: openingAuthor,
       body: issue.body,
       proposedDocEdit: issue.proposedDocEdit,
       actions: issue.actions ?? null,
@@ -383,7 +390,7 @@ export const applyOptimisticReplyToIssue = (
   const nextAssigneeLabel = pending.reassignToClaire
     ? issue.assigneeType === "bot" && issue.assigneeLabel
       ? issue.assigneeLabel
-      : "claire"
+      : "agent"
     : issue.assigneeLabel;
   const nextWakeAt = pending.reassignToClaire ? null : issue.nextWakeAt;
 

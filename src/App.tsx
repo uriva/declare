@@ -4882,6 +4882,7 @@ export const App = () => {
                 runs={liveActiveRuns}
                 locks={liveActiveLocks}
                 agents={liveActiveAgents}
+                agentMembers={activeDetail.agentMembers ?? []}
                 viewerEmail={userEmail}
                 selectedIssueNumber={selectedIssueNumber}
                 navigationNonce={issuesTabNavNonce}
