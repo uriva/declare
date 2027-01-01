@@ -20,6 +20,7 @@ interface DocumentSideHighlightsProps {
   nextWakeup: ScheduledWakeup | null;
   variant?: "split" | "full";
   onOpenItem: (item: HighlightFeedItem) => void;
+  onDiscussInChat?: (item: HighlightFeedItem) => void;
   onOpenIssueNumber: (issueNumber: number) => void;
   onMarkSeen?: (items: Array<{ id: string; projectId: string }>) => void;
   onFlushSeenKeepalive?: (
@@ -36,6 +37,7 @@ export const DocumentSideHighlights = ({
   nextWakeup,
   variant = "split",
   onOpenItem,
+  onDiscussInChat,
   onOpenIssueNumber,
   onMarkSeen,
   onFlushSeenKeepalive,
@@ -129,6 +131,7 @@ export const DocumentSideHighlights = ({
         items={items}
         headerSlot={nextWakeupCard}
         onOpenItem={onOpenItem}
+        onDiscussInChat={onDiscussInChat}
         onMarkSeen={onMarkSeen}
         onFlushSeenKeepalive={onFlushSeenKeepalive}
       />

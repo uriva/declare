@@ -15,10 +15,13 @@ import type {
 import {
   buildMovieHighlightsFromFeed,
   buildProjectHighlightsFeed,
+  formatHighlightChatMessage,
+  formatHighlightChatReference,
   formatHighlightTargetLabel,
   groupBucketItemsByProject,
   groupHighlightsByTimeBucket,
   HIGHLIGHT_KINDS,
+  parseQuotedChatMessage,
   partitionHighlightsFeed,
   resolveHighlightClickTarget,
   sanitizeHighlightInput,
@@ -361,16 +364,15 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     expect(thesisItem?.metric?.after).toBe("4.8%");
     expect(feed.some((i) => i.highlightId === "hl_followup")).toBe(true);
 
-    // Click target resolution (no doc-history modal target; falls through to issue -> event -> project)
+    // Click target resolution: linked issue if present, otherwise Chat referencing the highlight (never Log)
     const docBeat = feed.find((i) => i.docVersion === 2)!;
     const docTarget = resolveHighlightClickTarget(docBeat);
     expect(docTarget).toEqual({
-      kind: "event",
+      kind: "chat",
       projectId: project.id,
       projectSlug: project.slug,
-      eventId: "evt_doc2",
     });
-    expect(formatHighlightTargetLabel(docTarget)).toBe("Log");
+    expect(formatHighlightTargetLabel(docTarget)).toBe("Chat");
 
     const thesisTarget = resolveHighlightClickTarget(thesisItem!);
     expect(thesisTarget).toEqual({
@@ -384,12 +386,11 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
     const eventBeat = feed.find((i) => i.id.includes("beat_campaign"))!;
     const eventTarget = resolveHighlightClickTarget(eventBeat);
     expect(eventTarget).toEqual({
-      kind: "event",
+      kind: "chat",
       projectId: project.id,
       projectSlug: project.slug,
-      eventId: "evt_swarm",
     });
-    expect(formatHighlightTargetLabel(eventTarget)).toBe("Log");
+    expect(formatHighlightTargetLabel(eventTarget)).toBe("Chat");
 
     const fallbackItem: HighlightFeedItem = {
       ...thesisItem!,
@@ -398,14 +399,31 @@ describe("curated buildProjectHighlightsFeed, click targets, and shared movie/lo
       docVersion: null,
       eventIds: null,
     };
-    const projectTarget = resolveHighlightClickTarget(fallbackItem);
-    expect(projectTarget).toEqual({
-      kind: "project",
+    const chatFallbackTarget = resolveHighlightClickTarget(fallbackItem);
+    expect(chatFallbackTarget).toEqual({
+      kind: "chat",
       projectId: project.id,
       projectSlug: project.slug,
-      tab: "doc",
     });
-    expect(formatHighlightTargetLabel(projectTarget)).toBe("State");
+    expect(formatHighlightTargetLabel(chatFallbackTarget)).toBe("Chat");
+
+    // Highlight chat reference & message quote formatting / parsing
+    const chatRef = formatHighlightChatReference(thesisItem!);
+    expect(chatRef).toContain("[Thesis proved]");
+    expect(chatRef).toContain("4.8%");
+    expect(chatRef).toContain("#3");
+    const quotedMsg = formatHighlightChatMessage(
+      thesisItem!,
+      "Let's double down on this in onboarding.",
+    );
+    expect(parseQuotedChatMessage(quotedMsg)).toEqual({
+      quote: chatRef,
+      text: "Let's double down on this in onboarding.",
+    });
+    expect(parseQuotedChatMessage("Plain message without quote")).toEqual({
+      quote: null,
+      text: "Plain message without quote",
+    });
 
     // Change highlight with both docVersion and issueNumber resolves to the issue
     const changeItem: HighlightFeedItem = {

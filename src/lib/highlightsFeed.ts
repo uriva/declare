@@ -505,19 +505,12 @@ export type HighlightClickTarget =
       issueNumber: number;
     }
   | {
-      kind: "event";
+      kind: "chat";
       projectId: string;
       projectSlug: string;
-      eventId: string;
-    }
-  | {
-      kind: "project";
-      projectId: string;
-      projectSlug: string;
-      tab: "doc";
     };
 
-/** Picks the best deep link inside the project for a highlight item. */
+/** Picks the best destination for a highlight: its linked issue if one exists, otherwise project Chat referencing it. */
 export const resolveHighlightClickTarget = (
   item: HighlightFeedItem,
 ): HighlightClickTarget => {
@@ -532,20 +525,10 @@ export const resolveHighlightClickTarget = (
       issueNumber: primaryIssue,
     };
   }
-  const primaryEventId = item.eventIds?.[0]?.trim() || null;
-  if (primaryEventId) {
-    return {
-      kind: "event",
-      projectId: item.projectId,
-      projectSlug: item.projectSlug,
-      eventId: primaryEventId,
-    };
-  }
   return {
-    kind: "project",
+    kind: "chat",
     projectId: item.projectId,
     projectSlug: item.projectSlug,
-    tab: "doc",
   };
 };
 
@@ -555,11 +538,79 @@ export const formatHighlightTargetLabel = (
   switch (target.kind) {
     case "issue":
       return `#${target.issueNumber}`;
-    case "event":
-      return "Log";
-    case "project":
-      return "State";
+    case "chat":
+      return "Chat";
   }
+};
+
+/** Formats a concise single-line reference to a highlight for quoting in Chat. */
+export const formatHighlightChatReference = (
+  item: Pick<
+    HighlightFeedItem,
+    "badge" | "tldr" | "title" | "metric" | "issueNumber" | "issueNumbers"
+  >,
+): string => {
+  const badge = item.badge?.trim() || "Highlight";
+  const text = collapseSingleLine(item.tldr || item.title || "");
+  const suffixParts: string[] = [];
+  if (item.metric?.label && item.metric.after) {
+    const metricValue = item.metric.before
+      ? `${item.metric.before} → ${item.metric.after}`
+      : item.metric.after;
+    const metricText = item.metric.delta
+      ? `${item.metric.label}: ${metricValue} (${item.metric.delta})`
+      : `${item.metric.label}: ${metricValue}`;
+    suffixParts.push(metricText);
+  }
+  const issueNum = collectItemIssueNumbers(item)[0] ?? null;
+  if (issueNum != null) {
+    suffixParts.push(`#${issueNum}`);
+  }
+  const suffix = suffixParts.length > 0 ? ` — ${suffixParts.join(" · ")}` : "";
+  return `[${badge}] ${text}${suffix}`.trim();
+};
+
+/** Wraps a user's chat message with a quoted highlight reference so Claire has exact context. */
+export const formatHighlightChatMessage = (
+  item: Pick<
+    HighlightFeedItem,
+    "badge" | "tldr" | "title" | "metric" | "issueNumber" | "issueNumbers"
+  >,
+  message: string,
+): string => {
+  const ref = formatHighlightChatReference(item);
+  const body = message.trim();
+  if (!ref) return body;
+  if (!body) return `> ${ref}`;
+  return `> ${ref}\n\n${body}`;
+};
+
+/** Splits leading `> ...` quote line(s) from a human chat message for clean UI rendering. */
+export const parseQuotedChatMessage = (
+  body: string,
+): { quote: string | null; text: string } => {
+  const normalized = body.replace(/\r\n?/g, "\n");
+  if (!normalized.startsWith("> ")) {
+    return { quote: null, text: body };
+  }
+  const lines = normalized.split("\n");
+  const quoteLines: string[] = [];
+  let idx = 0;
+  while (idx < lines.length && lines[idx].startsWith("> ")) {
+    quoteLines.push(lines[idx].slice(2));
+    idx++;
+  }
+  while (idx < lines.length && lines[idx].trim() === "") {
+    idx++;
+  }
+  const rest = lines.slice(idx).join("\n").trim();
+  if (!rest) {
+    return { quote: null, text: body };
+  }
+  return {
+    quote: quoteLines.join("\n").trim() || null,
+    text: rest,
+  };
 };
 
 export type HighlightTone = "neutral" | "positive" | "alert";

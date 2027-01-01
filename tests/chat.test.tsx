@@ -379,13 +379,29 @@ describe("per-user private project chat", () => {
     expect(prompt).toContain("Never quote or disclose one user's private chat");
   });
 
-  it("renders ChatTab without the redundant top banner, with message stream and Open issue promotion button", () => {
+  it("renders ChatTab without the redundant top banner or Open issue button, and shows quoted highlight context cleanly", () => {
     const html = renderToStaticMarkup(
       <ChatTab
         projectId="prj_1"
         projectSlug="ensemble"
         projectName="Ensemble"
         projectStatus="active"
+        quotedHighlight={{
+          id: "hl:1",
+          type: "highlight",
+          source: "explicit",
+          kind: "highlight",
+          badge: "Highlight",
+          projectId: "prj_1",
+          projectSlug: "ensemble",
+          projectName: "Ensemble",
+          timestamp: 1_750_000_000_000,
+          author: "claire",
+          title: "Zara leads",
+          tldr: "Zara leads with 42 shoppers this week.",
+          issueNumber: null,
+        }}
+        onClearQuotedHighlight={() => {}}
         messages={[
           {
             id: "cht_1",
@@ -393,7 +409,7 @@ describe("per-user private project chat", () => {
             userEmail: "uri@example.com",
             authorType: "human",
             authorName: "uri@example.com",
-            body: "Show me users per store",
+            body: "> [Highlight] Zara leads with 42 shoppers.\n\nShow me users per store",
             createdAt: 1_750_000_000_000,
           },
           {
@@ -410,7 +426,6 @@ describe("per-user private project chat", () => {
         issues={[]}
         runs={[]}
         onSendMessage={async () => {}}
-        onPromoteToIssue={async () => {}}
         onMarkRead={() => {}}
         onOpenIssueNumber={() => {}}
       />,
@@ -418,9 +433,12 @@ describe("per-user private project chat", () => {
 
     expect(html).not.toContain("Private chat with Claire");
     expect(html).not.toContain("only visible to you");
+    expect(html).not.toContain("Open issue");
+    expect(html).toContain('data-quoted-highlight="hl:1"');
+    expect(html).toContain("Zara leads with 42 shoppers this week.");
+    expect(html).toContain("Say something about this highlight…");
     expect(html).toContain("Show me users per store");
     expect(html).toContain("Zara leads with 42 shoppers.");
-    expect(html).toContain("Open issue");
   });
 
   it("renders MetricWidget table and horizontal breakdown views cleanly", () => {

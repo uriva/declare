@@ -43,6 +43,7 @@ interface AssignedIssuesPageProps {
   onLoadMoreFeed?: () => void;
   onOpenFeedProject?: (projectId: string, tab?: WorkspaceTab) => void;
   onOpenFeedItem?: (item: HighlightFeedItem) => void;
+  onDiscussFeedItem?: (item: HighlightFeedItem) => void;
   onPrefetchFeedItem?: (item: HighlightFeedItem) => void;
   onMarkHighlightsSeen?: (
     items: Array<{ id: string; projectId: string }>,
@@ -145,6 +146,7 @@ export const AssignedIssuesPage = ({
   onLoadMoreFeed,
   onOpenFeedProject,
   onOpenFeedItem,
+  onDiscussFeedItem,
   onPrefetchFeedItem,
   onMarkHighlightsSeen,
   onFlushHighlightsSeenKeepalive,
@@ -495,6 +497,7 @@ export const AssignedIssuesPage = ({
             onRetry={onRetryFeed}
             onLoadMore={onLoadMoreFeed}
             onOpenItem={onOpenFeedItem}
+            onDiscussInChat={onDiscussFeedItem}
             onOpenProject={onOpenFeedProject}
             onPrefetchItem={onPrefetchFeedItem}
             onNewProject={onNewProject}

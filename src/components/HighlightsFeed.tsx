@@ -13,6 +13,7 @@ import {
   ArrowUpRight,
   ExternalLink,
   Loader2,
+  MessageSquare,
 } from "lucide-react";
 import type { HighlightFeedItem } from "../types";
 import {
@@ -47,6 +48,7 @@ export interface HighlightsFeedProps {
   onRetry?: () => void;
   onLoadMore?: () => void;
   onOpenItem?: (item: HighlightFeedItem) => void;
+  onDiscussInChat?: (item: HighlightFeedItem) => void;
   onOpenProject?: (projectId: string, tab?: WorkspaceTab) => void;
   onPrefetchItem?: (item: HighlightFeedItem) => void;
   onNewProject?: () => void;
@@ -69,6 +71,7 @@ export const HighlightsFeed = ({
   onRetry,
   onLoadMore,
   onOpenItem,
+  onDiscussInChat,
   onOpenProject,
   onPrefetchItem,
   onNewProject,
@@ -431,29 +434,37 @@ export const HighlightsFeed = ({
     scrollRef.current?.scrollTo({ top: 0 });
   };
 
-  const handleOpenPost = (item: HighlightFeedItem) => {
-    if (trackSeen) {
-      const override = localSeenMap.get(item.id);
-      const isAlreadySeen =
-        override !== undefined ? override : Boolean(item.isSeen);
-      if (!isAlreadySeen) {
-        queuedSeenIdsRef.current.add(item.id);
-        const existingTimer = dwellTimersRef.current.get(item.id);
-        if (existingTimer !== undefined) {
-          window.clearTimeout(existingTimer);
-          dwellTimersRef.current.delete(item.id);
-        }
-        pendingSeenBatchRef.current.delete(item.id);
-        setLocalSeenMap((prev) => {
-          const next = new Map(prev);
-          next.set(item.id, true);
-          return next;
-        });
-        onMarkSeen?.([{ id: item.id, projectId: item.projectId }]);
+  const markItemSeenNow = (item: HighlightFeedItem) => {
+    if (!trackSeen) return;
+    const override = localSeenMap.get(item.id);
+    const isAlreadySeen =
+      override !== undefined ? override : Boolean(item.isSeen);
+    if (!isAlreadySeen) {
+      queuedSeenIdsRef.current.add(item.id);
+      const existingTimer = dwellTimersRef.current.get(item.id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        dwellTimersRef.current.delete(item.id);
       }
-      flushPendingSeen(false);
+      pendingSeenBatchRef.current.delete(item.id);
+      setLocalSeenMap((prev) => {
+        const next = new Map(prev);
+        next.set(item.id, true);
+        return next;
+      });
+      onMarkSeen?.([{ id: item.id, projectId: item.projectId }]);
     }
+    flushPendingSeen(false);
+  };
+
+  const handleOpenPost = (item: HighlightFeedItem) => {
+    markItemSeenNow(item);
     onOpenItem?.(item);
+  };
+
+  const handleDiscussPost = (item: HighlightFeedItem) => {
+    markItemSeenNow(item);
+    onDiscussInChat?.(item);
   };
 
   const handleScroll = () => {
@@ -568,7 +579,10 @@ export const HighlightsFeed = ({
             </time>
           </div>
 
-          <span className="inline-flex items-center gap-0.5 text-[11px] font-mono text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-800 dark:group-hover:text-neutral-200 transition-colors shrink-0">
+          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-800 dark:group-hover:text-neutral-200 transition-colors shrink-0">
+            {target.kind === "chat" && (
+              <MessageSquare className="w-3 h-3 opacity-60 group-hover:opacity-100 transition-opacity" />
+            )}
             <span>{targetLabel}</span>
             <ArrowUpRight className="w-3 h-3 opacity-60 group-hover:opacity-100 transition-opacity" />
           </span>
@@ -630,21 +644,39 @@ export const HighlightsFeed = ({
           </div>
         )}
 
-        {/* External link attachment */}
-        {item.linkUrl && (
-          <div>
-            <a
-              href={item.linkUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-600 dark:hover:text-white transition-colors max-w-full"
-            >
-              <ExternalLink className="w-3 h-3 shrink-0" />
-              <span className="truncate">
-                {item.linkLabel || item.linkUrl}
-              </span>
-            </a>
+        {/* Footer: external link and/or discuss-in-chat button for issue-linked highlights */}
+        {(item.linkUrl || (target.kind === "issue" && onDiscussInChat)) && (
+          <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+            {item.linkUrl ? (
+              <a
+                href={item.linkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400 hover:text-black dark:hover:border-neutral-600 dark:hover:text-white transition-colors max-w-full"
+              >
+                <ExternalLink className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {item.linkLabel || item.linkUrl}
+                </span>
+              </a>
+            ) : (
+              <span />
+            )}
+            {target.kind === "issue" && onDiscussInChat && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDiscussPost(item);
+                }}
+                title="Discuss this highlight in Chat"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              >
+                <MessageSquare className="w-3 h-3" />
+                <span>Chat</span>
+              </button>
+            )}
           </div>
         )}
       </article>

@@ -287,6 +287,8 @@ export const App = () => {
   const [crossProjectLiveActivity, setCrossProjectLiveActivity] = useState<
     CrossProjectLiveLine[]
   >([]);
+  const [quotedChatHighlight, setQuotedChatHighlight] =
+    useState<HighlightFeedItem | null>(null);
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -3225,6 +3227,32 @@ export const App = () => {
     }
   };
 
+  const handleOpenHighlightChat = (item: HighlightFeedItem) => {
+    if (!item.isSeen) {
+      handleMarkHighlightsSeen([{ id: item.id, projectId: item.projectId }]);
+    }
+    const resolvedSlug =
+      projects.find((p) => p.id === item.projectId)?.slug ?? item.projectSlug;
+    setIsCrossProjectView(false);
+    setDetailError(null);
+    setScrollIssueToBottomTarget(null);
+    setSelectedIssueNumber(null);
+    setSelectedDocPage(null);
+    setSelectedEventId(null);
+    setQuotedChatHighlight(item);
+    const isSameProject = item.projectId === selectedId;
+    if (!isSameProject || !detail || detail.project.id !== item.projectId) {
+      selectedIdRef.current = item.projectId;
+      hydrateProjectFromCache(item.projectId);
+      setSelectedId(item.projectId);
+    }
+    setActiveTab("chat");
+    syncUrl(resolvedSlug, "chat", null, "push");
+    if (isSameProject) {
+      refreshActiveProject(item.projectId);
+    }
+  };
+
   const handleOpenHighlightItem = (item: HighlightFeedItem) => {
     if (!item.isSeen) {
       handleMarkHighlightsSeen([{ id: item.id, projectId: item.projectId }]);
@@ -3238,38 +3266,7 @@ export const App = () => {
       );
       return;
     }
-
-    const resolvedSlug =
-      projects.find((p) => p.id === target.projectId)?.slug ??
-      target.projectSlug;
-    setIsCrossProjectView(false);
-    setDetailError(null);
-    setScrollIssueToBottomTarget(null);
-    setSelectedIssueNumber(null);
-    const isSameProject = target.projectId === selectedId;
-    if (!isSameProject || !detail || detail.project.id !== target.projectId) {
-      selectedIdRef.current = target.projectId;
-      hydrateProjectFromCache(target.projectId);
-      setSelectedId(target.projectId);
-    }
-
-    if (target.kind === "event") {
-      setSelectedDocPage(null);
-      setSelectedEventId(target.eventId);
-      setActiveTab("events");
-      syncUrl(resolvedSlug, "events", null, "push", {
-        eventId: target.eventId,
-      });
-    } else {
-      setSelectedDocPage(null);
-      setSelectedEventId(null);
-      setActiveTab("doc");
-      syncUrl(resolvedSlug, "doc", null, "push");
-    }
-
-    if (isSameProject) {
-      refreshActiveProject(target.projectId);
-    }
+    handleOpenHighlightChat(item);
   };
 
   const handleJumpToIssue = (target: AssignedIssueSummary) => {
@@ -4415,6 +4412,7 @@ export const App = () => {
             handleSelectProject(targetProjectId, tab ?? "doc")
           }
           onOpenFeedItem={handleOpenHighlightItem}
+          onDiscussFeedItem={handleOpenHighlightChat}
           onPrefetchFeedItem={(item) =>
             prefetchProjectDetail(
               item.projectId,
@@ -4756,6 +4754,7 @@ export const App = () => {
                 projectStatus={project.status}
                 nextWakeup={upcomingWakeups[0] ?? null}
                 onOpenItem={handleOpenHighlightItem}
+                onDiscussInChat={handleOpenHighlightChat}
                 onMarkSeen={handleMarkHighlightsSeen}
                 onFlushSeenKeepalive={handleFlushHighlightsSeenKeepalive}
                 onOpenIssueNumber={(num) => {
@@ -4812,8 +4811,9 @@ export const App = () => {
                 issues={activeDetail.issues}
                 runs={liveActiveRuns}
                 isMac={isMac}
+                quotedHighlight={quotedChatHighlight}
+                onClearQuotedHighlight={() => setQuotedChatHighlight(null)}
                 onSendMessage={(body) => handleSendChatMessage(body)}
-                onPromoteToIssue={(body) => handleStartStarterChat(body)}
                 onMarkRead={handleMarkChatRead}
                 onOpenIssueNumber={(num) => {
                   setActiveTab("issues");

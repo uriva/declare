@@ -110,11 +110,12 @@ describe("HighlightsFeed clean feed layout & seen archive", () => {
       <HighlightsFeed
         mode="unified"
         items={sampleItems}
+        onDiscussInChat={() => {}}
         onMarkSeen={() => {}}
       />,
     );
 
-    // Unseen item rendered with project name, badge, metric, external link, and deep link
+    // Unseen item rendered with project name, badge, metric, external link, issue target, and Chat button
     expect(html).toContain('data-feed-section="fresh"');
     expect(html).toContain("Alpha App");
     expect(html).toContain("Proved referral thesis");
@@ -124,6 +125,7 @@ describe("HighlightsFeed clean feed layout & seen archive", () => {
     expect(html).toContain("+2.7pp");
     expect(html).toContain("Full report");
     expect(html).toContain("#3");
+    expect(html).toContain("Discuss this highlight in Chat");
 
     // No circular monogram avatar, no @claire noise, no seen/unseen button clutter
     expect(html).not.toContain(">AA<");
@@ -177,7 +179,8 @@ describe("HighlightsFeed clean feed layout & seen archive", () => {
     expect(html).toContain("Beta Engine");
     expect(html).toContain("Switched billing cadence");
     expect(html).toContain("@owner");
-    expect(html).toContain("State");
+    expect(html).toContain("Chat");
+    expect(html).not.toContain("Log");
     expect(html).not.toContain("v4");
     expect(html).not.toContain("Proved referral thesis");
     expect(html).not.toContain("Mark unseen");

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUpRight,
   FileAudio,
   Film,
   Loader2,
@@ -11,12 +10,17 @@ import {
 import type {
   AgentRun,
   ChatMessage,
+  HighlightFeedItem,
   Issue,
   ProjectMedia,
   ProjectStatus,
 } from "../types";
 import { detectTextDirection } from "../lib/bidi";
 import { formatFullTimestamp, formatTimestamp } from "../lib/format";
+import {
+  formatHighlightChatMessage,
+  parseQuotedChatMessage,
+} from "../lib/highlightsFeed";
 import { extractMediaFilesFromDataTransfer } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
 import { Markdown } from "./Markdown";
@@ -33,8 +37,9 @@ interface ChatTabProps {
   issues: Issue[];
   runs: AgentRun[];
   isMac?: boolean;
+  quotedHighlight?: HighlightFeedItem | null;
+  onClearQuotedHighlight?: () => void;
   onSendMessage: (body: string) => Promise<void>;
-  onPromoteToIssue: (body: string) => Promise<void>;
   onMarkRead: () => void;
   onOpenIssueNumber: (issueNumber: number) => void;
 }
@@ -48,15 +53,15 @@ export const ChatTab = ({
   issues,
   runs,
   isMac = false,
+  quotedHighlight = null,
+  onClearQuotedHighlight,
   onSendMessage,
-  onPromoteToIssue,
   onMarkRead,
   onOpenIssueNumber,
 }: ChatTabProps) => {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ProjectMedia[]>([]);
   const [sending, setSending] = useState(false);
-  const [promotingId, setPromotingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -117,6 +122,20 @@ export const ChatTab = ({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [input]);
 
+  // Focus composer when arriving from a highlight reference
+  useEffect(() => {
+    if (quotedHighlight && quotedHighlight.projectId === projectId) {
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    }
+  }, [quotedHighlight?.id, projectId]);
+
+  const activeQuotedHighlight =
+    quotedHighlight && quotedHighlight.projectId === projectId
+      ? quotedHighlight
+      : null;
+
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
   const awaitingReply =
     !isInactive && lastMessage?.authorType === "human";
@@ -143,13 +162,19 @@ export const ChatTab = ({
     setSending(true);
     setError(null);
     const mediaMarkdown = attachments.map((m) => m.markdown).join("\n");
-    const fullBody =
+    const rawBody =
       trimmed && mediaMarkdown
         ? `${trimmed}\n\n${mediaMarkdown}`
         : trimmed || mediaMarkdown;
+    const fullBody = activeQuotedHighlight
+      ? formatHighlightChatMessage(activeQuotedHighlight, rawBody)
+      : rawBody;
     try {
       setInput("");
       setAttachments([]);
+      if (activeQuotedHighlight) {
+        onClearQuotedHighlight?.();
+      }
       await onSendMessage(fullBody);
       requestAnimationFrame(() => {
         if (scrollRef.current) {
@@ -163,21 +188,6 @@ export const ChatTab = ({
       );
     } finally {
       setSending(false);
-    }
-  };
-
-  const handlePromote = async (msg: ChatMessage) => {
-    if (promotingId || isInactive) return;
-    setPromotingId(msg.id);
-    setError(null);
-    try {
-      await onPromoteToIssue(msg.body);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not open issue from chat.",
-      );
-    } finally {
-      setPromotingId(null);
     }
   };
 
@@ -234,38 +244,28 @@ export const ChatTab = ({
               <div className="space-y-4">
                 {messages.map((msg) => {
                   const isHuman = msg.authorType === "human";
-                  const dir = detectTextDirection(msg.body);
                   if (isHuman) {
+                    const parsed = parseQuotedChatMessage(msg.body);
+                    const textDir = detectTextDirection(parsed.text);
                     return (
                       <div key={msg.id} className="flex flex-col items-end gap-1">
-                        <div
-                          dir={dir}
-                          className="max-w-[88%] sm:max-w-[80%] rounded-2xl rounded-br-md bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words"
-                        >
-                          {msg.body}
+                        <div className="max-w-[88%] sm:max-w-[80%] rounded-2xl rounded-br-md bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-950 px-4 py-2.5 text-sm leading-relaxed break-words space-y-2">
+                          {parsed.quote && (
+                            <div
+                              dir="auto"
+                              className="border-l-2 border-white/40 dark:border-neutral-950/35 pl-2.5 text-xs leading-relaxed opacity-80 whitespace-pre-wrap"
+                            >
+                              {parsed.quote}
+                            </div>
+                          )}
+                          <div dir={textDir} className="whitespace-pre-wrap">
+                            {parsed.text}
+                          </div>
                         </div>
                         <div className="flex items-center gap-2 px-1 text-[11px] font-mono text-neutral-400 dark:text-neutral-500">
                           <span title={formatFullTimestamp(msg.createdAt)}>
                             {formatTimestamp(msg.createdAt)}
                           </span>
-                          {!isInactive && !msg.id.startsWith("opt_") && (
-                            <button
-                              type="button"
-                              disabled={promotingId !== null}
-                              onClick={() => void handlePromote(msg)}
-                              className="inline-flex items-center gap-0.5 hover:text-neutral-800 dark:hover:text-neutral-200 transition-colors cursor-pointer disabled:opacity-40"
-                              title="Open a shared issue for this message"
-                            >
-                              {promotingId === msg.id ? (
-                                "Opening…"
-                              ) : (
-                                <>
-                                  Open issue
-                                  <ArrowUpRight className="w-3 h-3" />
-                                </>
-                              )}
-                            </button>
-                          )}
                         </div>
                       </div>
                     );
@@ -323,6 +323,41 @@ export const ChatTab = ({
       {/* Composer */}
       <div className="shrink-0 border-t border-neutral-100 dark:border-neutral-800/80 bg-white dark:bg-[#0a0a0a]">
         <div className="max-w-3xl mx-auto px-3.5 sm:px-6 py-3 space-y-2">
+          {activeQuotedHighlight && (
+            <div
+              data-quoted-highlight={activeQuotedHighlight.id}
+              className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-[#111111] px-3 py-2 flex items-start justify-between gap-2.5"
+            >
+              <div className="min-w-0 flex-1 border-l-2 border-neutral-400 dark:border-neutral-600 pl-2.5 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                  <span>{activeQuotedHighlight.badge}</span>
+                  {activeQuotedHighlight.issueNumber != null && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>#{activeQuotedHighlight.issueNumber}</span>
+                    </>
+                  )}
+                </div>
+                <p
+                  dir="auto"
+                  className="text-xs text-neutral-700 dark:text-neutral-200 leading-relaxed line-clamp-2"
+                >
+                  {activeQuotedHighlight.tldr}
+                </p>
+              </div>
+              {onClearQuotedHighlight && (
+                <button
+                  type="button"
+                  onClick={onClearQuotedHighlight}
+                  aria-label="Remove referenced highlight"
+                  title="Remove referenced highlight"
+                  className="p-1 rounded-full text-neutral-400 hover:text-black dark:hover:text-white transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
           {(attachments.length > 0 || uploadError || error) && (
             <div className="space-y-1.5">
               {attachments.length > 0 && (
@@ -409,7 +444,9 @@ export const ChatTab = ({
               placeholder={
                 isInactive
                   ? `Project is ${projectStatus} — resume it to chat with Claire.`
-                  : "Message Claire privately…"
+                  : activeQuotedHighlight
+                    ? "Say something about this highlight…"
+                    : "Message Claire privately…"
               }
               aria-label="Message Claire privately"
               className="flex-1 min-h-[26px] max-h-[180px] resize-none bg-transparent text-sm leading-6 text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none disabled:opacity-50"
