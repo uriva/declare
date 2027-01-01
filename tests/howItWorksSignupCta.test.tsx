@@ -201,6 +201,10 @@ describe("BlogView signed-out conversion CTAs", () => {
   it.each([
     { label: "/blog index", slug: null },
     {
+      label: "/blog/:slug outliving article",
+      slug: "what-should-outlive-your-ai-harness",
+    },
+    {
       label: "/blog/:slug article",
       slug: "from-26-agent-chats-to-declarative-control",
     },

@@ -1,0 +1,1776 @@
+{
+  "fps": 30,
+  "width": 1920,
+  "height": 1080,
+  "transitionFrames": 10,
+  "endCardTransitionFrames": 12,
+  "endCardFrames": 84,
+  "totalFrames": 2757,
+  "totalSec": 91.9,
+  "music": "audio/music-bed.mp3",
+  "sfx": {
+    "tick": "audio/sfx-tick.mp3",
+    "confirm": "audio/sfx-confirm.mp3",
+    "alert": "audio/sfx-alert.mp3",
+    "whoosh": "audio/sfx-whoosh.mp3"
+  },
+  "scenes": [
+    {
+      "id": "oh-01-churn",
+      "title": "Harnesses Come and Go",
+      "narration": "Every few months, a better coding harness or model shows up. You move from Claude Code to Codex to Antigravity, and half your project setup gets left behind in the old tool.\n\nAPI keys are scattered across local env files, project decisions are buried in old chat threads, and every new harness boots up completely cold.",
+      "paragraphs": [
+        "Every few months, a better coding harness or model shows up. You move from Claude Code to Codex to Antigravity, and half your project setup gets left behind in the old tool.",
+        "API keys are scattered across local env files, project decisions are buried in old chat threads, and every new harness boots up completely cold."
+      ],
+      "paragraphStartsSec": [
+        0.35,
+        10.997
+      ],
+      "audio": "audio/oh-01-churn.mp3",
+      "leadInSec": 0.35,
+      "leadInFrames": 11,
+      "speechSec": 19.487,
+      "durationFrames": 627,
+      "durationSec": 20.9,
+      "words": [
+        {
+          "word": "Every",
+          "startSec": 0.39,
+          "endSec": 0.634,
+          "startFrame": 12,
+          "endFrame": 19
+        },
+        {
+          "word": "few",
+          "startSec": 0.681,
+          "endSec": 0.832,
+          "startFrame": 20,
+          "endFrame": 25
+        },
+        {
+          "word": "months,",
+          "startSec": 0.89,
+          "endSec": 1.25,
+          "startFrame": 27,
+          "endFrame": 38
+        },
+        {
+          "word": "a",
+          "startSec": 1.296,
+          "endSec": 1.366,
+          "startFrame": 39,
+          "endFrame": 41
+        },
+        {
+          "word": "better",
+          "startSec": 1.424,
+          "endSec": 1.644,
+          "startFrame": 43,
+          "endFrame": 49
+        },
+        {
+          "word": "coding",
+          "startSec": 1.714,
+          "endSec": 2.016,
+          "startFrame": 51,
+          "endFrame": 60
+        },
+        {
+          "word": "harness",
+          "startSec": 2.062,
+          "endSec": 2.445,
+          "startFrame": 62,
+          "endFrame": 73
+        },
+        {
+          "word": "or",
+          "startSec": 2.515,
+          "endSec": 2.608,
+          "startFrame": 75,
+          "endFrame": 78
+        },
+        {
+          "word": "model",
+          "startSec": 2.678,
+          "endSec": 2.945,
+          "startFrame": 80,
+          "endFrame": 88
+        },
+        {
+          "word": "shows",
+          "startSec": 2.991,
+          "endSec": 3.223,
+          "startFrame": 90,
+          "endFrame": 97
+        },
+        {
+          "word": "up.",
+          "startSec": 3.305,
+          "endSec": 3.618,
+          "startFrame": 99,
+          "endFrame": 109
+        },
+        {
+          "word": "You",
+          "startSec": 4.129,
+          "endSec": 4.257,
+          "startFrame": 124,
+          "endFrame": 128
+        },
+        {
+          "word": "move",
+          "startSec": 4.315,
+          "endSec": 4.477,
+          "startFrame": 129,
+          "endFrame": 134
+        },
+        {
+          "word": "from",
+          "startSec": 4.512,
+          "endSec": 4.616,
+          "startFrame": 135,
+          "endFrame": 138
+        },
+        {
+          "word": "Claude",
+          "startSec": 4.675,
+          "endSec": 4.953,
+          "startFrame": 140,
+          "endFrame": 149
+        },
+        {
+          "word": "Code",
+          "startSec": 4.988,
+          "endSec": 5.348,
+          "startFrame": 150,
+          "endFrame": 160
+        },
+        {
+          "word": "to",
+          "startSec": 5.429,
+          "endSec": 5.545,
+          "startFrame": 163,
+          "endFrame": 166
+        },
+        {
+          "word": "Codex",
+          "startSec": 5.615,
+          "endSec": 6.021,
+          "startFrame": 168,
+          "endFrame": 181
+        },
+        {
+          "word": "to",
+          "startSec": 6.079,
+          "endSec": 6.137,
+          "startFrame": 182,
+          "endFrame": 184
+        },
+        {
+          "word": "Antigravity,",
+          "startSec": 6.195,
+          "endSec": 7.089,
+          "startFrame": 186,
+          "endFrame": 213
+        },
+        {
+          "word": "and",
+          "startSec": 7.368,
+          "endSec": 7.519,
+          "startFrame": 221,
+          "endFrame": 226
+        },
+        {
+          "word": "half",
+          "startSec": 7.6,
+          "endSec": 7.751,
+          "startFrame": 228,
+          "endFrame": 233
+        },
+        {
+          "word": "your",
+          "startSec": 7.786,
+          "endSec": 7.89,
+          "startFrame": 234,
+          "endFrame": 237
+        },
+        {
+          "word": "project",
+          "startSec": 7.925,
+          "endSec": 8.274,
+          "startFrame": 238,
+          "endFrame": 248
+        },
+        {
+          "word": "setup",
+          "startSec": 8.308,
+          "endSec": 8.599,
+          "startFrame": 249,
+          "endFrame": 258
+        },
+        {
+          "word": "gets",
+          "startSec": 8.668,
+          "endSec": 8.831,
+          "startFrame": 260,
+          "endFrame": 265
+        },
+        {
+          "word": "left",
+          "startSec": 8.877,
+          "endSec": 9.028,
+          "startFrame": 266,
+          "endFrame": 271
+        },
+        {
+          "word": "behind",
+          "startSec": 9.063,
+          "endSec": 9.4,
+          "startFrame": 272,
+          "endFrame": 282
+        },
+        {
+          "word": "in",
+          "startSec": 9.458,
+          "endSec": 9.516,
+          "startFrame": 284,
+          "endFrame": 285
+        },
+        {
+          "word": "the",
+          "startSec": 9.551,
+          "endSec": 9.62,
+          "startFrame": 287,
+          "endFrame": 289
+        },
+        {
+          "word": "old",
+          "startSec": 9.667,
+          "endSec": 9.806,
+          "startFrame": 290,
+          "endFrame": 294
+        },
+        {
+          "word": "tool.",
+          "startSec": 9.841,
+          "endSec": 10.317,
+          "startFrame": 295,
+          "endFrame": 310
+        },
+        {
+          "word": "API",
+          "startSec": 11.037,
+          "endSec": 11.479,
+          "startFrame": 331,
+          "endFrame": 344
+        },
+        {
+          "word": "keys",
+          "startSec": 11.56,
+          "endSec": 11.85,
+          "startFrame": 347,
+          "endFrame": 356
+        },
+        {
+          "word": "are",
+          "startSec": 11.897,
+          "endSec": 12.001,
+          "startFrame": 357,
+          "endFrame": 360
+        },
+        {
+          "word": "scattered",
+          "startSec": 12.036,
+          "endSec": 12.431,
+          "startFrame": 361,
+          "endFrame": 373
+        },
+        {
+          "word": "across",
+          "startSec": 12.465,
+          "endSec": 12.802,
+          "startFrame": 374,
+          "endFrame": 384
+        },
+        {
+          "word": "local",
+          "startSec": 12.872,
+          "endSec": 13.116,
+          "startFrame": 386,
+          "endFrame": 393
+        },
+        {
+          "word": "env",
+          "startSec": 13.185,
+          "endSec": 13.371,
+          "startFrame": 396,
+          "endFrame": 401
+        },
+        {
+          "word": "files,",
+          "startSec": 13.487,
+          "endSec": 14.137,
+          "startFrame": 405,
+          "endFrame": 424
+        },
+        {
+          "word": "project",
+          "startSec": 14.346,
+          "endSec": 14.695,
+          "startFrame": 430,
+          "endFrame": 441
+        },
+        {
+          "word": "decisions",
+          "startSec": 14.718,
+          "endSec": 15.159,
+          "startFrame": 442,
+          "endFrame": 455
+        },
+        {
+          "word": "are",
+          "startSec": 15.194,
+          "endSec": 15.298,
+          "startFrame": 456,
+          "endFrame": 459
+        },
+        {
+          "word": "buried",
+          "startSec": 15.333,
+          "endSec": 15.635,
+          "startFrame": 460,
+          "endFrame": 469
+        },
+        {
+          "word": "in",
+          "startSec": 15.67,
+          "endSec": 15.728,
+          "startFrame": 470,
+          "endFrame": 472
+        },
+        {
+          "word": "old",
+          "startSec": 15.798,
+          "endSec": 15.937,
+          "startFrame": 474,
+          "endFrame": 478
+        },
+        {
+          "word": "chat",
+          "startSec": 15.983,
+          "endSec": 16.204,
+          "startFrame": 479,
+          "endFrame": 486
+        },
+        {
+          "word": "threads,",
+          "startSec": 16.239,
+          "endSec": 16.866,
+          "startFrame": 487,
+          "endFrame": 506
+        },
+        {
+          "word": "and",
+          "startSec": 17.04,
+          "endSec": 17.237,
+          "startFrame": 511,
+          "endFrame": 517
+        },
+        {
+          "word": "every",
+          "startSec": 17.353,
+          "endSec": 17.609,
+          "startFrame": 521,
+          "endFrame": 528
+        },
+        {
+          "word": "new",
+          "startSec": 17.655,
+          "endSec": 17.736,
+          "startFrame": 530,
+          "endFrame": 532
+        },
+        {
+          "word": "harness",
+          "startSec": 17.783,
+          "endSec": 18.108,
+          "startFrame": 533,
+          "endFrame": 543
+        },
+        {
+          "word": "boots",
+          "startSec": 18.166,
+          "endSec": 18.398,
+          "startFrame": 545,
+          "endFrame": 552
+        },
+        {
+          "word": "up",
+          "startSec": 18.468,
+          "endSec": 18.596,
+          "startFrame": 554,
+          "endFrame": 558
+        },
+        {
+          "word": "completely",
+          "startSec": 18.677,
+          "endSec": 19.164,
+          "startFrame": 560,
+          "endFrame": 575
+        },
+        {
+          "word": "cold.",
+          "startSec": 19.211,
+          "endSec": 19.757,
+          "startFrame": 576,
+          "endFrame": 593
+        }
+      ]
+    },
+    {
+      "id": "oh-02-durable-layer",
+      "title": "What Should Outlive the Harness",
+      "narration": "The harness is just the robot. Declare pulls out everything that should outlive it and keeps it in one place for the project.\n\nYour living knowledge and rules, your open issues, your host-scoped secrets, and your agent roles all stay put, no matter what runs underneath.",
+      "paragraphs": [
+        "The harness is just the robot. Declare pulls out everything that should outlive it and keeps it in one place for the project.",
+        "Your living knowledge and rules, your open issues, your host-scoped secrets, and your agent roles all stay put, no matter what runs underneath."
+      ],
+      "paragraphStartsSec": [
+        0.38,
+        7.555
+      ],
+      "audio": "audio/oh-02-durable-layer.mp3",
+      "leadInSec": 0.38,
+      "leadInFrames": 11,
+      "speechSec": 16.218,
+      "durationFrames": 530,
+      "durationSec": 17.667,
+      "words": [
+        {
+          "word": "The",
+          "startSec": 0.403,
+          "endSec": 0.519,
+          "startFrame": 12,
+          "endFrame": 16
+        },
+        {
+          "word": "harness",
+          "startSec": 0.566,
+          "endSec": 0.844,
+          "startFrame": 17,
+          "endFrame": 25
+        },
+        {
+          "word": "is",
+          "startSec": 0.891,
+          "endSec": 0.96,
+          "startFrame": 27,
+          "endFrame": 29
+        },
+        {
+          "word": "just",
+          "startSec": 1.019,
+          "endSec": 1.204,
+          "startFrame": 31,
+          "endFrame": 36
+        },
+        {
+          "word": "the",
+          "startSec": 1.239,
+          "endSec": 1.309,
+          "startFrame": 37,
+          "endFrame": 39
+        },
+        {
+          "word": "robot.",
+          "startSec": 1.355,
+          "endSec": 1.947,
+          "startFrame": 41,
+          "endFrame": 58
+        },
+        {
+          "word": "Declare",
+          "startSec": 2.551,
+          "endSec": 2.899,
+          "startFrame": 77,
+          "endFrame": 87
+        },
+        {
+          "word": "pulls",
+          "startSec": 2.934,
+          "endSec": 3.155,
+          "startFrame": 88,
+          "endFrame": 95
+        },
+        {
+          "word": "out",
+          "startSec": 3.201,
+          "endSec": 3.317,
+          "startFrame": 96,
+          "endFrame": 100
+        },
+        {
+          "word": "everything",
+          "startSec": 3.399,
+          "endSec": 3.805,
+          "startFrame": 102,
+          "endFrame": 114
+        },
+        {
+          "word": "that",
+          "startSec": 3.84,
+          "endSec": 3.944,
+          "startFrame": 115,
+          "endFrame": 118
+        },
+        {
+          "word": "should",
+          "startSec": 3.979,
+          "endSec": 4.13,
+          "startFrame": 119,
+          "endFrame": 124
+        },
+        {
+          "word": "outlive",
+          "startSec": 4.165,
+          "endSec": 4.478,
+          "startFrame": 125,
+          "endFrame": 134
+        },
+        {
+          "word": "it",
+          "startSec": 4.525,
+          "endSec": 4.652,
+          "startFrame": 136,
+          "endFrame": 140
+        },
+        {
+          "word": "and",
+          "startSec": 4.722,
+          "endSec": 4.885,
+          "startFrame": 142,
+          "endFrame": 147
+        },
+        {
+          "word": "keeps",
+          "startSec": 4.954,
+          "endSec": 5.198,
+          "startFrame": 149,
+          "endFrame": 156
+        },
+        {
+          "word": "it",
+          "startSec": 5.245,
+          "endSec": 5.314,
+          "startFrame": 157,
+          "endFrame": 159
+        },
+        {
+          "word": "in",
+          "startSec": 5.349,
+          "endSec": 5.407,
+          "startFrame": 160,
+          "endFrame": 162
+        },
+        {
+          "word": "one",
+          "startSec": 5.488,
+          "endSec": 5.628,
+          "startFrame": 165,
+          "endFrame": 169
+        },
+        {
+          "word": "place",
+          "startSec": 5.674,
+          "endSec": 5.918,
+          "startFrame": 170,
+          "endFrame": 178
+        },
+        {
+          "word": "for",
+          "startSec": 5.941,
+          "endSec": 6.034,
+          "startFrame": 178,
+          "endFrame": 181
+        },
+        {
+          "word": "the",
+          "startSec": 6.057,
+          "endSec": 6.127,
+          "startFrame": 182,
+          "endFrame": 184
+        },
+        {
+          "word": "project.",
+          "startSec": 6.15,
+          "endSec": 6.858,
+          "startFrame": 185,
+          "endFrame": 206
+        },
+        {
+          "word": "Your",
+          "startSec": 7.578,
+          "endSec": 7.752,
+          "startFrame": 227,
+          "endFrame": 233
+        },
+        {
+          "word": "living",
+          "startSec": 7.81,
+          "endSec": 8.054,
+          "startFrame": 234,
+          "endFrame": 242
+        },
+        {
+          "word": "knowledge",
+          "startSec": 8.089,
+          "endSec": 8.495,
+          "startFrame": 243,
+          "endFrame": 255
+        },
+        {
+          "word": "and",
+          "startSec": 8.53,
+          "endSec": 8.6,
+          "startFrame": 256,
+          "endFrame": 258
+        },
+        {
+          "word": "rules,",
+          "startSec": 8.658,
+          "endSec": 9.296,
+          "startFrame": 260,
+          "endFrame": 279
+        },
+        {
+          "word": "your",
+          "startSec": 9.389,
+          "endSec": 9.54,
+          "startFrame": 282,
+          "endFrame": 286
+        },
+        {
+          "word": "open",
+          "startSec": 9.587,
+          "endSec": 9.819,
+          "startFrame": 288,
+          "endFrame": 295
+        },
+        {
+          "word": "issues,",
+          "startSec": 9.865,
+          "endSec": 10.574,
+          "startFrame": 296,
+          "endFrame": 317
+        },
+        {
+          "word": "your",
+          "startSec": 10.748,
+          "endSec": 10.899,
+          "startFrame": 322,
+          "endFrame": 327
+        },
+        {
+          "word": "host-scoped",
+          "startSec": 10.957,
+          "endSec": 11.514,
+          "startFrame": 329,
+          "endFrame": 345
+        },
+        {
+          "word": "secrets,",
+          "startSec": 11.56,
+          "endSec": 12.211,
+          "startFrame": 347,
+          "endFrame": 366
+        },
+        {
+          "word": "and",
+          "startSec": 12.234,
+          "endSec": 12.385,
+          "startFrame": 367,
+          "endFrame": 372
+        },
+        {
+          "word": "your",
+          "startSec": 12.431,
+          "endSec": 12.536,
+          "startFrame": 373,
+          "endFrame": 376
+        },
+        {
+          "word": "agent",
+          "startSec": 12.582,
+          "endSec": 12.861,
+          "startFrame": 377,
+          "endFrame": 386
+        },
+        {
+          "word": "roles",
+          "startSec": 12.896,
+          "endSec": 13.174,
+          "startFrame": 387,
+          "endFrame": 395
+        },
+        {
+          "word": "all",
+          "startSec": 13.255,
+          "endSec": 13.406,
+          "startFrame": 398,
+          "endFrame": 402
+        },
+        {
+          "word": "stay",
+          "startSec": 13.453,
+          "endSec": 13.65,
+          "startFrame": 404,
+          "endFrame": 410
+        },
+        {
+          "word": "put,",
+          "startSec": 13.708,
+          "endSec": 14.161,
+          "startFrame": 411,
+          "endFrame": 425
+        },
+        {
+          "word": "no",
+          "startSec": 14.974,
+          "endSec": 15.078,
+          "startFrame": 449,
+          "endFrame": 452
+        },
+        {
+          "word": "matter",
+          "startSec": 15.125,
+          "endSec": 15.322,
+          "startFrame": 454,
+          "endFrame": 460
+        },
+        {
+          "word": "what",
+          "startSec": 15.369,
+          "endSec": 15.519,
+          "startFrame": 461,
+          "endFrame": 466
+        },
+        {
+          "word": "runs",
+          "startSec": 15.566,
+          "endSec": 15.786,
+          "startFrame": 467,
+          "endFrame": 474
+        },
+        {
+          "word": "underneath.",
+          "startSec": 15.833,
+          "endSec": 16.518,
+          "startFrame": 475,
+          "endFrame": 496
+        }
+      ]
+    },
+    {
+      "id": "oh-03-identities",
+      "title": "Clothes for the Robot",
+      "narration": "Think of each project agent as a role, like clothes you put on the robot. Claire, or Bob from marketing, each owns a handle, a chat thread, open issues, and vault permissions.\n\nWhichever harness steps into those clothes takes over the role, and every action stamps which harness and model actually wore it.",
+      "paragraphs": [
+        "Think of each project agent as a role, like clothes you put on the robot. Claire, or Bob from marketing, each owns a handle, a chat thread, open issues, and vault permissions.",
+        "Whichever harness steps into those clothes takes over the role, and every action stamps which harness and model actually wore it."
+      ],
+      "paragraphStartsSec": [
+        0.38,
+        12.315
+      ],
+      "audio": "audio/oh-03-identities.mp3",
+      "leadInSec": 0.38,
+      "leadInFrames": 11,
+      "speechSec": 18.598,
+      "durationFrames": 601,
+      "durationSec": 20.033,
+      "words": [
+        {
+          "word": "Think",
+          "startSec": 0.403,
+          "endSec": 0.589,
+          "startFrame": 12,
+          "endFrame": 18
+        },
+        {
+          "word": "of",
+          "startSec": 0.635,
+          "endSec": 0.685,
+          "startFrame": 19,
+          "endFrame": 21
+        },
+        {
+          "word": "each",
+          "startSec": 0.728,
+          "endSec": 0.868,
+          "startFrame": 22,
+          "endFrame": 26
+        },
+        {
+          "word": "project",
+          "startSec": 0.926,
+          "endSec": 1.297,
+          "startFrame": 28,
+          "endFrame": 39
+        },
+        {
+          "word": "agent",
+          "startSec": 1.344,
+          "endSec": 1.634,
+          "startFrame": 40,
+          "endFrame": 49
+        },
+        {
+          "word": "as",
+          "startSec": 1.669,
+          "endSec": 1.75,
+          "startFrame": 50,
+          "endFrame": 53
+        },
+        {
+          "word": "a",
+          "startSec": 1.808,
+          "endSec": 1.858,
+          "startFrame": 54,
+          "endFrame": 56
+        },
+        {
+          "word": "role,",
+          "startSec": 1.901,
+          "endSec": 2.284,
+          "startFrame": 57,
+          "endFrame": 69
+        },
+        {
+          "word": "like",
+          "startSec": 2.4,
+          "endSec": 2.609,
+          "startFrame": 72,
+          "endFrame": 78
+        },
+        {
+          "word": "clothes",
+          "startSec": 2.644,
+          "endSec": 2.946,
+          "startFrame": 79,
+          "endFrame": 88
+        },
+        {
+          "word": "you",
+          "startSec": 2.981,
+          "endSec": 3.05,
+          "startFrame": 89,
+          "endFrame": 92
+        },
+        {
+          "word": "put",
+          "startSec": 3.108,
+          "endSec": 3.236,
+          "startFrame": 93,
+          "endFrame": 97
+        },
+        {
+          "word": "on",
+          "startSec": 3.271,
+          "endSec": 3.341,
+          "startFrame": 98,
+          "endFrame": 100
+        },
+        {
+          "word": "the",
+          "startSec": 3.375,
+          "endSec": 3.445,
+          "startFrame": 101,
+          "endFrame": 103
+        },
+        {
+          "word": "robot.",
+          "startSec": 3.48,
+          "endSec": 4.118,
+          "startFrame": 104,
+          "endFrame": 124
+        },
+        {
+          "word": "Claire,",
+          "startSec": 4.815,
+          "endSec": 5.268,
+          "startFrame": 144,
+          "endFrame": 158
+        },
+        {
+          "word": "or",
+          "startSec": 5.349,
+          "endSec": 5.512,
+          "startFrame": 160,
+          "endFrame": 165
+        },
+        {
+          "word": "Bob",
+          "startSec": 5.581,
+          "endSec": 5.802,
+          "startFrame": 167,
+          "endFrame": 174
+        },
+        {
+          "word": "from",
+          "startSec": 5.86,
+          "endSec": 5.976,
+          "startFrame": 176,
+          "endFrame": 179
+        },
+        {
+          "word": "marketing,",
+          "startSec": 6.022,
+          "endSec": 6.707,
+          "startFrame": 181,
+          "endFrame": 201
+        },
+        {
+          "word": "each",
+          "startSec": 6.951,
+          "endSec": 7.16,
+          "startFrame": 209,
+          "endFrame": 215
+        },
+        {
+          "word": "owns",
+          "startSec": 7.218,
+          "endSec": 7.404,
+          "startFrame": 217,
+          "endFrame": 222
+        },
+        {
+          "word": "a",
+          "startSec": 7.45,
+          "endSec": 7.5,
+          "startFrame": 224,
+          "endFrame": 225
+        },
+        {
+          "word": "handle,",
+          "startSec": 7.532,
+          "endSec": 8.054,
+          "startFrame": 226,
+          "endFrame": 242
+        },
+        {
+          "word": "a",
+          "startSec": 8.17,
+          "endSec": 8.252,
+          "startFrame": 245,
+          "endFrame": 248
+        },
+        {
+          "word": "chat",
+          "startSec": 8.321,
+          "endSec": 8.542,
+          "startFrame": 250,
+          "endFrame": 256
+        },
+        {
+          "word": "thread,",
+          "startSec": 8.588,
+          "endSec": 9.146,
+          "startFrame": 258,
+          "endFrame": 274
+        },
+        {
+          "word": "open",
+          "startSec": 9.32,
+          "endSec": 9.575,
+          "startFrame": 280,
+          "endFrame": 287
+        },
+        {
+          "word": "issues,",
+          "startSec": 9.633,
+          "endSec": 10.237,
+          "startFrame": 289,
+          "endFrame": 307
+        },
+        {
+          "word": "and",
+          "startSec": 10.26,
+          "endSec": 10.411,
+          "startFrame": 308,
+          "endFrame": 312
+        },
+        {
+          "word": "vault",
+          "startSec": 10.457,
+          "endSec": 10.643,
+          "startFrame": 314,
+          "endFrame": 319
+        },
+        {
+          "word": "permissions.",
+          "startSec": 10.678,
+          "endSec": 11.607,
+          "startFrame": 320,
+          "endFrame": 348
+        },
+        {
+          "word": "Whichever",
+          "startSec": 12.327,
+          "endSec": 12.687,
+          "startFrame": 370,
+          "endFrame": 381
+        },
+        {
+          "word": "harness",
+          "startSec": 12.745,
+          "endSec": 13.058,
+          "startFrame": 382,
+          "endFrame": 392
+        },
+        {
+          "word": "steps",
+          "startSec": 13.081,
+          "endSec": 13.348,
+          "startFrame": 392,
+          "endFrame": 400
+        },
+        {
+          "word": "into",
+          "startSec": 13.383,
+          "endSec": 13.569,
+          "startFrame": 401,
+          "endFrame": 407
+        },
+        {
+          "word": "those",
+          "startSec": 13.639,
+          "endSec": 13.836,
+          "startFrame": 409,
+          "endFrame": 415
+        },
+        {
+          "word": "clothes",
+          "startSec": 13.882,
+          "endSec": 14.219,
+          "startFrame": 416,
+          "endFrame": 427
+        },
+        {
+          "word": "takes",
+          "startSec": 14.254,
+          "endSec": 14.486,
+          "startFrame": 428,
+          "endFrame": 435
+        },
+        {
+          "word": "over",
+          "startSec": 14.533,
+          "endSec": 14.707,
+          "startFrame": 436,
+          "endFrame": 441
+        },
+        {
+          "word": "the",
+          "startSec": 14.753,
+          "endSec": 14.823,
+          "startFrame": 443,
+          "endFrame": 445
+        },
+        {
+          "word": "role,",
+          "startSec": 14.869,
+          "endSec": 15.334,
+          "startFrame": 446,
+          "endFrame": 460
+        },
+        {
+          "word": "and",
+          "startSec": 15.612,
+          "endSec": 15.763,
+          "startFrame": 468,
+          "endFrame": 473
+        },
+        {
+          "word": "every",
+          "startSec": 15.81,
+          "endSec": 15.984,
+          "startFrame": 474,
+          "endFrame": 480
+        },
+        {
+          "word": "action",
+          "startSec": 16.042,
+          "endSec": 16.332,
+          "startFrame": 481,
+          "endFrame": 490
+        },
+        {
+          "word": "stamps",
+          "startSec": 16.39,
+          "endSec": 16.738,
+          "startFrame": 492,
+          "endFrame": 502
+        },
+        {
+          "word": "which",
+          "startSec": 16.773,
+          "endSec": 16.913,
+          "startFrame": 503,
+          "endFrame": 507
+        },
+        {
+          "word": "harness",
+          "startSec": 16.959,
+          "endSec": 17.261,
+          "startFrame": 509,
+          "endFrame": 518
+        },
+        {
+          "word": "and",
+          "startSec": 17.307,
+          "endSec": 17.389,
+          "startFrame": 519,
+          "endFrame": 522
+        },
+        {
+          "word": "model",
+          "startSec": 17.447,
+          "endSec": 17.772,
+          "startFrame": 523,
+          "endFrame": 533
+        },
+        {
+          "word": "actually",
+          "startSec": 17.865,
+          "endSec": 18.294,
+          "startFrame": 536,
+          "endFrame": 549
+        },
+        {
+          "word": "wore",
+          "startSec": 18.341,
+          "endSec": 18.55,
+          "startFrame": 550,
+          "endFrame": 557
+        },
+        {
+          "word": "it.",
+          "startSec": 18.596,
+          "endSec": 18.898,
+          "startFrame": 558,
+          "endFrame": 567
+        }
+      ]
+    },
+    {
+      "id": "oh-04-swap-and-mix",
+      "title": "Swap Robots, Mix Services",
+      "narration": "Want to switch models tomorrow? Unplug Antigravity, drop Claude Code or Codex into the same Claire role, and it inherits the exact same wiki, secrets, and open issues.\n\nOr bring in a specialist agent from another service over MCP for ads or WhatsApp, scoped strictly to the one secret its role needs.",
+      "paragraphs": [
+        "Want to switch models tomorrow? Unplug Antigravity, drop Claude Code or Codex into the same Claire role, and it inherits the exact same wiki, secrets, and open issues.",
+        "Or bring in a specialist agent from another service over MCP for ads or WhatsApp, scoped strictly to the one secret its role needs."
+      ],
+      "paragraphStartsSec": [
+        0.38,
+        12.188
+      ],
+      "audio": "audio/oh-04-swap-and-mix.mp3",
+      "leadInSec": 0.38,
+      "leadInFrames": 11,
+      "speechSec": 19.649,
+      "durationFrames": 633,
+      "durationSec": 21.1,
+      "words": [
+        {
+          "word": "Want",
+          "startSec": 0.42,
+          "endSec": 0.595,
+          "startFrame": 13,
+          "endFrame": 18
+        },
+        {
+          "word": "to",
+          "startSec": 0.618,
+          "endSec": 0.668,
+          "startFrame": 19,
+          "endFrame": 20
+        },
+        {
+          "word": "switch",
+          "startSec": 0.711,
+          "endSec": 0.896,
+          "startFrame": 21,
+          "endFrame": 27
+        },
+        {
+          "word": "models",
+          "startSec": 0.943,
+          "endSec": 1.198,
+          "startFrame": 28,
+          "endFrame": 36
+        },
+        {
+          "word": "tomorrow?",
+          "startSec": 1.245,
+          "endSec": 1.988,
+          "startFrame": 37,
+          "endFrame": 60
+        },
+        {
+          "word": "Unplug",
+          "startSec": 2.499,
+          "endSec": 2.917,
+          "startFrame": 75,
+          "endFrame": 88
+        },
+        {
+          "word": "Antigravity,",
+          "startSec": 2.963,
+          "endSec": 3.799,
+          "startFrame": 89,
+          "endFrame": 114
+        },
+        {
+          "word": "drop",
+          "startSec": 3.88,
+          "endSec": 4.112,
+          "startFrame": 116,
+          "endFrame": 123
+        },
+        {
+          "word": "Claude",
+          "startSec": 4.17,
+          "endSec": 4.426,
+          "startFrame": 125,
+          "endFrame": 133
+        },
+        {
+          "word": "Code",
+          "startSec": 4.461,
+          "endSec": 4.844,
+          "startFrame": 134,
+          "endFrame": 145
+        },
+        {
+          "word": "or",
+          "startSec": 4.867,
+          "endSec": 4.948,
+          "startFrame": 146,
+          "endFrame": 148
+        },
+        {
+          "word": "Codex",
+          "startSec": 5.03,
+          "endSec": 5.494,
+          "startFrame": 151,
+          "endFrame": 165
+        },
+        {
+          "word": "into",
+          "startSec": 5.552,
+          "endSec": 5.691,
+          "startFrame": 167,
+          "endFrame": 171
+        },
+        {
+          "word": "the",
+          "startSec": 5.738,
+          "endSec": 5.807,
+          "startFrame": 172,
+          "endFrame": 174
+        },
+        {
+          "word": "same",
+          "startSec": 5.866,
+          "endSec": 6.144,
+          "startFrame": 176,
+          "endFrame": 184
+        },
+        {
+          "word": "Claire",
+          "startSec": 6.179,
+          "endSec": 6.446,
+          "startFrame": 185,
+          "endFrame": 193
+        },
+        {
+          "word": "role,",
+          "startSec": 6.481,
+          "endSec": 7.038,
+          "startFrame": 194,
+          "endFrame": 211
+        },
+        {
+          "word": "and",
+          "startSec": 7.363,
+          "endSec": 7.537,
+          "startFrame": 221,
+          "endFrame": 226
+        },
+        {
+          "word": "it",
+          "startSec": 7.595,
+          "endSec": 7.665,
+          "startFrame": 228,
+          "endFrame": 230
+        },
+        {
+          "word": "inherits",
+          "startSec": 7.712,
+          "endSec": 8.164,
+          "startFrame": 231,
+          "endFrame": 245
+        },
+        {
+          "word": "the",
+          "startSec": 8.222,
+          "endSec": 8.304,
+          "startFrame": 247,
+          "endFrame": 249
+        },
+        {
+          "word": "exact",
+          "startSec": 8.385,
+          "endSec": 8.814,
+          "startFrame": 252,
+          "endFrame": 264
+        },
+        {
+          "word": "same",
+          "startSec": 8.884,
+          "endSec": 9.186,
+          "startFrame": 267,
+          "endFrame": 276
+        },
+        {
+          "word": "wiki,",
+          "startSec": 9.244,
+          "endSec": 9.813,
+          "startFrame": 277,
+          "endFrame": 294
+        },
+        {
+          "word": "secrets,",
+          "startSec": 9.906,
+          "endSec": 10.382,
+          "startFrame": 297,
+          "endFrame": 311
+        },
+        {
+          "word": "and",
+          "startSec": 10.405,
+          "endSec": 10.51,
+          "startFrame": 312,
+          "endFrame": 315
+        },
+        {
+          "word": "open",
+          "startSec": 10.556,
+          "endSec": 10.753,
+          "startFrame": 317,
+          "endFrame": 323
+        },
+        {
+          "word": "issues.",
+          "startSec": 10.8,
+          "endSec": 11.508,
+          "startFrame": 324,
+          "endFrame": 345
+        },
+        {
+          "word": "Or",
+          "startSec": 12.228,
+          "endSec": 12.391,
+          "startFrame": 367,
+          "endFrame": 372
+        },
+        {
+          "word": "bring",
+          "startSec": 12.461,
+          "endSec": 12.646,
+          "startFrame": 374,
+          "endFrame": 379
+        },
+        {
+          "word": "in",
+          "startSec": 12.693,
+          "endSec": 12.751,
+          "startFrame": 381,
+          "endFrame": 383
+        },
+        {
+          "word": "a",
+          "startSec": 12.797,
+          "endSec": 12.847,
+          "startFrame": 384,
+          "endFrame": 385
+        },
+        {
+          "word": "specialist",
+          "startSec": 12.867,
+          "endSec": 13.378,
+          "startFrame": 386,
+          "endFrame": 401
+        },
+        {
+          "word": "agent",
+          "startSec": 13.424,
+          "endSec": 13.749,
+          "startFrame": 403,
+          "endFrame": 412
+        },
+        {
+          "word": "from",
+          "startSec": 13.784,
+          "endSec": 13.923,
+          "startFrame": 414,
+          "endFrame": 418
+        },
+        {
+          "word": "another",
+          "startSec": 13.97,
+          "endSec": 14.249,
+          "startFrame": 419,
+          "endFrame": 427
+        },
+        {
+          "word": "service",
+          "startSec": 14.307,
+          "endSec": 14.678,
+          "startFrame": 429,
+          "endFrame": 440
+        },
+        {
+          "word": "over",
+          "startSec": 14.725,
+          "endSec": 14.934,
+          "startFrame": 442,
+          "endFrame": 448
+        },
+        {
+          "word": "MCP",
+          "startSec": 15.003,
+          "endSec": 15.421,
+          "startFrame": 450,
+          "endFrame": 463
+        },
+        {
+          "word": "for",
+          "startSec": 15.572,
+          "endSec": 15.688,
+          "startFrame": 467,
+          "endFrame": 471
+        },
+        {
+          "word": "ads",
+          "startSec": 15.758,
+          "endSec": 16.048,
+          "startFrame": 473,
+          "endFrame": 481
+        },
+        {
+          "word": "or",
+          "startSec": 16.083,
+          "endSec": 16.153,
+          "startFrame": 482,
+          "endFrame": 485
+        },
+        {
+          "word": "WhatsApp,",
+          "startSec": 16.199,
+          "endSec": 16.884,
+          "startFrame": 486,
+          "endFrame": 507
+        },
+        {
+          "word": "scoped",
+          "startSec": 17.093,
+          "endSec": 17.43,
+          "startFrame": 513,
+          "endFrame": 523
+        },
+        {
+          "word": "strictly",
+          "startSec": 17.476,
+          "endSec": 17.882,
+          "startFrame": 524,
+          "endFrame": 536
+        },
+        {
+          "word": "to",
+          "startSec": 17.952,
+          "endSec": 18.01,
+          "startFrame": 539,
+          "endFrame": 540
+        },
+        {
+          "word": "the",
+          "startSec": 18.068,
+          "endSec": 18.138,
+          "startFrame": 542,
+          "endFrame": 544
+        },
+        {
+          "word": "one",
+          "startSec": 18.219,
+          "endSec": 18.451,
+          "startFrame": 547,
+          "endFrame": 554
+        },
+        {
+          "word": "secret",
+          "startSec": 18.521,
+          "endSec": 18.916,
+          "startFrame": 556,
+          "endFrame": 567
+        },
+        {
+          "word": "its",
+          "startSec": 18.962,
+          "endSec": 19.09,
+          "startFrame": 569,
+          "endFrame": 573
+        },
+        {
+          "word": "role",
+          "startSec": 19.125,
+          "endSec": 19.322,
+          "startFrame": 574,
+          "endFrame": 580
+        },
+        {
+          "word": "needs.",
+          "startSec": 19.345,
+          "endSec": 19.949,
+          "startFrame": 580,
+          "endFrame": 598
+        }
+      ]
+    },
+    {
+      "id": "oh-05-own-the-state",
+      "title": "Own the State",
+      "narration": "Harnesses and models will keep changing faster than your product.\n\nKeep the knowledge, secrets, issues, and roles in one open place, and let any robot step into the clothes.",
+      "paragraphs": [
+        "Harnesses and models will keep changing faster than your product.",
+        "Keep the knowledge, secrets, issues, and roles in one open place, and let any robot step into the clothes."
+      ],
+      "paragraphStartsSec": [
+        0.38,
+        4.195
+      ],
+      "audio": "audio/oh-05-own-the-state.mp3",
+      "leadInSec": 0.38,
+      "leadInFrames": 11,
+      "speechSec": 9.478,
+      "durationFrames": 334,
+      "durationSec": 11.133,
+      "words": [
+        {
+          "word": "Harnesses",
+          "startSec": 0.392,
+          "endSec": 0.868,
+          "startFrame": 12,
+          "endFrame": 26
+        },
+        {
+          "word": "and",
+          "startSec": 0.914,
+          "endSec": 0.995,
+          "startFrame": 27,
+          "endFrame": 30
+        },
+        {
+          "word": "models",
+          "startSec": 1.053,
+          "endSec": 1.39,
+          "startFrame": 32,
+          "endFrame": 42
+        },
+        {
+          "word": "will",
+          "startSec": 1.437,
+          "endSec": 1.553,
+          "startFrame": 43,
+          "endFrame": 47
+        },
+        {
+          "word": "keep",
+          "startSec": 1.599,
+          "endSec": 1.75,
+          "startFrame": 48,
+          "endFrame": 53
+        },
+        {
+          "word": "changing",
+          "startSec": 1.808,
+          "endSec": 2.145,
+          "startFrame": 54,
+          "endFrame": 64
+        },
+        {
+          "word": "faster",
+          "startSec": 2.214,
+          "endSec": 2.539,
+          "startFrame": 66,
+          "endFrame": 76
+        },
+        {
+          "word": "than",
+          "startSec": 2.586,
+          "endSec": 2.69,
+          "startFrame": 78,
+          "endFrame": 81
+        },
+        {
+          "word": "your",
+          "startSec": 2.725,
+          "endSec": 2.83,
+          "startFrame": 82,
+          "endFrame": 85
+        },
+        {
+          "word": "product.",
+          "startSec": 2.853,
+          "endSec": 3.515,
+          "startFrame": 86,
+          "endFrame": 105
+        },
+        {
+          "word": "Keep",
+          "startSec": 4.235,
+          "endSec": 4.421,
+          "startFrame": 127,
+          "endFrame": 133
+        },
+        {
+          "word": "the",
+          "startSec": 4.468,
+          "endSec": 4.537,
+          "startFrame": 134,
+          "endFrame": 136
+        },
+        {
+          "word": "knowledge,",
+          "startSec": 4.572,
+          "endSec": 5.06,
+          "startFrame": 137,
+          "endFrame": 152
+        },
+        {
+          "word": "secrets,",
+          "startSec": 5.095,
+          "endSec": 5.617,
+          "startFrame": 153,
+          "endFrame": 169
+        },
+        {
+          "word": "issues,",
+          "startSec": 5.663,
+          "endSec": 6.093,
+          "startFrame": 170,
+          "endFrame": 183
+        },
+        {
+          "word": "and",
+          "startSec": 6.116,
+          "endSec": 6.198,
+          "startFrame": 183,
+          "endFrame": 186
+        },
+        {
+          "word": "roles",
+          "startSec": 6.256,
+          "endSec": 6.557,
+          "startFrame": 188,
+          "endFrame": 197
+        },
+        {
+          "word": "in",
+          "startSec": 6.604,
+          "endSec": 6.674,
+          "startFrame": 198,
+          "endFrame": 200
+        },
+        {
+          "word": "one",
+          "startSec": 6.755,
+          "endSec": 6.929,
+          "startFrame": 203,
+          "endFrame": 208
+        },
+        {
+          "word": "open",
+          "startSec": 6.987,
+          "endSec": 7.231,
+          "startFrame": 210,
+          "endFrame": 217
+        },
+        {
+          "word": "place,",
+          "startSec": 7.289,
+          "endSec": 7.742,
+          "startFrame": 219,
+          "endFrame": 232
+        },
+        {
+          "word": "and",
+          "startSec": 7.776,
+          "endSec": 7.927,
+          "startFrame": 233,
+          "endFrame": 238
+        },
+        {
+          "word": "let",
+          "startSec": 7.985,
+          "endSec": 8.125,
+          "startFrame": 240,
+          "endFrame": 244
+        },
+        {
+          "word": "any",
+          "startSec": 8.171,
+          "endSec": 8.334,
+          "startFrame": 245,
+          "endFrame": 250
+        },
+        {
+          "word": "robot",
+          "startSec": 8.392,
+          "endSec": 8.705,
+          "startFrame": 252,
+          "endFrame": 261
+        },
+        {
+          "word": "step",
+          "startSec": 8.763,
+          "endSec": 8.961,
+          "startFrame": 263,
+          "endFrame": 269
+        },
+        {
+          "word": "into",
+          "startSec": 9.007,
+          "endSec": 9.17,
+          "startFrame": 270,
+          "endFrame": 275
+        },
+        {
+          "word": "the",
+          "startSec": 9.228,
+          "endSec": 9.297,
+          "startFrame": 277,
+          "endFrame": 279
+        },
+        {
+          "word": "clothes.",
+          "startSec": 9.321,
+          "endSec": 9.785,
+          "startFrame": 280,
+          "endFrame": 294
+        }
+      ]
+    }
+  ]
+}

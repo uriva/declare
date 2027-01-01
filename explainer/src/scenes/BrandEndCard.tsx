@@ -8,7 +8,9 @@ import {
 } from "remotion";
 import { CALM_SHARP, FONTS, useExplainerTheme } from "../theme";
 
-export const BrandEndCard: React.FC = () => {
+export const BrandEndCard: React.FC<{ tagline?: string }> = ({
+  tagline = "WIKI  ·  ISSUES  ·  PROACTIVE AGENTS",
+}) => {
   const c = useExplainerTheme();
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -189,7 +191,7 @@ export const BrandEndCard: React.FC = () => {
             opacity: taglineOp,
           }}
         >
-          WIKI  ·  ISSUES  ·  PROACTIVE AGENTS
+          {tagline}
         </div>
       </div>
     </AbsoluteFill>

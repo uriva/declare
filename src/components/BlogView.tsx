@@ -9,6 +9,7 @@ import {
 } from "../lib/urls";
 import { AgentPromptBox } from "./AgentPromptBox";
 import { From26AgentChatsPost } from "./blog/From26AgentChatsPost";
+import { WhatShouldOutliveYourHarnessPost } from "./blog/WhatShouldOutliveYourHarnessPost";
 import { WhyIStoppedPost } from "./blog/WhyIStoppedPost";
 
 interface BlogViewProps {
@@ -24,6 +25,8 @@ interface BlogViewProps {
 
 const renderPostBody = (slug: string, theme: "light" | "dark") => {
   switch (slug) {
+    case "what-should-outlive-your-ai-harness":
+      return <WhatShouldOutliveYourHarnessPost theme={theme} />;
     case "from-26-agent-chats-to-declarative-control":
       return <From26AgentChatsPost theme={theme} />;
     case "why-i-stopped-managing-agent-chat-threads":

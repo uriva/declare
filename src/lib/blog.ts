@@ -8,6 +8,14 @@ export interface BlogPostMeta {
 
 export const BLOG_POSTS: readonly BlogPostMeta[] = [
   {
+    slug: "what-should-outlive-your-ai-harness",
+    title: "What should outlive your AI harness",
+    description:
+      "Harnesses and models keep changing. Keeping knowledge, secrets, issues, and agent roles in one place turns every harness into a replaceable robot.",
+    readTime: "3 min read",
+    datePublished: "2027-01-01",
+  },
+  {
     slug: "from-26-agent-chats-to-declarative-control",
     title: "Scaling from 26 agent chats to a declarative control plane",
     description:

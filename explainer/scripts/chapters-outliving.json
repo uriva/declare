@@ -1,0 +1,94 @@
+{
+  "fps": 30,
+  "transitionFrames": 10,
+  "endCardTransitionFrames": 12,
+  "endCardFrames": 84,
+  "paragraphGapSec": 0.72,
+  "chapterGapSec": 1.1,
+  "voice": {
+    "model": "fal-ai/elevenlabs/tts/turbo-v2.5",
+    "voice": "Jessica",
+    "stability": 0.44,
+    "similarity_boost": 0.78,
+    "speed": 1.0
+  },
+  "music": {
+    "model": "fal-ai/elevenlabs/music",
+    "music_length_ms": 140000,
+    "prompt": "Instrumental only, no vocals, no lyrics, no heavy drums. Calm, warm, unhurried modern acoustic-electronic tech explainer background groove in a warm major key at 92 BPM. Soft felt piano, gentle plucked acoustic guitar, warm Rhodes chords, very light brushed pulse. Thoughtful, clear, minimalist editorial atmosphere with plenty of open midrange space for calm voiceover narration."
+  },
+  "sfx": [
+    {
+      "id": "tick",
+      "duration_seconds": 0.5,
+      "prompt": "Single crisp soft minimalist wooden marimba UI tick, clean studio sound, very short, subtle and warm"
+    },
+    {
+      "id": "confirm",
+      "duration_seconds": 0.8,
+      "prompt": "Gentle warm two-note ascending soft marimba and glass harmonic confirmation chime, subtle clean minimalist UI feedback"
+    },
+    {
+      "id": "alert",
+      "duration_seconds": 0.6,
+      "prompt": "Soft muted low double wooden tap notification sound, clean subtle UI alert, not harsh or jarring"
+    },
+    {
+      "id": "whoosh",
+      "duration_seconds": 0.6,
+      "prompt": "Soft clean airy minimalist swoosh transition sound, subtle paper-air breeze, gentle and polished"
+    }
+  ],
+  "chapters": [
+    {
+      "id": "oh-01-churn",
+      "title": "Harnesses Come and Go",
+      "leadInSec": 0.35,
+      "tailSec": 0.72,
+      "paragraphs": [
+        "Every few months, a better coding harness or model shows up. You move from Claude Code to Codex to Antigravity, and half your project setup gets left behind in the old tool.",
+        "API keys are scattered across local env files, project decisions are buried in old chat threads, and every new harness boots up completely cold."
+      ]
+    },
+    {
+      "id": "oh-02-durable-layer",
+      "title": "What Should Outlive the Harness",
+      "leadInSec": 0.38,
+      "tailSec": 0.72,
+      "paragraphs": [
+        "The harness is just the robot. Declare pulls out everything that should outlive it and keeps it in one place for the project.",
+        "Your living knowledge and rules, your open issues, your host-scoped secrets, and your agent roles all stay put, no matter what runs underneath."
+      ]
+    },
+    {
+      "id": "oh-03-identities",
+      "title": "Clothes for the Robot",
+      "leadInSec": 0.38,
+      "tailSec": 0.72,
+      "paragraphs": [
+        "Think of each project agent as a role, like clothes you put on the robot. Claire, or Bob from marketing, each owns a handle, a chat thread, open issues, and vault permissions.",
+        "Whichever harness steps into those clothes takes over the role, and every action stamps which harness and model actually wore it."
+      ]
+    },
+    {
+      "id": "oh-04-swap-and-mix",
+      "title": "Swap Robots, Mix Services",
+      "leadInSec": 0.38,
+      "tailSec": 0.72,
+      "paragraphs": [
+        "Want to switch models tomorrow? Unplug Antigravity, drop Claude Code or Codex into the same Claire role, and it inherits the exact same wiki, secrets, and open issues.",
+        "Or bring in a specialist agent from another service over MCP for ads or WhatsApp, scoped strictly to the one secret its role needs."
+      ]
+    },
+    {
+      "id": "oh-05-own-the-state",
+      "title": "Own the State",
+      "leadInSec": 0.38,
+      "tailSec": 0.85,
+      "paragraphs": [
+        "Harnesses and models will keep changing faster than your product.",
+        "Keep the knowledge, secrets, issues, and roles in one open place, and let any robot step into the clothes."
+      ]
+    }
+  ]
+}

@@ -6,7 +6,18 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(ROOT, "..");
-const TIMING = JSON.parse(fs.readFileSync(path.join(ROOT, "src", "timing.json"), "utf8"));
+const videoArg =
+  process.argv.find((a) => a.startsWith("--video="))?.slice("--video=".length) ?? "main";
+const TIMING = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      ROOT,
+      "src",
+      videoArg === "outliving" ? "timing-outliving.json" : "timing.json",
+    ),
+    "utf8",
+  ),
+);
 
 const BROWSER_CANDIDATES = [
   process.env.REMOTION_BROWSER_EXECUTABLE,
@@ -28,22 +39,40 @@ const syncPublic = process.argv.includes("--sync-public");
 const themeArg =
   process.argv.find((a) => a.startsWith("--theme="))?.slice("--theme=".length) ?? "both";
 
-const TARGETS = {
-  dark: {
-    mode: "dark",
-    composition: "DeclareExplainer",
-    mp4Name: "declare-explainer.mp4",
-    posterName: "declare-explainer-poster.jpg",
-    stillsSubdir: "dark",
-  },
-  light: {
-    mode: "light",
-    composition: "DeclareExplainerLight",
-    mp4Name: "declare-explainer-light.mp4",
-    posterName: "declare-explainer-light-poster.jpg",
-    stillsSubdir: "light",
-  },
-};
+const TARGETS =
+  videoArg === "outliving"
+    ? {
+        dark: {
+          mode: "dark",
+          composition: "OutlivingExplainer",
+          mp4Name: "declare-outliving-harnesses-explainer.mp4",
+          posterName: "declare-outliving-harnesses-explainer-poster.jpg",
+          stillsSubdir: "outliving-dark",
+        },
+        light: {
+          mode: "light",
+          composition: "OutlivingExplainerLight",
+          mp4Name: "declare-outliving-harnesses-explainer-light.mp4",
+          posterName: "declare-outliving-harnesses-explainer-light-poster.jpg",
+          stillsSubdir: "outliving-light",
+        },
+      }
+    : {
+        dark: {
+          mode: "dark",
+          composition: "DeclareExplainer",
+          mp4Name: "declare-explainer.mp4",
+          posterName: "declare-explainer-poster.jpg",
+          stillsSubdir: "dark",
+        },
+        light: {
+          mode: "light",
+          composition: "DeclareExplainerLight",
+          mp4Name: "declare-explainer-light.mp4",
+          posterName: "declare-explainer-light-poster.jpg",
+          stillsSubdir: "light",
+        },
+      };
 
 const selectedTargets =
   themeArg === "dark"

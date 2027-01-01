@@ -297,13 +297,16 @@ describe("public/robots.txt and public/sitemap.xml", () => {
     expect(sitemapXml).toContain("<loc>https://declare.uriv.me/how-it-works</loc>");
     expect(sitemapXml).toContain("<loc>https://declare.uriv.me/blog</loc>");
     expect(sitemapXml).toContain(
+      "<loc>https://declare.uriv.me/blog/what-should-outlive-your-ai-harness</loc>",
+    );
+    expect(sitemapXml).toContain(
       "<loc>https://declare.uriv.me/blog/from-26-agent-chats-to-declarative-control</loc>",
     );
     expect(sitemapXml).toContain(
       "<loc>https://declare.uriv.me/blog/why-i-stopped-managing-agent-chat-threads</loc>",
     );
     const urlBlocks = [...sitemapXml.matchAll(/<url>[\s\S]*?<\/url>/g)];
-    expect(urlBlocks).toHaveLength(5);
+    expect(urlBlocks).toHaveLength(6);
     for (const [block] of urlBlocks) {
       expect(block).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
     }

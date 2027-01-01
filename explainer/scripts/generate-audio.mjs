@@ -9,10 +9,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const AUDIO_DIR = path.join(ROOT, "public", "audio");
 const PARTS_DIR = path.join(AUDIO_DIR, "_parts");
-const TIMING_PATH = path.join(ROOT, "src", "timing.json");
+const configArg =
+  process.argv.find((a) => a.startsWith("--config="))?.slice("--config=".length) ??
+  "chapters.json";
+const outArg =
+  process.argv.find((a) => a.startsWith("--out="))?.slice("--out=".length) ??
+  "timing.json";
+const TIMING_PATH = path.join(ROOT, "src", outArg);
 fs.mkdirSync(PARTS_DIR, { recursive: true });
 
-const config = JSON.parse(fs.readFileSync(path.join(__dirname, "chapters.json"), "utf8"));
+const config = JSON.parse(fs.readFileSync(path.join(__dirname, configArg), "utf8"));
 const FAL_KEY = process.env.FAL_KEY;
 if (!FAL_KEY) throw new Error("FAL_KEY environment variable is required");
 
