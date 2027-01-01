@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { KnowledgePane } from "../src/components/KnowledgePane";
-import { ProjectSwitcher } from "../src/components/ProjectSwitcher";
+import {
+  filterSwitcherProjects,
+  ProjectSwitcher,
+} from "../src/components/ProjectSwitcher";
 import type { DocVersion, ProjectSummary, SharedFile } from "../src/types";
 
 const NOW = 1_750_000_000_000;
@@ -184,5 +187,49 @@ describe("ProjectSwitcher", () => {
 
     expect(html).toContain("no projects");
     expect(html).toContain("No projects");
+    expect(html).not.toContain('aria-label="Search projects"');
+  });
+
+  it("renders a type-to-search input and filters projects by name, slug, and status", () => {
+    const many = [
+      makeProject({ id: "prj_1", slug: "supergreen", name: "Supergreen" }),
+      makeProject({ id: "prj_2", slug: "find-scene", name: "Find Scene" }),
+      makeProject({ id: "prj_3", slug: "declare", name: "Declare", status: "paused" }),
+    ];
+
+    expect(filterSwitcherProjects(many, "dec").map((p) => p.id)).toEqual(["prj_3"]);
+    expect(filterSwitcherProjects(many, "scene").map((p) => p.id)).toEqual(["prj_2"]);
+    expect(filterSwitcherProjects(many, "paused").map((p) => p.id)).toEqual(["prj_3"]);
+    expect(filterSwitcherProjects(many, "nope")).toEqual([]);
+
+    const filteredHtml = renderToStaticMarkup(
+      <ProjectSwitcher
+        projects={many}
+        selectedId="prj_1"
+        isCrossProjectView={false}
+        initialOpen
+        initialQuery="find"
+        onSelectProject={() => {}}
+        onSelectAllProjects={() => {}}
+      />,
+    );
+    const listboxHtml = filteredHtml.split('role="listbox"')[1] ?? "";
+    expect(listboxHtml).toContain('aria-label="Search projects"');
+    expect(listboxHtml).toContain("Find Scene");
+    expect(listboxHtml).not.toContain("Supergreen");
+    expect(listboxHtml).not.toContain("Declare");
+
+    const emptyMatchHtml = renderToStaticMarkup(
+      <ProjectSwitcher
+        projects={many}
+        selectedId="prj_1"
+        isCrossProjectView={false}
+        initialOpen
+        initialQuery="zzzz"
+        onSelectProject={() => {}}
+        onSelectAllProjects={() => {}}
+      />,
+    );
+    expect(emptyMatchHtml).toContain("No matching projects");
   });
 });
