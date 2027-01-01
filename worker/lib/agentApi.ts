@@ -27,7 +27,9 @@ import type { Env } from "../types";
 import { getVaultKey } from "../types";
 import { captureServerEvent, getSafeExecutionCtx } from "./analytics";
 import {
+  AgentIdentityConflictError,
   ackEventClaim,
+  assertUniqueAgentIdentity,
   checkAgentVaultSecretAccess,
   claimAgentEvents,
   deleteProjectAgentMember,
@@ -37,6 +39,7 @@ import {
   listIssueSubscribedAgents,
   listProjectAgentMembers,
   releaseEventClaim,
+  renameProjectAgentHandle,
   sanitizeAgentMemberHandle,
   subscribeAgentToIssue,
   unsubscribeAgentFromIssue,
@@ -163,6 +166,27 @@ const sanitizeModelName = (raw: unknown): string | null => {
   return trimmed || null;
 };
 
+const sanitizeHarnessName = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase().slice(0, 40);
+  if (!trimmed) return null;
+  if (trimmed === "agy") return "antigravity";
+  return trimmed.replace(/[^a-z0-9._-]+/g, "-") || null;
+};
+
+const formatTurnModelLabel = (
+  harness: string | null,
+  model: string | null,
+): string | null => {
+  if (harness && model) {
+    if (model.toLowerCase().startsWith(`${harness.toLowerCase()} ·`)) {
+      return model.slice(0, 120);
+    }
+    return `${harness} · ${model}`.slice(0, 120);
+  }
+  return model || harness || null;
+};
+
 const parseTimestampInput = (raw: unknown): number | null => {
   if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") {
     return null;
@@ -274,14 +298,27 @@ const resolveExplicitAgentRole = (
 const resolveTurnContext = (
   c: AppContext,
   params?: Record<string, unknown>,
-): { turnId: string | null; model: string | null } => ({
-  turnId: sanitizeTurnId(
-    c.req.header("x-declare-turn-id") ?? params?.turnId,
-  ),
-  model: sanitizeModelName(
+): {
+  turnId: string | null;
+  harness: string | null;
+  rawModel: string | null;
+  model: string | null;
+} => {
+  const harness = sanitizeHarnessName(
+    c.req.header("x-declare-harness") ?? params?.harness,
+  );
+  const rawModel = sanitizeModelName(
     c.req.header("x-declare-model") ?? params?.model,
-  ),
-});
+  );
+  return {
+    turnId: sanitizeTurnId(
+      c.req.header("x-declare-turn-id") ?? params?.turnId,
+    ),
+    harness,
+    rawModel,
+    model: formatTurnModelLabel(harness, rawModel),
+  };
+};
 
 const parseLockIssueNumber = (scope: string | undefined): number | null => {
   if (!scope) return null;
@@ -2017,10 +2054,18 @@ export const registerControlPlaneRoutes = (
       startFromLatest?: boolean;
       pushUrl?: string | null;
       pushSecret?: string | null;
+      createOnly?: boolean;
       createToken?: boolean;
       tokenName?: string;
     };
     try {
+      await assertUniqueAgentIdentity(c.env.DB, {
+        projectId: admin.access.project.id,
+        handle: String(body.handle ?? ""),
+        displayName: body.displayName,
+        actorEmail: c.get("userEmail"),
+        createOnly: Boolean(body.createOnly),
+      });
       const agent = await upsertProjectAgentMember(c.env.DB, {
         projectId: admin.access.project.id,
         handle: String(body.handle ?? ""),
@@ -2055,6 +2100,9 @@ export const registerControlPlaneRoutes = (
         201,
       );
     } catch (err) {
+      if (err instanceof AgentIdentityConflictError) {
+        return c.json({ error: err.message, code: err.code }, 409);
+      }
       return c.json(
         { error: err instanceof Error ? err.message : "Failed to save agent member" },
         400,
@@ -2076,6 +2124,7 @@ export const registerControlPlaneRoutes = (
       );
     }
     const body = (await c.req.json().catch(() => ({}))) as {
+      handle?: string;
       displayName?: string | null;
       bio?: string | null;
       provider?: string | null;
@@ -2094,9 +2143,28 @@ export const registerControlPlaneRoutes = (
       if (!existing) {
         return c.json({ error: "Agent member not found" }, 404);
       }
+      const targetHandle = body.handle?.trim()
+        ? sanitizeAgentMemberHandle(body.handle)
+        : existing.handle;
+      await assertUniqueAgentIdentity(c.env.DB, {
+        projectId: admin.access.project.id,
+        handle: targetHandle,
+        displayName:
+          body.displayName !== undefined ? body.displayName : existing.displayName,
+        actorEmail: c.get("userEmail"),
+        isUpdate: true,
+        excludeHandle: existing.handle,
+      });
+      if (targetHandle !== existing.handle) {
+        await renameProjectAgentHandle(c.env.DB, {
+          projectId: admin.access.project.id,
+          oldHandle: existing.handle,
+          newHandle: targetHandle,
+        });
+      }
       const agent = await upsertProjectAgentMember(c.env.DB, {
         projectId: admin.access.project.id,
-        handle: existing.handle,
+        handle: targetHandle,
         displayName: body.displayName,
         bio: body.bio,
         provider: body.provider,
@@ -2108,6 +2176,9 @@ export const registerControlPlaneRoutes = (
       });
       return c.json({ agent });
     } catch (err) {
+      if (err instanceof AgentIdentityConflictError) {
+        return c.json({ error: err.message, code: err.code }, 409);
+      }
       return c.json(
         { error: err instanceof Error ? err.message : "Failed to update agent member" },
         400,
@@ -2342,6 +2413,16 @@ export const registerControlPlaneRoutes = (
       return c.json({ error: parsed.error }, 400);
     }
 
+    const turnCtx = resolveTurnContext(c);
+    const enrichedMetadata =
+      turnCtx.harness || turnCtx.rawModel
+        ? {
+            ...(parsed.value.metadata ?? {}),
+            ...(turnCtx.harness ? { harness: turnCtx.harness } : {}),
+            ...(turnCtx.rawModel ? { model: turnCtx.rawModel } : {}),
+          }
+        : parsed.value.metadata;
+
     const evt = await appendEvent(c.env.DB, {
       projectId: access.project.id,
       actor: parsed.value.actor,
@@ -2349,7 +2430,7 @@ export const registerControlPlaneRoutes = (
       summary: parsed.value.summary,
       targetType: parsed.value.targetType,
       targetId: parsed.value.targetId,
-      metadata: parsed.value.metadata,
+      metadata: enrichedMetadata,
     });
 
     let wakeEventId: number | null = null;

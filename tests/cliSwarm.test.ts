@@ -7,7 +7,9 @@ import {
   buildExperimentPayload,
   buildHarnessInvocation,
   buildRuntimeTurnEnv,
+  buildTurnHeaders,
   buildWakePrompt,
+  buildWatchAgentSelectionOptions,
   classifyHarnessError,
   collectUnsupportedHarnessFlagWarnings,
   DEFAULT_DECLARE_PUBLIC_URL,
@@ -237,7 +239,7 @@ describe("buildWakePrompt proactive banners, agent handle identity, and runtime 
     expect(cliRefSection).not.toContain("--role worker|verifier|strategist");
   });
 
-  it("sanitizes agent handles, builds smart default agent identities, and injects isolated per-project DECLARE_TOKEN env", () => {
+  it("sanitizes agent handles, builds Claire default identity, selects project agents, and injects isolated env + harness headers", () => {
     expect(sanitizeCliAgentHandle("@My Agent!")).toBe("my-agent");
     expect(sanitizeCliAgentHandle("Uri's Antigravity")).toBe("uri-antigravity");
     expect(sanitizeCliAgentHandle("")).toBe("agent");
@@ -247,25 +249,53 @@ describe("buildWakePrompt proactive banners, agent handle identity, and runtime 
         harness: "agy",
       }),
     ).toEqual({
-      displayName: "Uri's Antigravity",
-      handle: "uri-antigravity",
+      displayName: "Claire",
+      handle: "claire",
     });
     expect(
       buildDefaultAgentIdentity({ email: null, harness: "claude" }),
     ).toEqual({
-      displayName: "Claude",
-      handle: "claude",
+      displayName: "Claire",
+      handle: "claire",
     });
     expect(
       formatExternalAttributionSignature({
-        agentName: "uri-antigravity",
-        displayName: "Uri's Antigravity",
+        harness: "agy",
+        agentName: "claire",
+        displayName: "Claire",
       }),
-    ).toBe("- Uri's Antigravity via declare.uriv.me on behalf of the user");
-    expect(resolveDefaultAgentHandle({ harness: "agy" })).toBe("agy");
+    ).toBe("- antigravity via declare.uriv.me on behalf of the user");
+    expect(
+      formatExternalAttributionSignature({
+        agentName: "bob-marketing",
+        displayName: "Bob from marketing",
+      }),
+    ).toBe("- Bob from marketing via declare.uriv.me on behalf of the user");
+    expect(resolveDefaultAgentHandle({ harness: "agy" })).toBe("claire");
     expect(resolveDefaultAgentHandle({ explicitHandle: "@Muse", harness: "agy" })).toBe("muse");
-    expect(resolveDefaultAgentHandle({ explicitName: "Uri's Antigravity", harness: "agy" })).toBe("uri-antigravity");
-    expect(resolveDefaultAgentHandle({ customCmd: "echo hi" })).toBe("custom");
+    expect(resolveDefaultAgentHandle({ explicitName: "Bob from marketing", harness: "agy" })).toBe("bob-from-marketing");
+    expect(resolveDefaultAgentHandle({ customCmd: "echo hi" })).toBe("claire");
+
+    expect(
+      buildWatchAgentSelectionOptions([
+        [
+          { handle: "bob", displayName: "Bob from marketing" },
+          { handle: "claire", displayName: "Claire" },
+        ],
+        [
+          { handle: "claire", displayName: "Claire" },
+          { handle: "muse", displayName: "Muse" },
+        ],
+        [
+          { handle: "claire", displayName: "Claire" },
+          { handle: "muse", displayName: "Muse" },
+        ],
+      ]),
+    ).toEqual([
+      { handle: "claire", displayName: "Claire", projectCount: 3 },
+      { handle: "muse", displayName: "Muse", projectCount: 2 },
+      { handle: "bob", displayName: "Bob from marketing", projectCount: 1 },
+    ]);
 
     const env = buildRuntimeTurnEnv({
       turnId: "turn_1",
@@ -273,8 +303,8 @@ describe("buildWakePrompt proactive banners, agent handle identity, and runtime 
       token: "dcl_agt_scoped_123",
       projectId: "prj_alpha",
       harness: "agy",
-      model: "gemini-4-neon-high",
-      agentName: "agy",
+      model: "gemini-4-neon-medium",
+      agentName: "claire",
     });
     expect(env).toEqual({
       DECLARE_TURN_ID: "turn_1",
@@ -282,8 +312,13 @@ describe("buildWakePrompt proactive banners, agent handle identity, and runtime 
       DECLARE_TOKEN: "dcl_agt_scoped_123",
       DECLARE_PROJECT: "prj_alpha",
       DECLARE_HARNESS: "agy",
-      DECLARE_MODEL: "gemini-4-neon-high",
-      DECLARE_AGENT: "agy",
+      DECLARE_MODEL: "gemini-4-neon-medium",
+      DECLARE_AGENT: "claire",
+    });
+    expect(buildTurnHeaders(env)).toEqual({
+      "X-Declare-Turn-Id": "turn_1",
+      "X-Declare-Harness": "agy",
+      "X-Declare-Model": "gemini-4-neon-medium",
     });
   });
 

@@ -5448,6 +5448,15 @@ export const App = () => {
             ]);
             flash(`Removed ${formatUserHandle(email)}`);
           }}
+          onUpdateAgent={async (currentHandle, input) => {
+            const res = await api.updateAgentMember(
+              project.id,
+              currentHandle,
+              input,
+            );
+            await loadDetail(project.id, false);
+            flash(`Updated @${res.agent.handle}`);
+          }}
           onRemoveAgent={async (handle) => {
             await api.deleteAgentMember(project.id, handle);
             await loadDetail(project.id, false);

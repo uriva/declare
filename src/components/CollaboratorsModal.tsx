@@ -69,6 +69,10 @@ interface CollaboratorsModalProps {
   ) => Promise<{ emailSent: boolean; emailError?: string }>;
   onUpdateRole: (email: string, role: ProjectMemberRole) => Promise<void>;
   onRemove: (email: string) => Promise<void>;
+  onUpdateAgent?: (
+    currentHandle: string,
+    input: { handle: string; displayName: string },
+  ) => Promise<void>;
   onRemoveAgent?: (handle: string) => Promise<void>;
   onRevokeToken?: (token: ApiTokenInfo) => Promise<void>;
   onConnectAgent?: () => void;
@@ -196,6 +200,7 @@ export const CollaboratorsModal = ({
   onInvite,
   onUpdateRole,
   onRemove,
+  onUpdateAgent,
   onRemoveAgent,
   onRevokeToken,
   onConnectAgent,
@@ -205,6 +210,11 @@ export const CollaboratorsModal = ({
   const [busy, setBusy] = useState(false);
   const [busyEmail, setBusyEmail] = useState<string | null>(null);
   const [busyAgent, setBusyAgent] = useState<string | null>(null);
+  const [editingAgentHandle, setEditingAgentHandle] = useState<string | null>(
+    null,
+  );
+  const [editAgentHandleDraft, setEditAgentHandleDraft] = useState("");
+  const [editAgentNameDraft, setEditAgentNameDraft] = useState("");
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -304,6 +314,36 @@ export const CollaboratorsModal = ({
       setError(err instanceof Error ? err.message : "Could not remove user");
     } finally {
       setBusyEmail(null);
+    }
+  };
+
+  const handleSaveAgent = async (currentHandle: string) => {
+    if (!onUpdateAgent || busyAgent) return;
+    const nextHandle = editAgentHandleDraft
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, "");
+    if (!nextHandle) {
+      setError("Handle cannot be empty.");
+      return;
+    }
+    const nextDisplayName =
+      editAgentNameDraft.trim() ||
+      nextHandle.charAt(0).toUpperCase() + nextHandle.slice(1);
+    setBusyAgent(currentHandle);
+    setError(null);
+    setNotice(null);
+    try {
+      await onUpdateAgent(currentHandle, {
+        handle: nextHandle,
+        displayName: nextDisplayName,
+      });
+      setEditingAgentHandle(null);
+      setNotice(`Updated agent to ${nextDisplayName} (@${nextHandle}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update agent");
+    } finally {
+      setBusyAgent(null);
     }
   };
 
@@ -560,59 +600,131 @@ export const CollaboratorsModal = ({
                   const showDisplayName =
                     agent.displayName &&
                     agent.displayName.trim().toLowerCase() !== handleKey;
+                  const isEditing = editingAgentHandle === agent.handle;
 
                   return (
                     <div key={agent.handle} className="py-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-sm text-neutral-900 dark:text-neutral-100 flex-wrap">
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                isActiveRecently
-                                  ? "bg-emerald-500"
-                                  : "bg-neutral-300 dark:bg-neutral-700"
-                              }`}
-                              title={
-                                agent.state === "working"
-                                  ? "Working now"
-                                  : isActiveRecently
-                                    ? "Active recently"
-                                    : "Idle"
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveAgent(agent.handle);
+                          }}
+                          className="space-y-2 pb-1"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={editAgentHandleDraft}
+                              onChange={(e) =>
+                                setEditAgentHandleDraft(e.target.value)
                               }
+                              placeholder="Handle"
+                              aria-label="Edit agent handle"
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
                             />
-                            <span className="font-mono font-medium">
-                              @{agent.handle}
-                            </span>
-                            {showDisplayName && (
-                              <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                                {agent.displayName}
-                              </span>
-                            )}
-                            {agent.provider && (
-                              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400">
-                                {agent.provider}
-                              </span>
-                            )}
+                            <input
+                              type="text"
+                              value={editAgentNameDraft}
+                              onChange={(e) =>
+                                setEditAgentNameDraft(e.target.value)
+                              }
+                              placeholder="Display name"
+                              aria-label="Edit agent display name"
+                              className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                            />
                           </div>
-                          {agent.bio && (
-                            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
-                              {agent.bio}
-                            </p>
-                          )}
-                          <ActivityMeta activity={activity} extra={vaultLabel} />
-                        </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={busyAgent === agent.handle}
+                              onClick={() => setEditingAgentHandle(null)}
+                              className="text-xs text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={
+                                busyAgent === agent.handle ||
+                                !editAgentHandleDraft.trim()
+                              }
+                              className="px-3 py-1 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-40 cursor-pointer"
+                            >
+                              {busyAgent === agent.handle ? "Saving…" : "Save"}
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-sm text-neutral-900 dark:text-neutral-100 flex-wrap">
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  isActiveRecently
+                                    ? "bg-emerald-500"
+                                    : "bg-neutral-300 dark:bg-neutral-700"
+                                }`}
+                                title={
+                                  agent.state === "working"
+                                    ? "Working now"
+                                    : isActiveRecently
+                                      ? "Active recently"
+                                      : "Idle"
+                                }
+                              />
+                              <span className="font-mono font-medium">
+                                @{agent.handle}
+                              </span>
+                              {showDisplayName && (
+                                <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                  {agent.displayName}
+                                </span>
+                              )}
+                              {agent.provider && (
+                                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono border border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400">
+                                  {agent.provider}
+                                </span>
+                              )}
+                            </div>
+                            <ActivityMeta activity={activity} extra={vaultLabel} />
+                          </div>
 
-                        {isAdmin && onRemoveAgent && (
-                          <button
-                            type="button"
-                            disabled={busyAgent === agent.handle}
-                            onClick={() => void handleRemoveAgent(agent.handle)}
-                            className="text-xs text-neutral-400 hover:text-red-600 dark:text-neutral-500 dark:hover:text-red-400 disabled:opacity-40 cursor-pointer shrink-0 pt-0.5"
-                          >
-                            {busyAgent === agent.handle ? "Removing…" : "Remove"}
-                          </button>
-                        )}
-                      </div>
+                          {isAdmin && (onUpdateAgent || onRemoveAgent) && (
+                            <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                              {onUpdateAgent && (
+                                <button
+                                  type="button"
+                                  disabled={busyAgent === agent.handle}
+                                  onClick={() => {
+                                    setError(null);
+                                    setEditingAgentHandle(agent.handle);
+                                    setEditAgentHandleDraft(agent.handle);
+                                    setEditAgentNameDraft(agent.displayName);
+                                  }}
+                                  className="text-xs text-neutral-400 hover:text-black dark:text-neutral-500 dark:hover:text-white disabled:opacity-40 cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                              )}
+                              {onRemoveAgent && (
+                                <button
+                                  type="button"
+                                  disabled={busyAgent === agent.handle}
+                                  onClick={() =>
+                                    void handleRemoveAgent(agent.handle)
+                                  }
+                                  className="text-xs text-neutral-400 hover:text-red-600 dark:text-neutral-500 dark:hover:text-red-400 disabled:opacity-40 cursor-pointer"
+                                >
+                                  {busyAgent === agent.handle
+                                    ? "Removing…"
+                                    : "Remove"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {tokens.length > 0 ? (
                         <KeyList

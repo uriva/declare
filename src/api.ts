@@ -442,6 +442,7 @@ export const api = {
       eventKinds?: string[] | null;
       pushUrl?: string | null;
       pushSecret?: string | null;
+      createOnly?: boolean;
       createToken?: boolean;
       tokenName?: string;
     },
@@ -459,6 +460,7 @@ export const api = {
     projectId: string,
     handle: string,
     input: {
+      handle?: string;
       displayName?: string | null;
       bio?: string | null;
       provider?: string | null;

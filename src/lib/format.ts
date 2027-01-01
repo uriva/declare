@@ -110,14 +110,19 @@ export const formatAssigneeTitle = (
 };
 
 export const formatModelShort = (model: string): string => {
-  let clean = model.trim();
-  if (!clean) return "";
+  const raw = model.trim();
+  if (!raw) return "";
+  const sepIdx = raw.indexOf(" · ");
+  const prefix = sepIdx > 0 ? raw.slice(0, sepIdx).trim() : "";
+  let clean = sepIdx > 0 ? raw.slice(sepIdx + 3).trim() : raw;
   if (clean.includes("/")) {
     clean = clean.split("/").pop()?.trim() || clean;
   }
   clean = clean.replace(/-(?:20\d{2}-?\d{2}-?\d{2}|\d{8})$/, "");
-  if (clean.length > 32) {
-    return `${clean.slice(0, 31)}…`;
+  const combined = prefix ? `${prefix} · ${clean}` : clean;
+  const maxLen = prefix ? 48 : 32;
+  if (combined.length > maxLen) {
+    return `${combined.slice(0, maxLen - 1)}…`;
   }
-  return clean;
+  return combined;
 };

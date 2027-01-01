@@ -1326,6 +1326,20 @@ export const createProject = async (
     .bind(id, ownerEmail, ownerEmail, now)
     .run();
 
+  // Seed each new project with a default non-human agent identity ("Claire") that any harness can connect to or rename
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO project_agents
+       (project_id, name, role, state, wake_mode, last_read_seq, last_post_seq, last_wake_id,
+        channels_json, workspace_mode, desired_action, control_id, acked_control_id,
+        display_name, event_kinds_json, created_at, updated_at)
+       VALUES (?, 'claire', 'coordinator', 'waiting', 'mentions', 0, 0, 0,
+               '["main"]', 'inherit', 'none', 0, 0, 'Claire', '["*"]', ?, ?)`,
+    )
+    .bind(id, now, now)
+    .run()
+    .catch(() => undefined);
+
   const verId = newId("doc");
   await db
     .prepare(

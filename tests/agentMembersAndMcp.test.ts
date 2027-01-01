@@ -1218,4 +1218,193 @@ describe("Per-project Agent Members, Vault scoping, Event Claiming, and Remote /
     );
     expect((museClaim.json as { events: unknown[] }).events).toHaveLength(1);
   });
+
+  it("seeds default Claire on new projects, enforces unique handle & name, supports renaming both, and saves harness+model metadata", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const proj = await createProject(db, {
+      name: "Identity Model Project",
+      ownerEmail: owner,
+      initialContent: "# Identity Model Project\n",
+    });
+
+    const humanTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Personal API Key",
+      scope: "human",
+    });
+
+    // 1. New project starts with exactly one non-human agent: @claire ("Claire")
+    const list1 = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      { method: "GET" },
+    );
+    expect(list1.status).toBe(200);
+    expect(
+      (list1.json as { agents: Array<{ handle: string; displayName: string }> })
+        .agents.map((a) => ({ handle: a.handle, displayName: a.displayName })),
+    ).toEqual([{ handle: "claire", displayName: "Claire" }]);
+
+    // 2. Duplicate handle or display name is rejected with 409 on createOnly
+    const dupHandle = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      {
+        body: {
+          handle: "claire",
+          displayName: "Someone Else",
+          createOnly: true,
+        },
+      },
+    );
+    expect(dupHandle.status).toBe(409);
+    expect((dupHandle.json as { code: string }).code).toBe(
+      "handle_already_exists",
+    );
+
+    const dupName = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      {
+        body: {
+          handle: "other",
+          displayName: "claire",
+          createOnly: true,
+        },
+      },
+    );
+    expect(dupName.status).toBe(409);
+    expect((dupName.json as { code: string }).code).toBe("name_already_exists");
+
+    // 3. Connect harness to existing @claire (createOnly omitted) -> mints token & keeps displayName "Claire"
+    const connectClaire = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      {
+        body: {
+          handle: "claire",
+          provider: "agy",
+          createToken: true,
+        },
+      },
+    );
+    expect(connectClaire.status).toBe(201);
+    const claireToken = (connectClaire.json as { token: string }).token;
+    expect(
+      (connectClaire.json as { agent: { displayName: string } }).agent
+        .displayName,
+    ).toBe("Claire");
+
+    // 4. Add a second agent: Bob from marketing (@bob)
+    const addBob = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      {
+        body: {
+          handle: "bob",
+          displayName: "Bob from marketing",
+          createOnly: true,
+          createToken: true,
+        },
+      },
+    );
+    expect(addBob.status).toBe(201);
+
+    // 5. Renaming @bob to collide with @claire's handle or display name is blocked with 409
+    const renameConflictHandle = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents/bob`,
+      humanTok.token,
+      {
+        method: "PATCH",
+        body: { handle: "claire", displayName: "Bob Renamed" },
+      },
+    );
+    expect(renameConflictHandle.status).toBe(409);
+    expect((renameConflictHandle.json as { code: string }).code).toBe(
+      "handle_already_exists",
+    );
+
+    const renameConflictName = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents/bob`,
+      humanTok.token,
+      {
+        method: "PATCH",
+        body: { handle: "bob-v2", displayName: "CLAIRE" },
+      },
+    );
+    expect(renameConflictName.status).toBe(409);
+    expect((renameConflictName.json as { code: string }).code).toBe(
+      "name_already_exists",
+    );
+
+    // 6. Renaming BOTH handle and display name on @claire -> @lead-agent ("Lead Agent") migrates its active token cleanly!
+    const renameOk = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents/claire`,
+      humanTok.token,
+      {
+        method: "PATCH",
+        body: { handle: "lead-agent", displayName: "Lead Agent" },
+      },
+    );
+    expect(renameOk.status).toBe(200);
+    expect(
+      (renameOk.json as { agent: { handle: string; displayName: string } })
+        .agent,
+    ).toMatchObject({
+      handle: "lead-agent",
+      displayName: "Lead Agent",
+    });
+
+    // 7. Using the existing token with X-Declare-Harness + X-Declare-Model records the renamed author AND "antigravity · gemini-4-neon-medium"
+    const openRes = await app.fetch(
+      new Request(
+        `http://localhost/api/projects/${proj.project.id}/agent/open_issue`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${claireToken}`,
+            "Content-Type": "application/json",
+            "X-Declare-Harness": "agy",
+            "X-Declare-Model": "gemini-4-neon-medium",
+          },
+          body: JSON.stringify({
+            title: "Verify harness metadata",
+            body: "Opened via Antigravity harness",
+          }),
+        },
+      ),
+      env,
+    );
+    expect(openRes.status).toBe(200);
+    const opened = (await openRes.json()) as {
+      ok: boolean;
+      issue: { number: number };
+    };
+    expect(opened.ok).toBe(true);
+    const detailRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/issues/${opened.issue.number}`,
+      humanTok.token,
+      { method: "GET" },
+    );
+    expect(detailRes.status).toBe(200);
+    const fetchedIssue = (
+      detailRes.json as {
+        issue: { author: string | null; authorModel: string | null };
+      }
+    ).issue;
+    expect(fetchedIssue.author).toBe("lead-agent");
+    expect(fetchedIssue.authorModel).toBe("antigravity · gemini-4-neon-medium");
+  });
 });

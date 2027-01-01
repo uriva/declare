@@ -158,9 +158,12 @@ export const ConnectAgentModal = ({
   } | null>(null);
   const [agentHandleDraft, setAgentHandleDraft] = useState("");
   const [agentDisplayNameDraft, setAgentDisplayNameDraft] = useState("");
-  const [agentBioDraft, setAgentBioDraft] = useState("");
-  const [agentEventMode, setAgentEventMode] = useState<"direct" | "all">("direct");
-  const [agentPushUrlDraft, setAgentPushUrlDraft] = useState("");
+  const [editingAgentHandle, setEditingAgentHandle] = useState<string | null>(
+    null,
+  );
+  const [editHandleDraft, setEditHandleDraft] = useState("");
+  const [editDisplayNameDraft, setEditDisplayNameDraft] = useState("");
+  const [savingAgentEdit, setSavingAgentEdit] = useState(false);
   const [deletingAgentHandle, setDeletingAgentHandle] = useState<string | null>(null);
   const [showGuideWithoutToken, setShowGuideWithoutToken] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -213,6 +216,15 @@ export const ConnectAgentModal = ({
     setShowDetails(false);
     setError(null);
     setTokenName("");
+    if (nextView === "agent-member") {
+      const hasClaire = agentMembers.some(
+        (a) => a.handle.trim().toLowerCase() === "claire",
+      );
+      if (!hasClaire && !agentHandleDraft.trim() && !agentDisplayNameDraft.trim()) {
+        setAgentHandleDraft("claire");
+        setAgentDisplayNameDraft("Claire");
+      }
+    }
     setView(nextView);
   };
 
@@ -223,7 +235,30 @@ export const ConnectAgentModal = ({
       .toLowerCase()
       .replace(/^@+/, "");
     if (!handle) {
-      setError("Enter a handle (e.g. muse, instinct, analyst).");
+      setError("Enter a handle (e.g. claire, muse, instinct).");
+      return;
+    }
+    const existingHandle = agentMembers.find(
+      (a) => a.handle.trim().toLowerCase() === handle,
+    );
+    if (existingHandle) {
+      setError(
+        `An agent with handle @${handle} already exists on this project. Choose a different handle.`,
+      );
+      return;
+    }
+    const effectiveDisplayName =
+      agentDisplayNameDraft.trim() ||
+      handle.charAt(0).toUpperCase() + handle.slice(1);
+    const existingName = agentMembers.find(
+      (a) =>
+        a.displayName.trim().toLowerCase() ===
+        effectiveDisplayName.toLowerCase(),
+    );
+    if (existingName) {
+      setError(
+        `An agent named "${effectiveDisplayName}" already exists on this project. Choose a different name.`,
+      );
       return;
     }
     setCreating(true);
@@ -232,9 +267,8 @@ export const ConnectAgentModal = ({
       const res = await api.createAgentMember(project.id, {
         handle,
         displayName: agentDisplayNameDraft.trim() || null,
-        bio: agentBioDraft.trim() || null,
-        eventKinds: agentEventMode === "all" ? ["*"] : [],
-        pushUrl: agentPushUrlDraft.trim() || null,
+        eventKinds: ["*"],
+        createOnly: true,
         createToken: true,
       });
       setCreatedAgent({
@@ -244,8 +278,6 @@ export const ConnectAgentModal = ({
       });
       setAgentHandleDraft("");
       setAgentDisplayNameDraft("");
-      setAgentBioDraft("");
-      setAgentPushUrlDraft("");
       await loadTokens();
       onChanged();
     } catch (err) {
@@ -254,6 +286,69 @@ export const ConnectAgentModal = ({
       );
     } finally {
       setCreating(false);
+    }
+  };
+
+  const startEditingAgent = (member: AgentMember) => {
+    setError(null);
+    setEditingAgentHandle(member.handle);
+    setEditHandleDraft(member.handle);
+    setEditDisplayNameDraft(member.displayName);
+  };
+
+  const handleSaveAgentEdit = async (currentHandle: string) => {
+    if (!project || savingAgentEdit) return;
+    const nextHandle = editHandleDraft
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, "");
+    if (!nextHandle) {
+      setError("Handle cannot be empty.");
+      return;
+    }
+    const nextDisplayName =
+      editDisplayNameDraft.trim() ||
+      nextHandle.charAt(0).toUpperCase() + nextHandle.slice(1);
+
+    const otherAgents = agentMembers.filter(
+      (a) => a.handle.trim().toLowerCase() !== currentHandle.toLowerCase(),
+    );
+    if (
+      otherAgents.some((a) => a.handle.trim().toLowerCase() === nextHandle)
+    ) {
+      setError(
+        `An agent with handle @${nextHandle} already exists on this project. Choose a different handle.`,
+      );
+      return;
+    }
+    if (
+      otherAgents.some(
+        (a) =>
+          a.displayName.trim().toLowerCase() === nextDisplayName.toLowerCase(),
+      )
+    ) {
+      setError(
+        `An agent named "${nextDisplayName}" already exists on this project. Choose a different name.`,
+      );
+      return;
+    }
+
+    setSavingAgentEdit(true);
+    setError(null);
+    try {
+      await api.updateAgentMember(project.id, currentHandle, {
+        handle: nextHandle,
+        displayName: nextDisplayName,
+      });
+      setEditingAgentHandle(null);
+      await loadTokens();
+      onChanged();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update project agent",
+      );
+    } finally {
+      setSavingAgentEdit(false);
     }
   };
 
@@ -823,68 +918,32 @@ export const ConnectAgentModal = ({
                   </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={agentHandleDraft}
-                      onChange={(e) => setAgentHandleDraft(e.target.value)}
-                      placeholder="Handle (e.g. muse, instinct)"
-                      autoFocus
-                      className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
-                    />
-                    <input
-                      type="text"
-                      value={agentDisplayNameDraft}
-                      onChange={(e) => setAgentDisplayNameDraft(e.target.value)}
-                      placeholder="Display name (optional)"
-                      className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
-                    />
+                    <label className="space-y-1">
+                      <span className="block text-[11px] text-neutral-500 dark:text-neutral-400">
+                        Handle
+                      </span>
+                      <input
+                        type="text"
+                        value={agentHandleDraft}
+                        onChange={(e) => setAgentHandleDraft(e.target.value)}
+                        placeholder="e.g. claire, bob-marketing"
+                        autoFocus
+                        className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="block text-[11px] text-neutral-500 dark:text-neutral-400">
+                        Display name
+                      </span>
+                      <input
+                        type="text"
+                        value={agentDisplayNameDraft}
+                        onChange={(e) => setAgentDisplayNameDraft(e.target.value)}
+                        placeholder="e.g. Claire, Bob from marketing"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                      />
+                    </label>
                   </div>
-
-                  <input
-                    type="text"
-                    value={agentBioDraft}
-                    onChange={(e) => setAgentBioDraft(e.target.value)}
-                    placeholder="Specialty / bio (e.g. Owns Facebook Ads API & creatives)"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
-                  />
-
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
-                      Event wakeups
-                    </div>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => setAgentEventMode("direct")}
-                        className={`px-2.5 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
-                          agentEventMode === "direct"
-                            ? "bg-black text-white border-black dark:bg-white dark:text-[#0a0a0a] dark:border-white"
-                            : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400"
-                        }`}
-                      >
-                        Direct &amp; @mentions
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAgentEventMode("all")}
-                        className={`px-2.5 py-1 rounded-full text-xs border transition-colors cursor-pointer ${
-                          agentEventMode === "all"
-                            ? "bg-black text-white border-black dark:bg-white dark:text-[#0a0a0a] dark:border-white"
-                            : "border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-400"
-                        }`}
-                      >
-                        All project events (up for grabs)
-                      </button>
-                    </div>
-                  </div>
-
-                  <input
-                    type="url"
-                    value={agentPushUrlDraft}
-                    onChange={(e) => setAgentPushUrlDraft(e.target.value)}
-                    placeholder="Push wake webhook URL (optional, https://…)"
-                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
-                  />
 
                   <div className="flex justify-end">
                     <button
@@ -905,51 +964,99 @@ export const ConnectAgentModal = ({
                     Project agents ({agentMembers.length})
                   </div>
                   <div className="space-y-1.5">
-                    {agentMembers.map((member) => (
-                      <div
-                        key={member.handle}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-2 flex-wrap">
+                    {agentMembers.map((member) => {
+                      const isEditing = editingAgentHandle === member.handle;
+                      if (isEditing) {
+                        return (
+                          <form
+                            key={member.handle}
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleSaveAgentEdit(member.handle);
+                            }}
+                            className="p-2.5 rounded-xl border border-neutral-300 dark:border-neutral-700 space-y-2"
+                          >
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={editHandleDraft}
+                                onChange={(e) => setEditHandleDraft(e.target.value)}
+                                placeholder="Handle"
+                                aria-label="Edit agent handle"
+                                className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                              />
+                              <input
+                                type="text"
+                                value={editDisplayNameDraft}
+                                onChange={(e) =>
+                                  setEditDisplayNameDraft(e.target.value)
+                                }
+                                placeholder="Display name"
+                                aria-label="Edit agent display name"
+                                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0d0d0d] outline-none focus:border-neutral-500"
+                              />
+                            </div>
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={savingAgentEdit}
+                                onClick={() => setEditingAgentHandle(null)}
+                                className="px-2.5 py-1 text-xs text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={savingAgentEdit || !editHandleDraft.trim()}
+                                className="px-3 py-1 rounded-full text-xs font-medium bg-black text-white dark:bg-white dark:text-[#0a0a0a] disabled:opacity-40 cursor-pointer"
+                              >
+                                {savingAgentEdit ? "Saving…" : "Save"}
+                              </button>
+                            </div>
+                          </form>
+                        );
+                      }
+                      return (
+                        <div
+                          key={member.handle}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs"
+                        >
+                          <div className="min-w-0 flex items-center gap-2 flex-wrap">
                             <span className="font-mono font-medium text-neutral-900 dark:text-neutral-100">
                               @{member.handle}
                             </span>
                             {member.displayName &&
-                              member.displayName.toLowerCase() !== member.handle && (
+                              member.displayName.toLowerCase() !==
+                                member.handle && (
                                 <span className="text-neutral-500 dark:text-neutral-400">
                                   {member.displayName}
                                 </span>
                               )}
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
-                              {member.eventKinds?.includes("*") ||
-                              (member.eventKinds === null &&
-                                member.role === "coordinator")
-                                ? "all events"
-                                : member.eventKinds && member.eventKinds.length > 0
-                                  ? member.eventKinds.join(", ")
-                                  : "direct"}
-                            </span>
                           </div>
-                          {member.bio && (
-                            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-                              {member.bio}
-                            </p>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditingAgent(member)}
+                              aria-label={`Edit agent @${member.handle}`}
+                              className="px-1.5 py-0.5 text-[11px] text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingAgentHandle === member.handle}
+                              onClick={() =>
+                                void handleDeleteAgentMember(member.handle)
+                              }
+                              aria-label={`Remove agent @${member.handle}`}
+                              className="p-1 text-neutral-400 hover:text-red-500 disabled:opacity-40 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={deletingAgentHandle === member.handle}
-                          onClick={() =>
-                            void handleDeleteAgentMember(member.handle)
-                          }
-                          aria-label={`Remove agent @${member.handle}`}
-                          className="p-1 text-neutral-400 hover:text-red-500 disabled:opacity-40 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

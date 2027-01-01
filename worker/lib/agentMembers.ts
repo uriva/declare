@@ -266,6 +266,338 @@ export const listProjectAgentMembers = async (
   }
 };
 
+export class AgentIdentityConflictError extends Error {
+  readonly code: "handle_already_exists" | "name_already_exists";
+  constructor(
+    code: "handle_already_exists" | "name_already_exists",
+    message: string,
+  ) {
+    super(message);
+    this.name = "AgentIdentityConflictError";
+    this.code = code;
+  }
+}
+
+export const assertUniqueAgentIdentity = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    handle: string;
+    displayName?: string | null;
+    actorEmail?: string | null;
+    createOnly?: boolean;
+    isUpdate?: boolean;
+    excludeHandle?: string | null;
+  },
+): Promise<void> => {
+  const cleanHandle = sanitizeAgentMemberHandle(input.handle);
+  const cleanExclude = input.excludeHandle
+    ? sanitizeAgentMemberHandle(input.excludeHandle)
+    : null;
+  const members = await listProjectAgentMembers(db, input.projectId);
+  const existingAtTarget = members.find(
+    (m) => m.handle.trim().toLowerCase() === cleanHandle,
+  );
+  const selfRow = cleanExclude
+    ? members.find((m) => m.handle.trim().toLowerCase() === cleanExclude)
+    : existingAtTarget;
+
+  // Load active token owners per agent handle on this project so another user can't hijack a keyed agent
+  const tokenOwnersByHandle = new Map<string, Set<string>>();
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT LOWER(agent_handle) AS handle, LOWER(user_email) AS owner_email
+         FROM api_tokens
+         WHERE project_id = ? AND agent_handle IS NOT NULL AND trim(agent_handle) != ''
+           AND revoked_at IS NULL`,
+      )
+      .bind(input.projectId)
+      .all();
+    for (const r of results as Row[]) {
+      const h = String(r.handle ?? "").trim().toLowerCase();
+      const owner = String(r.owner_email ?? "").trim().toLowerCase();
+      if (!h) continue;
+      let set = tokenOwnersByHandle.get(h);
+      if (!set) {
+        set = new Set<string>();
+        tokenOwnersByHandle.set(h, set);
+      }
+      if (owner) set.add(owner);
+    }
+  } catch {
+    // ignore in minimal mock DBs without api_tokens
+  }
+
+  // 1. Handle uniqueness check
+  const isRenamingToOther = Boolean(cleanExclude && cleanHandle !== cleanExclude);
+  if (existingAtTarget) {
+    if (input.createOnly || isRenamingToOther) {
+      throw new AgentIdentityConflictError(
+        "handle_already_exists",
+        `An agent with handle @${cleanHandle} already exists on this project. Choose a different handle.`,
+      );
+    }
+    if (!input.isUpdate) {
+      const actor = input.actorEmail?.trim().toLowerCase() ?? "";
+      const owners = tokenOwnersByHandle.get(cleanHandle);
+      const ownedByOther =
+        Boolean(actor) &&
+        Boolean(owners && owners.size > 0) &&
+        !owners!.has(actor);
+      if (ownedByOther) {
+        throw new AgentIdentityConflictError(
+          "handle_already_exists",
+          `An agent with handle @${cleanHandle} already exists on this project. Choose a different handle.`,
+        );
+      }
+    }
+  }
+
+  // 2. Display name uniqueness check across all other active agents on this project
+  const effectiveDisplayName =
+    input.displayName !== undefined
+      ? input.displayName?.trim() ||
+        cleanHandle.charAt(0).toUpperCase() + cleanHandle.slice(1)
+      : selfRow?.displayName?.trim() ||
+        cleanHandle.charAt(0).toUpperCase() + cleanHandle.slice(1);
+  const normalizedTargetName = effectiveDisplayName.trim().toLowerCase();
+  const ignoreHandle = cleanExclude ?? cleanHandle;
+
+  if (normalizedTargetName) {
+    for (const other of members) {
+      const otherHandle = other.handle.trim().toLowerCase();
+      if (otherHandle === ignoreHandle) continue;
+      const otherName = other.displayName.trim().toLowerCase();
+      if (
+        otherName === normalizedTargetName ||
+        otherHandle === normalizedTargetName
+      ) {
+        throw new AgentIdentityConflictError(
+          "name_already_exists",
+          `An agent named "${effectiveDisplayName}" already exists on this project. Choose a different name.`,
+        );
+      }
+    }
+  }
+};
+
+export const renameProjectAgentHandle = async (
+  db: D1Database,
+  input: {
+    projectId: string;
+    oldHandle: string;
+    newHandle: string;
+    now?: number;
+  },
+): Promise<string> => {
+  const from = sanitizeAgentMemberHandle(input.oldHandle);
+  const to = sanitizeAgentMemberHandle(input.newHandle);
+  if (from === to) return to;
+  const now = input.now ?? Date.now();
+
+  // Remove any killed tombstone at the target handle before renaming
+  await db
+    .prepare(
+      `DELETE FROM project_agents
+       WHERE project_id = ? AND name = ? AND state = 'killed'`,
+    )
+    .bind(input.projectId, to)
+    .run()
+    .catch(() => undefined);
+
+  await db
+    .prepare(
+      `UPDATE project_agents
+       SET name = ?, updated_at = ?
+       WHERE project_id = ? AND name = ?`,
+    )
+    .bind(to, now, input.projectId, from)
+    .run();
+
+  const bestEffortStatements: Array<Promise<unknown>> = [
+    db
+      .prepare(
+        `UPDATE api_tokens SET agent_handle = ?
+         WHERE project_id = ? AND LOWER(agent_handle) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE OR IGNORE issue_agent_subscriptions SET agent_handle = ?
+         WHERE project_id = ? AND LOWER(agent_handle) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `DELETE FROM issue_agent_subscriptions
+         WHERE project_id = ? AND LOWER(agent_handle) = ?`,
+      )
+      .bind(input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE event_claims SET agent_handle = ?
+         WHERE project_id = ? AND LOWER(agent_handle) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE OR IGNORE event_deliveries SET delivery_scope = ?
+         WHERE project_id = ? AND LOWER(delivery_scope) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `DELETE FROM event_deliveries
+         WHERE project_id = ? AND LOWER(delivery_scope) = ?`,
+      )
+      .bind(input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE event_deliveries SET claimed_by_agent = ?
+         WHERE project_id = ? AND LOWER(claimed_by_agent) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE project_chat_messages SET agent_handle = ?
+         WHERE project_id = ? AND LOWER(agent_handle) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE project_chat_messages SET author_name = ?
+         WHERE project_id = ? AND author_type = 'agent' AND LOWER(author_name) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE OR IGNORE project_chat_agent_reads SET agent_handle = ?
+         WHERE project_id = ? AND LOWER(agent_handle) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `DELETE FROM project_chat_agent_reads
+         WHERE project_id = ? AND LOWER(agent_handle) = ?`,
+      )
+      .bind(input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE wake_events SET target_agent = ?
+         WHERE project_id = ? AND LOWER(target_agent) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE project_webhooks SET target_agent = ?
+         WHERE project_id = ? AND LOWER(target_agent) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE project_schedules SET target_agent = ?
+         WHERE project_id = ? AND LOWER(target_agent) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE issues SET assignee_label = ?
+         WHERE project_id = ? AND LOWER(assignee_label) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE issues SET author = ?
+         WHERE project_id = ? AND LOWER(author) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE issue_comments SET author = ?
+         WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?)
+           AND LOWER(author) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+    db
+      .prepare(
+        `UPDATE project_locks SET owner = ?
+         WHERE project_id = ? AND LOWER(owner) = ?`,
+      )
+      .bind(to, input.projectId, from)
+      .run(),
+  ];
+  await Promise.all(bestEffortStatements.map((p) => p.catch(() => undefined)));
+
+  // Also rewrite any per-secret allowed_agents_json entries referencing the old handle
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT name, allowed_agents_json FROM project_secrets
+         WHERE project_id = ? AND allowed_agents_json IS NOT NULL`,
+      )
+      .bind(input.projectId)
+      .all();
+    for (const row of results as Row[]) {
+      const raw = typeof row.allowed_agents_json === "string" ? row.allowed_agents_json : "";
+      if (!raw) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parsed)) continue;
+      let changed = false;
+      const next = Array.from(
+        new Set(
+          parsed
+            .map((v) => String(v ?? "").trim().toLowerCase())
+            .filter(Boolean)
+            .map((h) => {
+              if (h === from) {
+                changed = true;
+                return to;
+              }
+              return h;
+            }),
+        ),
+      );
+      if (changed) {
+        await db
+          .prepare(
+            `UPDATE project_secrets SET allowed_agents_json = ?, updated_at = ?
+             WHERE project_id = ? AND name = ?`,
+          )
+          .bind(JSON.stringify(next), now, input.projectId, String(row.name))
+          .run()
+          .catch(() => undefined);
+      }
+    }
+  } catch {
+    // ignore in minimal mock DBs without project_secrets.allowed_agents_json
+  }
+
+  return to;
+};
+
 export const upsertProjectAgentMember = async (
   db: D1Database,
   input: {

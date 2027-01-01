@@ -780,6 +780,7 @@ export const buildIssueDetailResult = (
     const out: Record<string, unknown> = {
       id: c.id,
       author: c.author,
+      ...(c.model ? { model: c.model } : {}),
       createdAt: c.createdAt,
       body: c.body,
     };
@@ -813,6 +814,8 @@ export const buildIssueDetailResult = (
     tagColor: issue.tagColor,
     assigneeType: issue.assigneeType,
     assigneeLabel: issue.assigneeLabel,
+    ...(issue.author ? { author: issue.author } : {}),
+    ...(issue.authorModel ? { authorModel: issue.authorModel } : {}),
     parentIssueId: issue.parentIssueId,
     docExcerpt: issue.docExcerpt,
     actions: issue.actions,

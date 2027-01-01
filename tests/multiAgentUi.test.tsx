@@ -7,6 +7,7 @@ import {
   CollaboratorsModal,
   groupProjectTokens,
 } from "../src/components/CollaboratorsModal";
+import { formatModelShort } from "../src/lib/format";
 import type {
   AgentMember,
   ApiTokenInfo,
@@ -113,9 +114,10 @@ describe("Multi-agent UI surfaces", () => {
     expect(html).toContain("@instinct");
   });
 
-  it("ConnectAgentModal renders project-scoped Add a project agent option and agent member form", () => {
+  it("ConnectAgentModal renders minimal handle + display name creation dialog (no roles/bio) and inline Edit action", () => {
     const members = [
-      makeAgent({ handle: "muse", displayName: "Muse", bio: "Facebook Ads" }),
+      makeAgent({ handle: "claire", displayName: "Claire" }),
+      makeAgent({ handle: "bob-marketing", displayName: "Bob from marketing" }),
     ];
 
     const chooseHtml = renderToStaticMarkup(
@@ -129,7 +131,7 @@ describe("Multi-agent UI surfaces", () => {
       />,
     );
     expect(chooseHtml).toContain("Add a project agent (MCP / API)");
-    expect(chooseHtml).toContain("1 agent");
+    expect(chooseHtml).toContain("2 agents");
 
     const addViewHtml = renderToStaticMarkup(
       <ConnectAgentModal
@@ -143,9 +145,19 @@ describe("Multi-agent UI surfaces", () => {
       />,
     );
     expect(addViewHtml).toContain("Add a project agent");
+    expect(addViewHtml).toContain("Handle");
+    expect(addViewHtml).toContain("Display name");
     expect(addViewHtml).toContain("Add agent &amp; create token");
-    expect(addViewHtml).toContain("@muse");
-    expect(addViewHtml).toContain("Facebook Ads");
+    expect(addViewHtml).not.toContain("Specialty / bio");
+    expect(addViewHtml).not.toContain("Event wakeups");
+    expect(addViewHtml).not.toContain("Push wake webhook URL");
+    expect(addViewHtml).toContain("@claire");
+    expect(addViewHtml).toContain("@bob-marketing");
+    expect(addViewHtml).toContain("Bob from marketing");
+    expect(addViewHtml).toContain('aria-label="Edit agent @claire"');
+    expect(formatModelShort("antigravity · gemini-4-neon-medium")).toBe(
+      "antigravity · gemini-4-neon-medium",
+    );
   });
 
   it("ChatTab hides the agent switcher for <=1 agent and shows it cleanly for multiple agents", () => {
@@ -293,6 +305,7 @@ describe("Multi-agent UI surfaces", () => {
         onInvite={vi.fn()}
         onUpdateRole={vi.fn()}
         onRemove={vi.fn()}
+        onUpdateAgent={vi.fn()}
         onRemoveAgent={vi.fn()}
         onRevokeToken={vi.fn()}
         onConnectAgent={vi.fn()}
@@ -300,6 +313,7 @@ describe("Multi-agent UI surfaces", () => {
     );
 
     expect(html).toContain("Members");
+    expect(html).toContain("Edit");
     expect(html).toContain("1 human");
     expect(html).toContain("2 agents");
     expect(html).toContain("3 keys");

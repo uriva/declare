@@ -36,13 +36,19 @@ export const formatExternalAttributionSignature = (opts?: {
   harness?: string | null;
   serverUrl?: string | null;
 }): string => {
-  const explicitDisplay = opts?.displayName?.trim();
-  const rawLabel = (opts?.agentName ?? opts?.harness ?? "").trim().toLowerCase();
-  const displayAgent = explicitDisplay
-    ? explicitDisplay
-    : rawLabel === "agy"
+  const rawHarness = (opts?.harness ?? "").trim().toLowerCase();
+  const harnessAgent =
+    rawHarness === "agy"
       ? "antigravity"
-      : rawLabel.replace(/^@+/, "") || "agent";
+      : rawHarness || "";
+  const rawAgent = (opts?.agentName ?? "").trim().toLowerCase();
+  const displayAgent = harnessAgent
+    ? harnessAgent
+    : opts?.displayName?.trim()
+      ? opts.displayName.trim()
+      : rawAgent === "agy"
+        ? "antigravity"
+        : rawAgent.replace(/^@+/, "") || "agent";
   const host = formatDeclarePublicHost(opts?.serverUrl);
   return `- ${displayAgent} via ${host} on behalf of the user`;
 };
@@ -460,31 +466,17 @@ export const formatHarnessDisplayName = (
   }
 };
 
-export const buildDefaultAgentIdentity = (opts: {
+export const DEFAULT_AGENT_DISPLAY_NAME = "Claire";
+export const DEFAULT_AGENT_HANDLE = "claire";
+
+export const buildDefaultAgentIdentity = (_opts?: {
   email?: string | null;
   harness?: SupportedHarness | null;
   customCmd?: string | null;
-}): { handle: string; displayName: string } => {
-  const harnessLabel = formatHarnessDisplayName(opts.harness, opts.customCmd);
-  const localPart = (opts.email ?? "").trim().split("@")[0] ?? "";
-  const firstToken = localPart
-    .split(/[._+-]+/)
-    .map((s) => s.trim())
-    .find(Boolean);
-  if (firstToken && /^[a-z][a-z0-9]{1,20}$/i.test(firstToken)) {
-    const ownerName =
-      firstToken.charAt(0).toUpperCase() + firstToken.slice(1).toLowerCase();
-    const displayName = `${ownerName}'s ${harnessLabel}`;
-    return {
-      displayName,
-      handle: sanitizeCliAgentHandle(displayName),
-    };
-  }
-  return {
-    displayName: harnessLabel,
-    handle: sanitizeCliAgentHandle(harnessLabel),
-  };
-};
+}): { handle: string; displayName: string } => ({
+  displayName: DEFAULT_AGENT_DISPLAY_NAME,
+  handle: DEFAULT_AGENT_HANDLE,
+});
 
 export const resolveDefaultAgentHandle = (opts: {
   explicitHandle?: string | null;
@@ -499,16 +491,7 @@ export const resolveDefaultAgentHandle = (opts: {
   if (opts.explicitName?.trim()) {
     return sanitizeCliAgentHandle(opts.explicitName);
   }
-  if (opts.email?.trim()) {
-    return buildDefaultAgentIdentity(opts).handle;
-  }
-  if (opts.harness) {
-    return sanitizeCliAgentHandle(opts.harness);
-  }
-  if (opts.customCmd?.trim()) {
-    return "custom";
-  }
-  return "agent";
+  return DEFAULT_AGENT_HANDLE;
 };
 
 export const buildRuntimeTurnEnv = (opts: {
@@ -588,6 +571,10 @@ export const buildTurnHeaders = (
   const turnId = env.DECLARE_TURN_ID?.trim();
   if (turnId) {
     headers["X-Declare-Turn-Id"] = turnId;
+  }
+  const harness = env.DECLARE_HARNESS?.trim();
+  if (harness) {
+    headers["X-Declare-Harness"] = harness;
   }
   const model = env.DECLARE_MODEL?.trim();
   if (model) {
@@ -4945,6 +4932,49 @@ export interface ProjectAgentCredentials {
   enrolled: boolean;
 }
 
+export interface WatchAgentOption {
+  handle: string;
+  displayName: string;
+  projectCount: number;
+}
+
+export const buildWatchAgentSelectionOptions = (
+  perProjectAgents: ReadonlyArray<
+    ReadonlyArray<{ handle: string; displayName?: string | null }>
+  >,
+): WatchAgentOption[] => {
+  const map = new Map<string, WatchAgentOption>();
+  for (const agents of perProjectAgents) {
+    const seenInProject = new Set<string>();
+    for (const raw of agents) {
+      const handle = sanitizeCliAgentHandle(raw.handle);
+      if (!handle || seenInProject.has(handle)) continue;
+      seenInProject.add(handle);
+      const displayName =
+        (raw.displayName ?? "").trim() ||
+        handle.charAt(0).toUpperCase() + handle.slice(1);
+      const existing = map.get(handle);
+      if (existing) {
+        existing.projectCount += 1;
+        if (
+          existing.displayName.toLowerCase() === handle &&
+          displayName.toLowerCase() !== handle
+        ) {
+          existing.displayName = displayName;
+        }
+      } else {
+        map.set(handle, { handle, displayName, projectCount: 1 });
+      }
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.handle === "claire" && b.handle !== "claire") return -1;
+    if (b.handle === "claire" && a.handle !== "claire") return 1;
+    if (b.projectCount !== a.projectCount) return b.projectCount - a.projectCount;
+    return a.handle.localeCompare(b.handle);
+  });
+};
+
 export const ensureProjectAgentCredentials = async (opts: {
   url: string;
   authToken: string;
@@ -4979,8 +5009,9 @@ export const ensureProjectAgentCredentials = async (opts: {
   }
 
   const fetchFn = opts.fetchImpl ?? fetch;
-  const displayName =
-    opts.displayName?.trim() ||
+  const explicitDisplayName = opts.displayName?.trim() || undefined;
+  const tokenLabelName =
+    explicitDisplayName ||
     handle.charAt(0).toUpperCase() + handle.slice(1);
   const res = await fetchFn(
     `${opts.url.replace(/\/+$/, "")}/api/projects/${encodeURIComponent(opts.projectId)}/members/agents`,
@@ -4992,12 +5023,12 @@ export const ensureProjectAgentCredentials = async (opts: {
       },
       body: JSON.stringify({
         handle,
-        displayName,
+        ...(explicitDisplayName ? { displayName: explicitDisplayName } : {}),
         provider: opts.harness ?? "cli",
         defaultEventKinds: ["*"],
         startFromLatest: true,
         createToken: true,
-        tokenName: `${displayName} (${hostname()})`,
+        tokenName: `${tokenLabelName} (${hostname()})`,
       }),
     },
   );
@@ -6547,6 +6578,7 @@ const runWatchLoop = async (
   let selectedProjectIds: Set<string> | null = null;
   let prefProjectScope: "all" | "selected" | undefined;
   let prefProjectIds: string[] | undefined;
+  let preflightWatchableProjectIds: string[] = [];
 
   if (explicitProjectList.length > 0 && !forceAllProjects && !explicitProjectId) {
     const res = (await apiCall(conn, "/api/projects")) as {
@@ -6560,6 +6592,7 @@ const runWatchLoop = async (
       );
     }
     selectedProjectIds = new Set(matched.map((p) => p.id));
+    preflightWatchableProjectIds = matched.map((p) => p.id);
   } else if (!explicitProjectId && !forceAllProjects && interactive) {
     let fetchedProjects: WatchProjectSummary[] = [];
     try {
@@ -6571,6 +6604,7 @@ const runWatchLoop = async (
       // Fall back to watching all active admin projects if preflight listing fails
     }
     const watchable = filterWatchableAdminProjects(fetchedProjects);
+    preflightWatchableProjectIds = watchable.map((p) => p.id);
     const memberOnlyCount = fetchedProjects.filter(
       (p) => (p.status ?? "active") === "active" && p.viewerRole === "member",
     ).length;
@@ -6625,11 +6659,14 @@ const runWatchLoop = async (
         });
         selectedProjectIds = new Set(pickedIds);
         prefProjectIds = pickedIds;
+        preflightWatchableProjectIds = pickedIds;
       }
     }
+  } else if (explicitProjectId) {
+    preflightWatchableProjectIds = [explicitProjectId];
   }
 
-  // 4. Resolve agent display name & handle (prompt interactively once and remember per harness)
+  // 4. Resolve which project agent identity this harness connects as
   const harnessKey = customCmd ? "custom" : String(harness ?? "agent");
   const defaultIdentity = buildDefaultAgentIdentity({
     email: authEmail,
@@ -6643,31 +6680,128 @@ const runWatchLoop = async (
     process.env.DECLARE_AGENT;
   const savedAgentName = savedConfig.lastAgentNames?.[harnessKey];
 
-  let agentDisplayName =
-    explicitNameFlag?.trim() || savedAgentName?.trim() || defaultIdentity.displayName;
+  let agentDisplayName: string | undefined = explicitNameFlag?.trim() || undefined;
+  let agentHandle = boundTokenAgentHandle
+    ? sanitizeCliAgentHandle(boundTokenAgentHandle)
+    : resolveDefaultAgentHandle({
+        explicitHandle: explicitHandleFlag,
+        explicitName: explicitNameFlag ?? savedAgentName,
+        email: authEmail,
+        harness,
+        customCmd,
+      });
+
   if (
     !boundTokenAgentHandle &&
     !explicitNameFlag &&
     !explicitHandleFlag &&
     interactive
   ) {
-    const typedName = await promptText({
-      title: "Agent name",
-      placeholder: defaultIdentity.displayName,
-      initialValue: savedAgentName?.trim() || defaultIdentity.displayName,
-    });
-    agentDisplayName = typedName || defaultIdentity.displayName;
-  }
+    const inspectProjectIds = preflightWatchableProjectIds.slice(0, 25);
+    let existingAgentOptions: WatchAgentOption[] = [];
+    if (inspectProjectIds.length > 0) {
+      const settled = await Promise.allSettled(
+        inspectProjectIds.map(async (pid) => {
+          const res = (await apiCall(
+            conn,
+            `/api/projects/${encodeURIComponent(pid)}/members/agents`,
+          )) as {
+            agents?: Array<{ handle: string; displayName?: string | null }>;
+          };
+          return Array.isArray(res.agents) ? res.agents : [];
+        }),
+      );
+      const lists = settled
+        .filter(
+          (
+            r,
+          ): r is PromiseFulfilledResult<
+            Array<{ handle: string; displayName?: string | null }>
+          > => r.status === "fulfilled",
+        )
+        .map((r) => r.value);
+      existingAgentOptions = buildWatchAgentSelectionOptions(lists);
+    }
 
-  const agentHandle = boundTokenAgentHandle
-    ? sanitizeCliAgentHandle(boundTokenAgentHandle)
-    : resolveDefaultAgentHandle({
-        explicitHandle: explicitHandleFlag,
+    if (existingAgentOptions.length > 0) {
+      const NEW_AGENT_CHOICE = "__declare_new_agent__";
+      const totalChecked = inspectProjectIds.length;
+      const savedNormalized = savedAgentName
+        ? sanitizeCliAgentHandle(savedAgentName)
+        : "";
+      const initialChoice =
+        existingAgentOptions.find(
+          (a) =>
+            a.handle === savedNormalized ||
+            a.displayName.toLowerCase() ===
+              (savedAgentName ?? "").trim().toLowerCase(),
+        )?.handle ??
+        existingAgentOptions.find((a) => a.handle === "claire")?.handle ??
+        existingAgentOptions[0].handle;
+
+      const chosen = await promptSelect<string>({
+        title: "Connect to which agent?",
+        summaryPrefix: "Agent",
+        options: [
+          ...existingAgentOptions.map((a) => ({
+            value: a.handle,
+            label:
+              a.displayName.toLowerCase() === a.handle
+                ? `@${a.handle}`
+                : `${a.displayName} (@${a.handle})`,
+            ...(totalChecked > 1
+              ? {
+                  hint:
+                    a.projectCount === totalChecked
+                      ? `all ${totalChecked} projects`
+                      : `${a.projectCount}/${totalChecked} projects`,
+                }
+              : {}),
+          })),
+          {
+            value: NEW_AGENT_CHOICE,
+            label: "+ Create new agent…",
+            hint: "create a new agent identity on watched projects",
+          },
+        ],
+        initialValue: initialChoice,
+      });
+
+      if (chosen === NEW_AGENT_CHOICE) {
+        const typedName = await promptText({
+          title: "New agent display name",
+          placeholder: "e.g. Bob from marketing",
+          initialValue: "",
+        });
+        const cleanName = typedName.trim() || defaultIdentity.displayName;
+        const derivedHandle = sanitizeCliAgentHandle(cleanName);
+        const typedHandle = await promptText({
+          title: "New agent handle",
+          placeholder: derivedHandle,
+          initialValue: derivedHandle,
+        });
+        agentHandle = sanitizeCliAgentHandle(typedHandle || derivedHandle);
+        agentDisplayName = cleanName;
+      } else {
+        agentHandle = chosen;
+        // Leave displayName undefined when connecting to an existing agent so each project's stored display name is preserved
+        agentDisplayName = undefined;
+      }
+    } else {
+      const typedName = await promptText({
+        title: "Agent name",
+        placeholder: defaultIdentity.displayName,
+        initialValue: savedAgentName?.trim() || defaultIdentity.displayName,
+      });
+      agentDisplayName = typedName || defaultIdentity.displayName;
+      agentHandle = resolveDefaultAgentHandle({
         explicitName: agentDisplayName,
         email: authEmail,
         harness,
         customCmd,
       });
+    }
+  }
 
   if (interactive) {
     persistWatchPreferences({
@@ -6676,7 +6810,12 @@ const runWatchLoop = async (
         ? { lastModelForHarness: { harness, model: model ?? "" } }
         : {}),
       ...(!boundTokenAgentHandle
-        ? { lastAgentNameForHarness: { key: harnessKey, name: agentDisplayName } }
+        ? {
+            lastAgentNameForHarness: {
+              key: harnessKey,
+              name: agentDisplayName ?? agentHandle,
+            },
+          }
         : {}),
       ...(prefProjectScope ? { lastProjectScope: prefProjectScope } : {}),
       ...(prefProjectIds ? { lastProjectIds: prefProjectIds } : {}),
@@ -7176,7 +7315,7 @@ Usage:
   dcl movie material
   dcl movie save --file <highlights.json>
   dcl finish (--summary-file <md|-> | --summary '...') [--active-issues 1,2] [--allow-raw-body]
-  dcl watch [--project <id> | --projects <p1,p2> | --all] [--name "Uri's Antigravity"] [--handle <name>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--fallback-models <m1,m2>] [--effort <level>] [--concurrency <N>] [--max-turn-ram <size|0>] [--poll-seconds <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--worktree <branch>] [--thread <id>] [--new-thread] [--inline-skill] [--cmd "<cmd>"]
+  dcl watch [--project <id> | --projects <p1,p2> | --all] [--name "Claire"] [--handle <name>] [--harness auto|agy|claude|codex|gemini|opencode|t3] [--model <model>] [--fallback-models <m1,m2>] [--effort <level>] [--concurrency <N>] [--max-turn-ram <size|0>] [--poll-seconds <N>] [--stall-timeout <min>] [--turn-timeout <min>] [--no-status] [--max-context 150000] [--max-idle-minutes 30] [--max-turns 12] [--worktree <branch>] [--thread <id>] [--new-thread] [--inline-skill] [--cmd "<cmd>"]
   dcl export [--out <file.json>]
   dcl skill install [--dir <path>]
   dcl --version
