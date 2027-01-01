@@ -177,7 +177,6 @@ describe("orchestrator admin-only enforcement and batch watcher lookup", () => {
       ["DELETE", "/api/projects/prj_1/schedules/sch_1"],
       ["POST", "/api/projects/prj_1/vault/proxy", { url: "https://example.com" }],
       ["POST", "/api/projects/prj_1/vault/refresh", { name: "X_OAUTH" }],
-      ["POST", "/api/projects/prj_1/usage", { harness: "claude", inputTokens: 100 }],
     ];
 
     for (const [method, path, body] of blockedRoutes) {

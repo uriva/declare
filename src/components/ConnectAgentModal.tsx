@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -21,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { formatModelShort, formatTimestamp, formatUserHandle } from "../lib/format";
+import { formatModelShort, formatTimestamp } from "../lib/format";
 import type {
   AgentMember,
   AgentWatcher,
@@ -37,7 +36,7 @@ import type {
   ProjectWebhook,
 } from "../types";
 
-type ModalView = "choose" | "agent-member" | "orchestrator" | "user-api" | "manage";
+type ModalView = "choose" | "agent-member" | "user-api" | "manage";
 
 interface ConnectAgentModalProps {
   project?: Project | null;
@@ -66,7 +65,6 @@ interface ConnectAgentModalProps {
 
 const VIEW_TITLES: Record<Exclude<ModalView, "choose">, string> = {
   "agent-member": "Add a project agent",
-  orchestrator: "Connect via CLI (dcl watch)",
   "user-api": "Connect via API as you",
   manage: "Manage connections",
 };
@@ -171,14 +169,6 @@ export const ConnectAgentModal = ({
   const [switchingAgent, setSwitchingAgent] = useState<string | null>(null);
   const [modelDraft, setModelDraft] = useState("");
   const [busyControlKey, setBusyControlKey] = useState<string | null>(null);
-  const [savingCoordinator, setSavingCoordinator] = useState(false);
-  const [installOs, setInstallOs] = useState<"unix" | "windows">(() => {
-    if (typeof navigator !== "undefined") {
-      const ua = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
-      if (/win/i.test(ua)) return "windows";
-    }
-    return "unix";
-  });
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const displayHost =
@@ -380,54 +370,16 @@ export const ConnectAgentModal = ({
     }
   };
 
-  const installCmd =
-    installOs === "windows"
-      ? `irm ${origin}/install.ps1 | iex`
-      : `curl -fsSL ${origin}/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"`;
-  const loginCmd = `dcl login --url ${origin} --token ${newToken ?? "<YOUR_TOKEN>"}`;
-  const watchCmd = "dcl watch";
-  const allOrchestratorCmds = [installCmd, loginCmd, watchCmd].join("\n");
   const humanDocsUrl = `${origin}/llms-human.txt`;
   const humanCurlCmd = project
     ? `curl -s -H "Authorization: Bearer ${newToken ?? "<YOUR_TOKEN>"}" ${origin}/api/projects/${project.id}/state`
     : `curl -s -H "Authorization: Bearer ${newToken ?? "<YOUR_TOKEN>"}" ${origin}/api/projects`;
 
-  const adminActiveProjects = projects.filter(
-    (p) =>
-      p.status === "active" &&
-      p.viewerRole === "admin" &&
-      p.canCoordinate !== false,
-  );
-  const connectedAdminCount = adminActiveProjects.filter(
-    (p) => Boolean(p.activeWatcher),
-  ).length;
   const isProjectAdmin = !project || viewerRole === "admin";
-  const projectAdmins = members.filter((m) => m.role === "admin");
-  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? "";
-  const effectiveCoordinator = project
-    ? (project.coordinatorEmail?.trim() || project.ownerEmail).toLowerCase()
-    : null;
-  const isDesignatedCoordinator =
-    !project ||
-    !normalizedViewer ||
-    !effectiveCoordinator ||
-    effectiveCoordinator === normalizedViewer;
-
-  const handleCoordinatorChange = async (nextEmail: string) => {
-    if (!project || !onUpdateCoordinator || savingCoordinator) return;
-    if (nextEmail === effectiveCoordinator) return;
-    setSavingCoordinator(true);
-    setError(null);
-    try {
-      await onUpdateCoordinator(nextEmail);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not switch coordinator",
-      );
-    } finally {
-      setSavingCoordinator(false);
-    }
-  };
+  // Keep optional coordinator props accepted by caller without rendering legacy orchestrator UI
+  void members;
+  void viewerEmail;
+  void onUpdateCoordinator;
 
   const liveAgents = agents.filter((a) => a.state !== "killed");
 
@@ -546,12 +498,13 @@ export const ConnectAgentModal = ({
                 </h2>
                 <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                   {project ? (
-                    connectedWatchers.length > 0 ? (
+                    agentMembers.length > 0 || connectedWatchers.length > 0 ? (
                       <>
                         <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-emerald-500" />
                         <span className="truncate text-emerald-700 dark:text-emerald-300">
-                          Claire connected on {project.name} (
-                          {connectedWatchers.map((w) => w.label).join(", ")})
+                          {agentMembers.length > 0
+                            ? `${agentMembers.length} ${agentMembers.length === 1 ? "agent" : "agents"} configured on ${project.name}`
+                            : `Agent connected on ${project.name} (${connectedWatchers.map((w) => w.label).join(", ")})`}
                         </span>
                       </>
                     ) : checkingConnection ? (
@@ -565,25 +518,13 @@ export const ConnectAgentModal = ({
                     ) : (
                       <>
                         <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-500" />
-                        <span>No orchestrator connected to {project.name}</span>
+                        <span>No agents connected to {project.name}</span>
                       </>
                     )
-                  ) : connectedAdminCount > 0 ? (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-emerald-500" />
-                      <span className="truncate text-emerald-700 dark:text-emerald-300">
-                        Orchestrator active on {connectedAdminCount} of{" "}
-                        {adminActiveProjects.length}{" "}
-                        {adminActiveProjects.length === 1 ? "project" : "projects"}
-                      </span>
-                    </>
                   ) : hasZeroProjects ? (
                     <span>Create a project first to run an agent</span>
                   ) : (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-amber-500" />
-                      <span>Account-wide agent &amp; API connections</span>
-                    </>
+                    <span>Open a project to add project agents, or create a personal API token</span>
                   )}
                 </div>
               </div>
@@ -630,7 +571,7 @@ export const ConnectAgentModal = ({
                   Create your first project first
                 </p>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  Create a project before connecting an agent so Claire has a
+                  Create a project before connecting an agent so it has a
                   workspace and Goals/Constraints document to run.
                 </p>
               </div>
@@ -653,57 +594,10 @@ export const ConnectAgentModal = ({
           {view === "choose" && (
             <>
               <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                Choose whether you&apos;re connecting an orchestrator (&ldquo;Claire&rdquo;)
-                to run projects, or using the API to represent you.
+                {project
+                  ? `Connect an AI agent strictly to ${project.name} via MCP/API, or create a personal API token representing you.`
+                  : "Agents connect per-project via MCP/API. Open a project to add an agent, or create a personal API token representing you."}
               </p>
-
-              {project && projectAdmins.length > 1 && onUpdateCoordinator && (
-                <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 px-3.5 py-2.5 space-y-1">
-                  <div className="flex items-center justify-between gap-3">
-                    <label
-                      htmlFor="connect-coordinator-select"
-                      className="text-xs font-medium text-neutral-700 dark:text-neutral-200 shrink-0"
-                    >
-                      Coordinator agent
-                    </label>
-                    {isProjectAdmin ? (
-                      <select
-                        id="connect-coordinator-select"
-                        value={effectiveCoordinator ?? ""}
-                        disabled={savingCoordinator}
-                        onChange={(e) =>
-                          void handleCoordinatorChange(e.target.value)
-                        }
-                        className="min-w-0 max-w-[220px] px-2.5 py-1 text-xs font-mono bg-transparent border border-neutral-200 dark:border-neutral-800 rounded-full text-neutral-800 dark:text-neutral-200 focus:outline-none focus:border-black dark:focus:border-white disabled:opacity-40 cursor-pointer"
-                      >
-                        {projectAdmins.map((a) => {
-                          const isSelf =
-                            a.email.toLowerCase() === normalizedViewer;
-                          return (
-                            <option
-                              key={a.email}
-                              value={a.email.toLowerCase()}
-                              className="bg-white dark:bg-[#111111]"
-                            >
-                              {formatUserHandle(a.email)}
-                              {isSelf ? " (you)" : ""}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    ) : (
-                      <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
-                        {formatUserHandle(effectiveCoordinator ?? "")}&apos;s
-                        agent
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                    Only the selected admin&apos;s machine can connect as Claire
-                    for {project.name}.
-                  </p>
-                </div>
-              )}
 
               <div className="space-y-2.5">
                 {project && isProjectAdmin && (
@@ -745,59 +639,6 @@ export const ConnectAgentModal = ({
 
                 <button
                   type="button"
-                  onClick={() => navigateTo("orchestrator")}
-                  className="w-full text-left rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 p-4 transition-colors cursor-pointer group"
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="p-2 rounded-lg bg-neutral-100 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 shrink-0">
-                      <Bot className="w-4 h-4" />
-                    </div>
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                          Connect an orchestrator (Claire)
-                        </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800/80 text-neutral-500 dark:text-neutral-400">
-                          account-wide
-                        </span>
-                        {connectedWatchers.length > 0 && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                            Connected
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                        Connect once on your machine via CLI (
-                        <code className="font-mono">dcl watch</code>) using your own AI
-                        coding subscription. Each run lets you choose your harness, model,
-                        and whether to activate it on all your projects or specific ones.
-                      </p>
-                      {project && viewerRole === "member" && (
-                        <p className="text-[11px] text-amber-700 dark:text-amber-300/90 leading-relaxed pt-0.5">
-                          You&apos;re a collaborator on {project.name} — only project admins
-                          can attach an orchestrator to it. Your orchestrator will only run
-                          on projects you admin.
-                        </p>
-                      )}
-                      {project &&
-                        viewerRole === "admin" &&
-                        !isDesignatedCoordinator &&
-                        effectiveCoordinator && (
-                          <p className="text-[11px] text-amber-700 dark:text-amber-300/90 leading-relaxed pt-0.5">
-                            {project.name} is currently coordinated by{" "}
-                            {formatUserHandle(effectiveCoordinator)}&apos;s
-                            agent. Switch the coordinator above to connect your
-                            own.
-                          </p>
-                        )}
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 mt-1 shrink-0 transition-colors" />
-                  </div>
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => navigateTo("user-api")}
                   className="w-full text-left rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 p-4 transition-colors cursor-pointer group"
                 >
@@ -819,8 +660,8 @@ export const ConnectAgentModal = ({
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
                         Act strictly under your own account via HTTP API — whether from a
                         personal AI agent, a script, or an integration. Edits and comments
-                        appear as you and cannot impersonate Claire or access Vault/admin
-                        endpoints.
+                        appear as you and cannot impersonate project agents or access
+                        Vault/admin endpoints.
                       </p>
                     </div>
                     <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 mt-1 shrink-0 transition-colors" />
@@ -1115,178 +956,6 @@ export const ConnectAgentModal = ({
             </div>
           )}
 
-          {view === "orchestrator" && (
-            <div className="space-y-4">
-              {!newToken && !showGuideWithoutToken ? (
-                renderCreateStep({
-                  scope: "agent",
-                  defaultName: "Claire orchestrator",
-                  placeholder: "e.g. MacBook Pro",
-                  prompt:
-                    "Create an account-wide orchestrator token for your machine. When you run dcl watch, you'll choose your harness, model, and which of your projects to activate.",
-                  existingHint: "Already have a token? Show setup commands",
-                })
-              ) : (
-                <>
-                  {renderTokenBanner()}
-
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="inline-flex items-center rounded-full border border-neutral-200 dark:border-neutral-800 p-0.5 text-[11px] font-mono">
-                        <button
-                          type="button"
-                          onClick={() => setInstallOs("unix")}
-                          className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
-                            installOs === "unix"
-                              ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                              : "text-neutral-500 hover:text-black dark:hover:text-white"
-                          }`}
-                        >
-                          macOS / Linux
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setInstallOs("windows")}
-                          className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
-                            installOs === "windows"
-                              ? "bg-black text-white dark:bg-white dark:text-[#0a0a0a]"
-                              : "text-neutral-500 hover:text-black dark:hover:text-white"
-                          }`}
-                        >
-                          Windows
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void copyText("all-orch", allOrchestratorCmds)}
-                        className="inline-flex items-center gap-1 text-[11px] font-mono text-neutral-500 hover:text-black dark:hover:text-white cursor-pointer"
-                      >
-                        {copiedKey === "all-orch" ? (
-                          <Check className="w-3 h-3 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        {copiedKey === "all-orch" ? "Copied all" : "Copy all"}
-                      </button>
-                    </div>
-
-                    <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#0d0d0d] p-3 space-y-2 font-mono text-[11px]">
-                      <CommandRow
-                        value={installCmd}
-                        copied={copiedKey === "install"}
-                        onCopy={() => void copyText("install", installCmd)}
-                        copyTitle="Copy install command"
-                      />
-                      <CommandRow
-                        value={loginCmd}
-                        copied={copiedKey === "login"}
-                        onCopy={() => void copyText("login", loginCmd)}
-                        copyTitle="Copy login command"
-                      />
-                      <CommandRow
-                        value={watchCmd}
-                        copied={copiedKey === "watch"}
-                        onCopy={() => void copyText("watch", watchCmd)}
-                        copyTitle="Copy watch command"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="border-t border-neutral-100 dark:border-neutral-800/80 pt-3">
-                    <button
-                      type="button"
-                      onClick={() => setShowDetails((v) => !v)}
-                      className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
-                    >
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 transition-transform ${
-                          showDetails ? "rotate-180" : ""
-                        }`}
-                      />
-                      <span>More options &amp; docs</span>
-                    </button>
-                    {showDetails && (
-                      <div className="mt-2.5 space-y-2 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                        <p>
-                          Installs{" "}
-                          <a
-                            href="https://bun.sh"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline"
-                          >
-                            bun
-                          </a>{" "}
-                          automatically if needed.{" "}
-                          <code className="font-mono">dcl watch</code> opens a menu to
-                          choose your harness (
-                          <code className="font-mono">agy</code>,{" "}
-                          <code className="font-mono">claude</code>,{" "}
-                          <code className="font-mono">codex</code>,{" "}
-                          <code className="font-mono">gemini</code>,{" "}
-                          <code className="font-mono">opencode</code>, or{" "}
-                          <code className="font-mono">t3</code>), model, and whether to
-                          watch all your admin projects or specific ones.
-                        </p>
-                        <p>
-                          For scripts or non-interactive use, pass{" "}
-                          <code className="font-mono">--harness</code>,{" "}
-                          <code className="font-mono">--model</code>,{" "}
-                          <code className="font-mono">--all</code>
-                          {project ? (
-                            <>
-                              {" "}
-                              or{" "}
-                              <code className="font-mono">
-                                --project {project.id}
-                              </code>
-                            </>
-                          ) : (
-                            <>
-                              {" "}
-                              or{" "}
-                              <code className="font-mono">--projects p1,p2</code>
-                            </>
-                          )}
-                          , and <code className="font-mono">--takeover</code> to move
-                          the active watcher from another machine.
-                        </p>
-                        <p className="flex items-center gap-3 font-mono">
-                          <a
-                            href={`${origin}/llms-agent.txt`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline hover:text-black dark:hover:text-white"
-                          >
-                            /llms-agent.txt
-                          </a>
-                          <a
-                            href={`${origin}/llms-integrations.txt`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline hover:text-black dark:hover:text-white"
-                          >
-                            /llms-integrations.txt
-                          </a>
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  {!newToken && showGuideWithoutToken && (
-                    <button
-                      type="button"
-                      onClick={() => setShowGuideWithoutToken(false)}
-                      className="text-xs text-neutral-500 dark:text-neutral-400 hover:text-black dark:hover:text-white underline underline-offset-2 cursor-pointer"
-                    >
-                      Create a new token instead
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-
           {view === "user-api" && (
             <div className="space-y-4">
               {!newToken && !showGuideWithoutToken ? (
@@ -1335,7 +1004,7 @@ export const ConnectAgentModal = ({
                           showDetails ? "rotate-180" : ""
                         }`}
                       />
-                      <span>Permissions &amp; Claire behavior</span>
+                      <span>Permissions &amp; agent behavior</span>
                     </button>
                     {showDetails && (
                       <div className="mt-2.5 space-y-1.5 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
@@ -1350,13 +1019,13 @@ export const ConnectAgentModal = ({
                           <strong className="font-medium text-neutral-700 dark:text-neutral-200">
                             Blocked:
                           </strong>{" "}
-                          Claire&apos;s <code className="font-mono">/agent/*</code> endpoints,
+                          project agent <code className="font-mono">/agent/*</code> endpoints,
                           Vault, webhooks, schedules, locks, members, and project settings.
                         </p>
                         <p>
-                          Commenting on human-owned issues won&apos;t wake Claire unless you
-                          mention <code className="font-mono">@claire</code> or reassign the
-                          issue to her.
+                          Commenting on human-owned issues only wakes a project agent when you
+                          mention <code className="font-mono">@handle</code>, it follows the
+                          thread, or you reassign the issue to it.
                         </p>
                       </div>
                     )}
@@ -1716,15 +1385,11 @@ export const ConnectAgentModal = ({
               data-mobile-terminal-note
               className="sm:hidden rounded-xl border border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/70 dark:bg-neutral-900/40 px-3 py-2.5 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed"
             >
-              <code className="font-mono text-neutral-700 dark:text-neutral-300">
-                dcl
-              </code>{" "}
-              runs from a computer or server terminal — copy the commands from
-              here or open{" "}
+              Copy the MCP config or API token from here, or open{" "}
               <span className="font-mono text-neutral-700 dark:text-neutral-300">
                 {displayHost}
               </span>{" "}
-              on your laptop when you&apos;re ready.
+              on your laptop when you&apos;re ready to connect an agent.
             </p>
           )}
         </div>

@@ -14,10 +14,8 @@ import type {
   ProjectLock,
   ProjectMember,
   ProjectSchedule,
-  ProjectUsageCompact,
   ProjectWebhook,
   SharedFile,
-  UsageBurnWindow,
   VaultSecret,
   WakeEvent,
   WidgetMetricSummary,
@@ -229,31 +227,6 @@ const compactEventForState = (event: LedgerEvent) => {
   return out;
 };
 
-const compactBurnWindowForState = (w: UsageBurnWindow) => ({
-  turns: w.turns,
-  uncachedTokens: w.uncachedTokens,
-  cachedTokens: w.cachedTokens,
-  totalTokens: w.totalTokens,
-  ...(w.costUsd != null ? { costUsd: w.costUsd } : {}),
-  ...(w.turns > 0
-    ? { avgUncachedTokensPerTurn: w.avgUncachedTokensPerTurn }
-    : {}),
-  ...(w.turns > 0 && w.uncachedTokensPerHour !== undefined
-    ? { uncachedTokensPerHour: w.uncachedTokensPerHour }
-    : {}),
-  ...(w.turns > 0 && w.uncachedTokensPerDay !== undefined
-    ? { uncachedTokensPerDay: w.uncachedTokensPerDay }
-    : {}),
-});
-
-const compactUsageForState = (usage: ProjectUsageCompact) => ({
-  last1h: compactBurnWindowForState(usage.last1h),
-  last24h: compactBurnWindowForState(usage.last24h),
-  last7d: compactBurnWindowForState(usage.last7d),
-  allTime: compactBurnWindowForState(usage.allTime),
-  lastTurnAt: usage.lastTurnAt,
-});
-
 const buildDocSummaryForState = (
   latest: DocVersion | null,
   opts: {
@@ -336,7 +309,6 @@ export interface BuildProjectStateInput {
   widgetMetrics?: WidgetMetricSummary[];
   sharedFiles?: SharedFile[];
   pendingChats?: PendingProjectChatSummary[];
-  usage?: ProjectUsageCompact | null;
   options?: ReadProjectStateOptions;
 }
 
@@ -547,7 +519,6 @@ export const buildCompactProjectState = (input: BuildProjectStateInput) => {
             })),
           }
         : {}),
-      ...(input.usage ? { usage: compactUsageForState(input.usage) } : {}),
       openIssueCount: openIssuesRaw.length,
       openIssues,
       totalClosedIssues: closedIssuesRaw.length,

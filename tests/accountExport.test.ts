@@ -660,7 +660,6 @@ describe("account data export", () => {
     expect(prj.media[0].downloadUrl).toBe(
       "/api/projects/prj_1/media/med_1.png?download=1",
     );
-    expect(prj.usage.turns).toHaveLength(1);
     expect(prj.userState.issueReads).toHaveLength(1);
     expect(prj.userState.issueSnoozes).toHaveLength(1);
 

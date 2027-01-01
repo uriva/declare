@@ -268,8 +268,7 @@ export const CollaboratorsModal = ({
                 )}
               </div>
               <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                Only the chosen admin&apos;s agent can connect as Claire.
-                Switching disconnects the current watcher.
+                Designated coordinator admin for this project.
               </p>
             </div>
           )}

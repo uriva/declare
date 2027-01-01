@@ -7,7 +7,6 @@ import type {
   Project,
   ProjectMember,
   ProjectSchedule,
-  ProjectUsageCompact,
   VaultSecret,
 } from "../src/types";
 import { readFileSync } from "node:fs";
@@ -499,48 +498,11 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
     );
   });
 
-  it("includes compact usage burn summary and oneShot schedule flags under the 18KB budget", () => {
+  it("includes oneShot schedule flags under the 18KB budget", () => {
     const latestDoc = makeLargeDoc();
     const issues = Array.from({ length: 12 }, (_, i) =>
       makeIssue(i + 1, "open", 6, i % 3 === 0 ? latestDoc : null),
     );
-    const usage: ProjectUsageCompact = {
-      last1h: {
-        turns: 2,
-        uncachedTokens: 15_000,
-        cachedTokens: 120_000,
-        totalTokens: 135_000,
-        costUsd: null,
-        avgUncachedTokensPerTurn: 7_500,
-      },
-      last24h: {
-        turns: 8,
-        uncachedTokens: 60_000,
-        cachedTokens: 420_000,
-        totalTokens: 480_000,
-        costUsd: 0.42,
-        avgUncachedTokensPerTurn: 7_500,
-        uncachedTokensPerHour: 2_500,
-      },
-      last7d: {
-        turns: 20,
-        uncachedTokens: 150_000,
-        cachedTokens: 1_050_000,
-        totalTokens: 1_200_000,
-        costUsd: 1.1,
-        avgUncachedTokensPerTurn: 7_500,
-        uncachedTokensPerDay: 21_429,
-      },
-      allTime: {
-        turns: 40,
-        uncachedTokens: 300_000,
-        cachedTokens: 2_100_000,
-        totalTokens: 2_400_000,
-        costUsd: 2.5,
-        avgUncachedTokensPerTurn: 7_500,
-      },
-      lastTurnAt: 1_700_000_090_000,
-    };
     const schedules: ProjectSchedule[] = [
       {
         id: "sch_recur",
@@ -559,7 +521,7 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
         id: "sch_once",
         projectId: "prj_synthetic_001",
         name: "Resume growth backlog",
-        prompt: "Continue lower-priority levers if burn is normal",
+        prompt: "Continue lower-priority levers",
         intervalMinutes: 0,
         oneShot: true,
         nextRunAt: 1_700_043_200_000,
@@ -580,47 +542,10 @@ describe("bounded read_project_state, read_document, and read_issue", () => {
       issues,
       events: makeEvents(20),
       schedules,
-      usage,
     });
 
     const prettyJson = JSON.stringify(state, null, 2);
     expect(prettyJson.length).toBeLessThanOrEqual(DEFAULT_STATE_MAX_PRETTY_CHARS);
-    expect(state.usage).toEqual({
-      last1h: {
-        turns: 2,
-        uncachedTokens: 15_000,
-        cachedTokens: 120_000,
-        totalTokens: 135_000,
-        avgUncachedTokensPerTurn: 7_500,
-      },
-      last24h: {
-        turns: 8,
-        uncachedTokens: 60_000,
-        cachedTokens: 420_000,
-        totalTokens: 480_000,
-        costUsd: 0.42,
-        avgUncachedTokensPerTurn: 7_500,
-        uncachedTokensPerHour: 2_500,
-      },
-      last7d: {
-        turns: 20,
-        uncachedTokens: 150_000,
-        cachedTokens: 1_050_000,
-        totalTokens: 1_200_000,
-        costUsd: 1.1,
-        avgUncachedTokensPerTurn: 7_500,
-        uncachedTokensPerDay: 21_429,
-      },
-      allTime: {
-        turns: 40,
-        uncachedTokens: 300_000,
-        cachedTokens: 2_100_000,
-        totalTokens: 2_400_000,
-        costUsd: 2.5,
-        avgUncachedTokensPerTurn: 7_500,
-      },
-      lastTurnAt: 1_700_000_090_000,
-    });
 
     const stateSchedules = state.schedules as Array<Record<string, unknown>>;
     expect(stateSchedules[0].oneShot).toBeUndefined();

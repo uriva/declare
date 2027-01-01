@@ -6,7 +6,6 @@ import type {
   IssueVaultRequest,
   ProjectDetail,
   ProjectSummary,
-  TurnUsageBrief,
 } from "../types";
 import { isAgentAuthor } from "./format";
 
@@ -19,7 +18,6 @@ export interface IssueThreadEntry {
   actions?: IssueAction[] | null;
   vaultRequests?: IssueVaultRequest[] | null;
   model?: string | null;
-  turnUsage?: TurnUsageBrief | null;
   createdAt: number;
 }
 
@@ -32,7 +30,6 @@ export const buildIssueThreadEntries = (
     | "actions"
     | "vaultRequests"
     | "authorModel"
-    | "openingTurnUsage"
     | "createdAt"
     | "comments"
   >,
@@ -56,7 +53,6 @@ export const buildIssueThreadEntries = (
         ? { vaultRequests: issue.vaultRequests }
         : {}),
       ...(issue.authorModel ? { model: issue.authorModel } : {}),
-      ...(issue.openingTurnUsage ? { turnUsage: issue.openingTurnUsage } : {}),
       createdAt: issue.createdAt,
     });
   }
@@ -73,7 +69,6 @@ export const buildIssueThreadEntries = (
         ? { vaultRequests: cm.vaultRequests }
         : {}),
       ...(cm.model ? { model: cm.model } : {}),
-      ...(cm.turnUsage ? { turnUsage: cm.turnUsage } : {}),
       createdAt: cm.createdAt,
     });
   }
@@ -506,19 +501,12 @@ export const applyServerReplyToDetail = (
         return {
           ...cm,
           ...(!cm.model && prev.model ? { model: prev.model } : {}),
-          ...(!cm.turnUsage && prev.turnUsage ? { turnUsage: prev.turnUsage } : {}),
         };
       });
       return {
         ...input.serverIssue,
         ...(!input.serverIssue.authorModel && prevIssue.authorModel
           ? { authorModel: prevIssue.authorModel }
-          : {}),
-        ...(!input.serverIssue.openingTurnUsage && prevIssue.openingTurnUsage
-          ? { openingTurnUsage: prevIssue.openingTurnUsage }
-          : {}),
-        ...(!input.serverIssue.usage && prevIssue.usage
-          ? { usage: prevIssue.usage }
           : {}),
         comments: mergedComments,
         isUnread: false,

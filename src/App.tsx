@@ -410,12 +410,6 @@ export const App = () => {
         ...(!serverIssue.authorModel && prevDetailIssue?.authorModel
           ? { authorModel: prevDetailIssue.authorModel }
           : {}),
-        ...(!serverIssue.openingTurnUsage && prevDetailIssue?.openingTurnUsage
-          ? { openingTurnUsage: prevDetailIssue.openingTurnUsage }
-          : {}),
-        ...(!serverIssue.usage && prevDetailIssue?.usage
-          ? { usage: prevDetailIssue.usage }
-          : {}),
         isUnread: false,
         isNotified: false,
         notifiedAt: null,
@@ -2782,8 +2776,8 @@ export const App = () => {
     flash(
       targetProject.status === "paused"
         ? `Opened #${createdIssue.number} (project paused)`
-        : hasWatcher
-          ? `Opened #${createdIssue.number} for Claire`
+        : hasWatcher || (activeDetail?.agentMembers?.length ?? 0) > 0
+          ? `Opened #${createdIssue.number}`
           : `Opened #${createdIssue.number} (no agent connected yet)`,
     );
   };
@@ -4575,8 +4569,8 @@ export const App = () => {
                         (activeDetail.chatUnreadCount ?? 0) > 0,
                       title:
                         (activeDetail.chatUnreadCount ?? 0) > 0
-                          ? `Private chat with Claire (${activeDetail.chatUnreadCount} unread)`
-                          : "Private chat with Claire (only visible to you)",
+                          ? `Private chat (${activeDetail.chatUnreadCount} unread)`
+                          : "Private chat (only visible to you)",
                       active: activeTab === "chat",
                       onClick: () => navigateTab("chat"),
                     },
@@ -5606,7 +5600,7 @@ export const App = () => {
                   const res = await api.generateMovieHighlights(project.id);
                   if (!res.woken) {
                     throw new Error(
-                      res.message || "Claire could not be woken.",
+                      res.message || "Agent could not be woken.",
                     );
                   }
                   await loadDetail(project.id, false);

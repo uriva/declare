@@ -118,7 +118,6 @@ describe("ConnectAgentModal zero-project & mobile guidance", () => {
     );
     expect(mobileNoteMatch).not.toBeNull();
     expect(mobileNoteMatch?.[0]).toContain("sm:hidden");
-    expect(mobileNoteMatch?.[1]).toContain("dcl");
     expect(mobileNoteMatch?.[1]).toContain("declare.uriv.me");
     expect(mobileNoteMatch?.[1]).toContain("laptop");
   });
@@ -142,24 +141,25 @@ describe("ConnectAgentModal zero-project & mobile guidance", () => {
 
     expect(html).not.toContain("data-zero-project-callout");
     expect(html).not.toContain("Create your first project");
+    expect(html).not.toContain("Connect an orchestrator");
     expect(html).toContain("data-mobile-terminal-note");
     expect(html).toContain("sm:hidden");
   });
 
-  it("keeps the zero-project callout and mobile note on orchestrator view and hides both on manage view", () => {
-    const orchHtml = renderToStaticMarkup(
+  it("keeps the zero-project callout and mobile note on user-api view and hides both on manage view", () => {
+    const apiHtml = renderToStaticMarkup(
       <ConnectAgentModal
         project={null}
         projects={[]}
         projectCount={0}
-        initialView="orchestrator"
+        initialView="user-api"
         onCreateProject={() => {}}
         onClose={() => {}}
         onChanged={() => {}}
       />,
     );
-    expect(orchHtml).toContain("data-zero-project-callout");
-    expect(orchHtml).toContain("data-mobile-terminal-note");
+    expect(apiHtml).toContain("data-zero-project-callout");
+    expect(apiHtml).toContain("data-mobile-terminal-note");
 
     const manageHtml = renderToStaticMarkup(
       <ConnectAgentModal

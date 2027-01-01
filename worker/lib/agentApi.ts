@@ -149,14 +149,38 @@ import {
   resolveVaultSecretsWithOAuthRefresh,
   scrubOAuthText,
 } from "./oauth";
-import {
-  parseUsageTimestamp,
-  queryProjectUsage,
-  recordTurnIssueTouch,
-  recordTurnIssueTouchByNumber,
-  sanitizeModelName,
-  sanitizeTurnId,
-} from "./usage";
+const sanitizeTurnId = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 80);
+  if (!trimmed || !/^[A-Za-z0-9._:-]+$/.test(trimmed)) return null;
+  return trimmed;
+};
+
+const sanitizeModelName = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 120);
+  return trimmed || null;
+};
+
+const parseTimestampInput = (raw: unknown): number | null => {
+  if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") {
+    return null;
+  }
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+  }
+  return null;
+};
 import { listActiveGraphFailures } from "./graphHealth";
 import { listCachedProjectWidgetSummaries } from "./metricHealth";
 import { listCachedProjectModelSummaries } from "./models";
@@ -530,31 +554,6 @@ export const handleAgentAction = async (
       );
     }
 
-    if (actionName === "read_usage") {
-      const includeBuckets =
-        params.includeBuckets !== undefined
-          ? params.includeBuckets !== false &&
-            String(params.includeBuckets).toLowerCase() !== "false"
-          : undefined;
-      const result = await queryProjectUsage(c.env.DB, project.id, {
-        hours: parseOptionalNumber(params.hours),
-        days: parseOptionalNumber(params.days),
-        since:
-          typeof params.since === "string" || typeof params.since === "number"
-            ? params.since
-            : undefined,
-        until:
-          typeof params.until === "string" || typeof params.until === "number"
-            ? params.until
-            : undefined,
-        model: typeof params.model === "string" ? params.model : undefined,
-        harness: typeof params.harness === "string" ? params.harness : undefined,
-        turns: parseOptionalNumber(params.turns ?? params.limit),
-        includeBuckets,
-      });
-      return c.json(result);
-    }
-
     if (actionName === "open_issue") {
       const title = String(params.title ?? "");
       const normalizedBody = normalizeAgentMarkdown(String(params.body ?? ""));
@@ -687,7 +686,6 @@ export const handleAgentAction = async (
         turnId: turnCtx.turnId,
         experiment: experimentSpec,
       });
-      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
       // Wake target agent if assigned to a different agent member (agent-to-agent delegation)
       if (
@@ -876,7 +874,6 @@ export const handleAgentAction = async (
         model: turnCtx.model,
         turnId: turnCtx.turnId,
       });
-      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
       // Wake target agent if assigned to a different agent member (agent-to-agent delegation)
       if (
@@ -1071,7 +1068,6 @@ export const handleAgentAction = async (
           reassignTo === "bot" ? (targetBotLabel ?? agentName) : reassignEmail,
         waitHours: Number.isFinite(waitHours) ? waitHours : undefined,
       });
-      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
 
       if (
         res.issue.status === "open" &&
@@ -1265,14 +1261,6 @@ export const handleAgentAction = async (
           issueNumber,
         },
       );
-      if (issueNumber != null) {
-        await recordTurnIssueTouchByNumber(
-          c.env.DB,
-          project.id,
-          turnCtx.turnId,
-          issueNumber,
-        );
-      }
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -1332,7 +1320,6 @@ export const handleAgentAction = async (
         model: turnCtx.model,
         turnId: turnCtx.turnId,
       });
-      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -1377,7 +1364,6 @@ export const handleAgentAction = async (
         model: turnCtx.model,
         turnId: turnCtx.turnId,
       });
-      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -1526,7 +1512,6 @@ export const handleAgentAction = async (
         model: turnCtx.model,
         turnId: turnCtx.turnId,
       });
-      await recordTurnIssueTouch(c.env.DB, project.id, turnCtx.turnId, res.issue.id);
       await updateClaireRunStep(
         c.env.DB,
         project.id,
@@ -1617,13 +1602,6 @@ export const handleAgentAction = async (
         )
         .run()
         .catch(() => {});
-
-      await recordTurnIssueTouch(
-        c.env.DB,
-        project.id,
-        turnCtx.turnId,
-        resolvedIssue.id,
-      );
 
       return c.json({
         ok: true,
@@ -3008,18 +2986,6 @@ export const registerControlPlaneRoutes = (
         ttlSeconds: body.ttlSeconds,
         force: Boolean(body.force),
       });
-      if (res.acquired) {
-        const lockIssueNum = parseLockIssueNumber(body.scope);
-        const turnId = sanitizeTurnId(c.req.header("x-declare-turn-id"));
-        if (lockIssueNum != null && turnId) {
-          await recordTurnIssueTouchByNumber(
-            c.env.DB,
-            access.project.id,
-            turnId,
-            lockIssueNum,
-          );
-        }
-      }
       return c.json(res, res.acquired ? 200 : 409);
     } catch (err) {
       return c.json(
@@ -3050,18 +3016,6 @@ export const registerControlPlaneRoutes = (
         note: body.note,
         ttlSeconds: body.ttlSeconds,
       });
-      if (res.renewed) {
-        const lockIssueNum = parseLockIssueNumber(body.scope);
-        const turnId = sanitizeTurnId(c.req.header("x-declare-turn-id"));
-        if (lockIssueNum != null && turnId) {
-          await recordTurnIssueTouchByNumber(
-            c.env.DB,
-            access.project.id,
-            turnId,
-            lockIssueNum,
-          );
-        }
-      }
       return c.json(res, res.renewed ? 200 : 409);
     } catch (err) {
       return c.json(
@@ -3526,7 +3480,7 @@ export const registerControlPlaneRoutes = (
     const createdBy = rawCreatedBy
       ? normalizeCanonicalAgentName(rawCreatedBy)
       : c.get("userEmail");
-    const firstRunAt = parseUsageTimestamp(body.firstRunAt);
+    const firstRunAt = parseTimestampInput(body.firstRunAt);
     const rawDelayMins = parseOptionalNumber(body.delayMinutes ?? body.inMinutes);
     const rawDelayHours = parseOptionalNumber(body.waitHours ?? body.inHours);
     const delayMinutes =
@@ -3935,28 +3889,5 @@ export const registerControlPlaneRoutes = (
         ? { unsubstitutedPlaceholders: result.unsubstitutedPlaceholders }
         : {}),
     });
-  });
-
-  // --- Per-Project Token Usage Telemetry ---
-  app.get("/api/projects/:id/usage", async (c) => {
-    const access = await deps.getProjectAccess(c, c.req.param("id"));
-    if (!access) return c.json({ error: "Project not found" }, 404);
-    return handleAgentAction(c, deps, access.project, "read_usage", {
-      hours: c.req.query("hours"),
-      days: c.req.query("days"),
-      since: c.req.query("since"),
-      until: c.req.query("until"),
-      model: c.req.query("model"),
-      harness: c.req.query("harness"),
-      turns: c.req.query("turns") ?? c.req.query("limit"),
-      includeBuckets: c.req.query("includeBuckets"),
-    });
-  });
-
-  // Legacy token usage telemetry endpoint (no-op; token accounting moved out of control plane)
-  app.post("/api/projects/:id/usage", async (c) => {
-    const admin = await requireProjectAdmin(c, c.req.param("id"));
-    if (!admin.ok) return admin.response;
-    return c.json({ ok: true, deprecated: true });
   });
 };

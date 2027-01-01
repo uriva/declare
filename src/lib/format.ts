@@ -1,4 +1,4 @@
-import type { AssigneeType, IssueUsageSummary, TurnUsageBrief } from "../types";
+import type { AssigneeType } from "../types";
 
 export const formatUserHandle = (value: string): string => {
   const trimmed = value.trim();
@@ -109,28 +109,6 @@ export const formatAssigneeTitle = (
   return `Assigned to ${assigneeLabel}`;
 };
 
-export const formatTokenCount = (tokens: number): string => {
-  const n = Math.max(0, Math.round(tokens));
-  if (n < 1_000) return String(n);
-  if (n < 1_000_000) {
-    const val = n / 1_000;
-    return `${val >= 100 ? Math.round(val) : Number(val.toFixed(1))}K`;
-  }
-  if (n < 1_000_000_000) {
-    const val = n / 1_000_000;
-    return `${val >= 100 ? Math.round(val) : Number(val.toFixed(1))}M`;
-  }
-  const val = n / 1_000_000_000;
-  return `${Number(val.toFixed(2))}B`;
-};
-
-export const formatUsdCost = (costUsd: number | null | undefined): string | null => {
-  if (costUsd == null || !Number.isFinite(costUsd) || costUsd <= 0) return null;
-  if (costUsd < 0.01) return `<$0.01`;
-  if (costUsd < 10) return `$${costUsd.toFixed(2)}`;
-  return `$${costUsd.toFixed(1)}`;
-};
-
 export const formatModelShort = (model: string): string => {
   let clean = model.trim();
   if (!clean) return "";
@@ -142,63 +120,4 @@ export const formatModelShort = (model: string): string => {
     return `${clean.slice(0, 31)}…`;
   }
   return clean;
-};
-
-export const formatIssueUsageLabel = (
-  usage: IssueUsageSummary | null | undefined,
-): string | null => {
-  if (!usage || usage.totalTokens <= 0) return null;
-  const primary =
-    usage.uncachedTokens > 0 ? usage.uncachedTokens : usage.totalTokens;
-  const prefix = usage.estimated ? "~" : "";
-  return `${prefix}${formatTokenCount(primary)} tokens`;
-};
-
-export const formatIssueUsageTitle = (usage: IssueUsageSummary): string => {
-  const parts: string[] = [];
-  if (usage.uncachedTokens > 0) {
-    parts.push(`${formatTokenCount(usage.uncachedTokens)} uncached`);
-  }
-  if (usage.cachedTokens > 0) {
-    parts.push(`${formatTokenCount(usage.cachedTokens)} cached`);
-  }
-  if (parts.length === 0 && usage.totalTokens > 0) {
-    parts.push(`${formatTokenCount(usage.totalTokens)} tokens`);
-  }
-  const cost = formatUsdCost(usage.costUsd);
-  if (cost) parts.push(cost);
-  if (usage.turns > 0) {
-    parts.push(`${usage.turns} ${usage.turns === 1 ? "turn" : "turns"}`);
-  }
-  if (usage.models.length > 0) {
-    parts.push(usage.models.slice(0, 3).join(", "));
-  }
-  if (usage.estimated) {
-    parts.push("estimated across shared turns");
-  }
-  return parts.join(" · ");
-};
-
-export const formatCommentModelTitle = (
-  model: string,
-  turnUsage?: TurnUsageBrief | null,
-): string => {
-  const parts: string[] = [model.trim()];
-  if (turnUsage) {
-    if (turnUsage.harness && turnUsage.harness !== "unknown") {
-      parts.push(turnUsage.harness);
-    }
-    if (turnUsage.uncachedTokens > 0) {
-      const cachedNote =
-        turnUsage.cachedTokens > 0
-          ? ` (${formatTokenCount(turnUsage.cachedTokens)} cached)`
-          : "";
-      parts.push(`${formatTokenCount(turnUsage.uncachedTokens)} uncached${cachedNote}`);
-    } else if (turnUsage.totalTokens > 0) {
-      parts.push(`${formatTokenCount(turnUsage.totalTokens)} tokens`);
-    }
-    const cost = formatUsdCost(turnUsage.costUsd);
-    if (cost) parts.push(cost);
-  }
-  return parts.filter(Boolean).join(" · ");
 };

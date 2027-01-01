@@ -29,7 +29,6 @@ import {
   heartbeatProjectAgent,
   postBoardMessage,
 } from "../worker/lib/swarm";
-import { recordProjectUsage } from "../worker/lib/usage";
 
 const createSqliteD1 = (): { db: D1Database; raw: DatabaseSync } => {
   const raw = new DatabaseSync(":memory:");
@@ -195,19 +194,6 @@ describe("anti-waste proactive engine (proactive.ts)", () => {
       .prepare("UPDATE agent_runs SET status = 'done' WHERE project_id = ?")
       .bind(project.id)
       .run();
-
-    // Gate 3: 24h uncached burn >= 80% of 1M cap -> skipped!
-    await recordProjectUsage(db, {
-      projectId: project.id,
-      harness: "agy",
-      model: "gemini-4",
-      inputTokens: 700_000,
-      outputTokens: 150_000,
-      createdAt: t0 - 3600_000,
-    });
-    const capped = await evaluateProjectProactiveChecks(env, project, t0);
-    expect(capped.skippedReason).toBe("budget_headroom_exhausted");
-    expect(capped.fired).toEqual([]);
   });
 
   it("fires goal.stagnant noting repeated non-scaling lever without mandating red-teamer + respects 7d cooldown", async () => {

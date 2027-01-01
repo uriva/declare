@@ -372,24 +372,7 @@ export const evaluateProjectProactiveChecks = async (
     return { projectId: project.id, skippedReason: "pending_proactive_wake", fired };
   }
 
-  // Gate 3: budget headroom check (if numeric daily cap exists in doc and 24h burn >= 80%, suppress)
   const latestDoc = await getLatestDocVersion(env.DB, project.id);
-  const dailyBudget = parseDocDailyTokenBudget(latestDoc?.content);
-  if (dailyBudget != null && dailyBudget > 0) {
-    const usageRow = (await env.DB
-      .prepare(
-        `SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS uncached
-         FROM project_usage
-         WHERE project_id = ? AND created_at >= ?`,
-      )
-      .bind(project.id, now - 24 * 60 * 60_000)
-      .first()
-      .catch(() => null)) as Row | null;
-    const uncached24h = Number(usageRow?.uncached ?? 0);
-    if (uncached24h >= dailyBudget * PROACTIVE_BUDGET_HEADROOM_RATIO) {
-      return { projectId: project.id, skippedReason: "budget_headroom_exhausted", fired };
-    }
-  }
 
   // Load open issues & recent closed experiments once for checks 1–3
   const [openIssueRows, closedExpRows] = await Promise.all([
@@ -725,23 +708,13 @@ const checkEmptyPipeline = async (
   const prev = await getProactiveState(env.DB, project.id, "explore.empty_pipeline", "project");
   if (prev && prev.cooldownUntil > now) return false;
 
-  const [lastEventRow, lastUsageRow] = await Promise.all([
-    env.DB
-      .prepare("SELECT MAX(timestamp) AS ts FROM events WHERE project_id = ?")
-      .bind(project.id)
-      .first()
-      .catch(() => null) as Promise<Row | null>,
-    env.DB
-      .prepare("SELECT MAX(created_at) AS ts FROM project_usage WHERE project_id = ?")
-      .bind(project.id)
-      .first()
-      .catch(() => null) as Promise<Row | null>,
-  ]);
+  const lastEventRow = (await env.DB
+    .prepare("SELECT MAX(timestamp) AS ts FROM events WHERE project_id = ?")
+    .bind(project.id)
+    .first()
+    .catch(() => null)) as Row | null;
 
-  const lastActivityAt = Math.max(
-    Number(lastEventRow?.ts ?? 0),
-    Number(lastUsageRow?.ts ?? 0),
-  );
+  const lastActivityAt = Number(lastEventRow?.ts ?? 0);
   if (lastActivityAt > 0 && now - lastActivityAt < EMPTY_PIPELINE_IDLE_THRESHOLD_MS) {
     return false;
   }

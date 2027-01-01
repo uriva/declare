@@ -427,11 +427,5 @@ describe("CLI HELP, SKILL.md, and ConnectAgentModal consistency", () => {
     expect(watchLine).toContain("--thread");
     expect(watchLine).toContain("--new-thread");
     expect(skillMd).toContain('&& export PATH="$HOME/.local/bin:$PATH"');
-
-    const modalSrc = readFileSync(
-      join(REPO_ROOT, "src", "components", "ConnectAgentModal.tsx"),
-      "utf8",
-    );
-    expect(modalSrc).toContain('&& export PATH="$HOME/.local/bin:$PATH"');
   });
 });

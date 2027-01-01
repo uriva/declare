@@ -1032,7 +1032,7 @@ export const VaultTab = ({
 
             {secrets.length === 0 ? (
               <div className="text-center py-10 px-4 text-sm text-neutral-400 dark:text-neutral-500">
-                Vault is empty. Claire will open a permission issue when she needs a
+                Vault is empty. Agents will open a permission issue when they need a
                 token.
               </div>
             ) : (

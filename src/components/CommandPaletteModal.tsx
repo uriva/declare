@@ -781,7 +781,7 @@ export const CommandPaletteModal = ({
                     <div key="claire-action">
                       {showClaireHeading && (
                         <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                          Claire
+                          Agent
                         </div>
                       )}
                       <button
@@ -808,7 +808,7 @@ export const CommandPaletteModal = ({
                             <div className="text-sm font-medium truncate">
                               {sendingTarget === "issue"
                                 ? "Opening issue…"
-                                : "Open issue for Claire"}
+                                : "Open issue"}
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
                               {activeRun ? (
@@ -851,7 +851,7 @@ export const CommandPaletteModal = ({
                     <div key="claire-chat-action">
                       {showClaireHeading && (
                         <div className="px-2.5 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                          Claire
+                          Agent
                         </div>
                       )}
                       <button
@@ -883,7 +883,7 @@ export const CommandPaletteModal = ({
                             <div className="mt-0.5 flex items-center gap-1 text-xs text-neutral-500 dark:text-neutral-400">
                               <Lock className="w-3 h-3 shrink-0" />
                               <span className="truncate">
-                                Private chat with Claire (only visible to you)
+                                Private chat (only visible to you)
                               </span>
                             </div>
                           </div>
@@ -975,14 +975,14 @@ export const CommandPaletteModal = ({
               <div>
                 {isPaused
                   ? trimmed
-                    ? "No matching results. This project is paused — resume it to wake Claire."
-                    : "This project is paused — resume it to wake Claire."
+                    ? "No matching results. This project is paused — resume it to wake agents."
+                    : "This project is paused — resume it to wake agents."
                   : isKilled
                     ? trimmed
-                      ? "No matching results. This project is killed — Claire is inactive."
-                      : "This project is killed — Claire is inactive."
+                      ? "No matching results. This project is killed — agents are inactive."
+                      : "This project is killed — agents are inactive."
                     : canSendToClaire
-                      ? "Type a message to send to Claire."
+                      ? "Type a message to send to your agent."
                       : "No matching results."}
               </div>
               {activeRun && canSendToClaire && (
@@ -1034,7 +1034,7 @@ export const CommandPaletteModal = ({
                     ? `↑↓ navigate · ↵ select · ${modEnterLabel} send to all`
                     : hasNavigableOptions
                       ? canSendToClaire
-                        ? "↑↓ navigate · ↵ select · Type to ask Claire"
+                        ? "↑↓ navigate · ↵ select · Type to message agent"
                         : canBroadcastAll
                           ? "↑↓ navigate · ↵ select · Type to message all projects"
                           : "↑↓ navigate · ↵ select"
@@ -1043,7 +1043,7 @@ export const CommandPaletteModal = ({
                         : hasBroadcastOption
                           ? "↵ arm broadcast (requires 2nd confirmation) · Shift+↵ newline"
                           : canSendToClaire
-                            ? "Type to open an issue or chat with Claire · Shift+↵ newline"
+                            ? "Type to open an issue or chat · Shift+↵ newline"
                             : "Updates post to Issues & Log"}
             </span>
             <span className="sm:hidden">
@@ -1051,7 +1051,7 @@ export const CommandPaletteModal = ({
                 ? "Tap Confirm send to broadcast"
                 : hasOtherProjects || hasIssueActions
                   ? canSendToClaire
-                    ? "Tap an action or type to ask Claire"
+                    ? "Tap an action or type to message agent"
                     : canBroadcastAll
                       ? "Tap an action or type to message all"
                       : "Tap an action"

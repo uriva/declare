@@ -10,7 +10,6 @@ import type {
   ProjectMember,
   ProjectSchedule,
   ProjectStatus,
-  ProjectUsageSummary,
   SharedFile,
 } from "../../src/types";
 import { buildProjectMediaUrl, MEDIA_MIME_TABLE } from "../../src/lib/media";
@@ -22,7 +21,6 @@ import {
   listProjectMembers,
   listProjects,
 } from "./store";
-import { getProjectUsageSummary } from "./usage";
 
 type Row = Record<string, unknown>;
 
@@ -163,22 +161,6 @@ export interface ExportedMediaItem {
   downloadUrl: string;
 }
 
-export interface ExportedUsageTurn {
-  id: string;
-  harness: string;
-  model: string | null;
-  threadId: string | null;
-  turnId: string | null;
-  inputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  outputTokens: number;
-  costUsd: number | null;
-  durationMs: number | null;
-  subagentCount: number;
-  createdAt: number;
-}
-
 export interface ExportedProject {
   id: string;
   slug: string;
@@ -202,10 +184,6 @@ export interface ExportedProject {
   webhooks: ExportedWebhook[];
   vaultSecrets: ExportedVaultSecretMeta[];
   media: ExportedMediaItem[];
-  usage: {
-    summary: ProjectUsageSummary;
-    turns: ExportedUsageTurn[];
-  };
   agents?: ProjectAgent[];
   boardMessages?: BoardMessage[];
   proactiveState?: Array<{
@@ -550,60 +528,6 @@ const fetchAllMediaMetadata = async (
   }
 };
 
-const fetchAllUsageTurns = async (
-  db: D1Database,
-  projectId: string,
-): Promise<ExportedUsageTurn[]> => {
-  try {
-    let results: Row[] = [];
-    try {
-      const q = await db
-        .prepare(
-          `SELECT id, harness, model, thread_id, turn_id, input_tokens,
-                  cache_read_tokens, cache_write_tokens, output_tokens,
-                  cost_usd, duration_ms, subagent_count, created_at
-           FROM project_usage
-           WHERE project_id = ?
-           ORDER BY created_at ASC`,
-        )
-        .bind(projectId)
-        .all();
-      results = q.results as Row[];
-    } catch {
-      const q = await db
-        .prepare(
-          `SELECT id, harness, model, thread_id, input_tokens,
-                  cache_read_tokens, cache_write_tokens, output_tokens,
-                  cost_usd, duration_ms, subagent_count, created_at
-           FROM project_usage
-           WHERE project_id = ?
-           ORDER BY created_at ASC`,
-        )
-        .bind(projectId)
-        .all();
-      results = q.results as Row[];
-    }
-
-    return results.map((r) => ({
-      id: String(r.id),
-      harness: String(r.harness ?? "unknown"),
-      model: r.model ? String(r.model) : null,
-      threadId: r.thread_id ? String(r.thread_id) : null,
-      turnId: r.turn_id ? String(r.turn_id) : null,
-      inputTokens: Number(r.input_tokens ?? 0),
-      cacheReadTokens: Number(r.cache_read_tokens ?? 0),
-      cacheWriteTokens: Number(r.cache_write_tokens ?? 0),
-      outputTokens: Number(r.output_tokens ?? 0),
-      costUsd: r.cost_usd != null ? Number(r.cost_usd) : null,
-      durationMs: r.duration_ms != null ? Number(r.duration_ms) : null,
-      subagentCount: Number(r.subagent_count ?? 0),
-      createdAt: Number(r.created_at),
-    }));
-  } catch {
-    return [];
-  }
-};
-
 const fetchUserProjectState = async (
   db: D1Database,
   projectId: string,
@@ -697,8 +621,6 @@ export const exportAccountData = async (
       webhooks,
       vaultSecrets,
       media,
-      usageSummary,
-      usageTurns,
       agents,
       boardResult,
       proactiveState,
@@ -715,8 +637,6 @@ export const exportAccountData = async (
       fetchWebhooksMetadata(db, project.id),
       fetchVaultSecretsMetadata(db, project.id),
       fetchAllMediaMetadata(db, project.id),
-      getProjectUsageSummary(db, project.id, now),
-      fetchAllUsageTurns(db, project.id),
       listProjectAgents(db, project.id).catch(() => []),
       listBoardMessages(db, project.id, { limit: 200 }).catch(() => ({
         messages: [] as BoardMessage[],
@@ -749,10 +669,6 @@ export const exportAccountData = async (
       webhooks,
       vaultSecrets,
       media,
-      usage: {
-        summary: usageSummary,
-        turns: usageTurns,
-      },
       ...(agents.length > 0 ? { agents } : {}),
       ...(boardResult.messages.length > 0 ? { boardMessages: boardResult.messages } : {}),
       ...(proactiveState.length > 0 ? { proactiveState } : {}),

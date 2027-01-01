@@ -125,25 +125,6 @@ export type IssueVaultRequest =
   | IssueVaultHostUpdateRequest
   | IssueVaultOAuthRequest;
 
-export interface TurnUsageBrief {
-  model: string | null;
-  harness: string;
-  uncachedTokens: number;
-  cachedTokens: number;
-  totalTokens: number;
-  costUsd: number | null;
-}
-
-export interface IssueUsageSummary {
-  turns: number;
-  uncachedTokens: number;
-  cachedTokens: number;
-  totalTokens: number;
-  costUsd: number | null;
-  estimated: boolean;
-  models: string[];
-}
-
 export interface IssueComment {
   id: string;
   issueId: string;
@@ -156,7 +137,6 @@ export interface IssueComment {
   vaultRequests?: IssueVaultRequest[] | null;
   model?: string | null;
   turnId?: string | null;
-  turnUsage?: TurnUsageBrief | null;
   createdAt: number;
 }
 
@@ -195,8 +175,6 @@ export interface Issue {
   snoozedUntil?: number | null;
   authorModel?: string | null;
   authorTurnId?: string | null;
-  openingTurnUsage?: TurnUsageBrief | null;
-  usage?: IssueUsageSummary | null;
   experiment?: ExperimentSpec | null;
 }
 
@@ -221,108 +199,6 @@ export interface ProjectSummary extends Project {
   viewerRole: ProjectMemberRole;
   canCoordinate?: boolean;
   activeWatcher?: AgentWatcher | null;
-  usage24hTokens?: number;
-  usage7dTokens?: number;
-  usageTotalTokens?: number;
-  usage24hUncachedTokens?: number;
-  usage7dUncachedTokens?: number;
-  usageTotalUncachedTokens?: number;
-}
-
-export interface TokenUsageTotals {
-  turns: number;
-  inputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-  costUsd: number | null;
-}
-
-export interface TokenUsageBucket {
-  startAt: number;
-  turns: number;
-  uncachedTokens: number;
-  cachedTokens: number;
-  totalTokens: number;
-}
-
-export interface ModelUsageBreakdown extends TokenUsageTotals {
-  model: string;
-  harness: string;
-}
-
-export interface ProjectUsageSummary {
-  last24h: TokenUsageTotals;
-  last7d: TokenUsageTotals;
-  allTime: TokenUsageTotals;
-  byModel: ModelUsageBreakdown[];
-  lastTurnAt: number | null;
-  hourly24h?: TokenUsageBucket[];
-  daily14d?: TokenUsageBucket[];
-}
-
-export interface UsageTurnEntry {
-  id: string;
-  harness: string;
-  model: string | null;
-  threadId: string | null;
-  turnId?: string | null;
-  inputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  outputTokens: number;
-  uncachedTokens: number;
-  cachedTokens: number;
-  totalTokens: number;
-  costUsd: number | null;
-  durationMs: number | null;
-  subagentCount: number;
-  createdAt: number;
-}
-
-export interface UsageBurnWindow {
-  turns: number;
-  uncachedTokens: number;
-  cachedTokens: number;
-  totalTokens: number;
-  costUsd: number | null;
-  avgUncachedTokensPerTurn: number;
-  uncachedTokensPerHour?: number;
-  uncachedTokensPerDay?: number;
-}
-
-export interface ProjectUsageCompact {
-  last1h: UsageBurnWindow;
-  last24h: UsageBurnWindow;
-  last7d: UsageBurnWindow;
-  allTime: UsageBurnWindow;
-  lastTurnAt: number | null;
-}
-
-export interface ProjectUsageWindowSummary {
-  since: number | null;
-  until: number;
-  hours: number | null;
-  model: string | null;
-  harness: string | null;
-  totals: TokenUsageTotals & {
-    uncachedTokens: number;
-    cachedTokens: number;
-    avgUncachedTokensPerTurn: number;
-    totalSubagents: number;
-    avgDurationMs: number | null;
-    uncachedTokensPerHour: number | null;
-  };
-  byModel: ModelUsageBreakdown[];
-}
-
-export interface ProjectUsageQueryResult {
-  usage: ProjectUsageSummary;
-  burn: ProjectUsageCompact;
-  window?: ProjectUsageWindowSummary;
-  recentTurns: UsageTurnEntry[];
-  totalMatchingTurns: number;
 }
 
 export interface AssignedIssueSummary {
@@ -345,8 +221,6 @@ export interface AssignedIssueSummary {
   snoozedUntil?: number | null;
   authorModel?: string | null;
   authorTurnId?: string | null;
-  openingTurnUsage?: TurnUsageBrief | null;
-  usage?: IssueUsageSummary | null;
   experiment?: ExperimentSpec | null;
 }
 
@@ -802,7 +676,6 @@ export interface ProjectDetail {
   movieHighlights: ProjectMovieHighlights[];
   scheduledWakeups?: ScheduledWakeup[];
   latestWakeEventId?: number;
-  usage?: ProjectUsageSummary;
   agents?: ProjectAgent[];
   agentMembers?: AgentMember[];
   boardMessages?: BoardMessage[];
