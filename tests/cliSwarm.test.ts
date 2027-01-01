@@ -9,6 +9,7 @@ import {
   buildWakePrompt,
   classifyHarnessError,
   collectUnsupportedHarnessFlagWarnings,
+  DEFAULT_DECLARE_PUBLIC_URL,
   DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES,
   describeWakeActivity,
   ensureProjectAgentCredentials,
@@ -17,6 +18,7 @@ import {
   extractIssueNumberFromHarnessLine,
   extractWakeIssueNumbers,
   findUnknownFlags,
+  formatExternalAttributionSignature,
   HarnessProcessError,
   HELP,
   mergeWatchProjectState,
@@ -152,13 +154,26 @@ describe("buildWakePrompt proactive banners, agent handle identity, and runtime 
     expect(evalDue).toContain("dcl issue verdict");
   });
 
-  it("omits removed token usage and legacy Claire copy from wake prompts", () => {
+  it("omits removed token usage and legacy Claire copy from wake prompts and includes dynamic external attribution", () => {
+    expect(DEFAULT_DECLARE_PUBLIC_URL).toBe("https://declare.uriv.me");
+    expect(
+      formatExternalAttributionSignature({ agentName: "agy" }),
+    ).toBe("- antigravity via declare.uriv.me on behalf of the user");
+    expect(
+      formatExternalAttributionSignature({
+        agentName: "claude",
+        serverUrl: "https://custom.declare.example/foo",
+      }),
+    ).toBe("- claude via custom.declare.example on behalf of the user");
+
     const prompt = buildWakePrompt("prj_1", [mkWake(10, "manual.ping", "Check in")], {
       isNewThread: true,
       skillPath: "/skills/SKILL.md",
       agentName: "agy",
+      serverUrl: DEFAULT_DECLARE_PUBLIC_URL,
     });
     expect(prompt).toContain("You are agent `@agy` for project `prj_1`");
+    expect(prompt).toContain("- antigravity via declare.uriv.me on behalf of the user");
     expect(prompt).toContain("dcl issue subscribe <N>");
     expect(prompt).not.toContain("dcl usage");
     expect(prompt).not.toContain("claire");

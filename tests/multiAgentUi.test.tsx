@@ -3,7 +3,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { VaultTab } from "../src/components/VaultTab";
 import { ConnectAgentModal } from "../src/components/ConnectAgentModal";
 import { ChatTab } from "../src/components/ChatTab";
-import type { AgentMember, Project, VaultSecret } from "../src/types";
+import {
+  CollaboratorsModal,
+  groupProjectTokens,
+} from "../src/components/CollaboratorsModal";
+import type {
+  AgentMember,
+  ApiTokenInfo,
+  Project,
+  ProjectMember,
+  VaultSecret,
+} from "../src/types";
 
 const makeAgent = (overrides: Partial<AgentMember> = {}): AgentMember => ({
   projectId: "prj_1",
@@ -183,5 +193,128 @@ describe("Multi-agent UI surfaces", () => {
     expect(multiHtml).toContain("@instinct");
     expect(multiHtml).toContain("Facebook Ads");
     expect(multiHtml).toContain("Private chat with @muse");
+  });
+
+  it("CollaboratorsModal (Members) renders humans, agents, active keys, and seen/sent timestamps", () => {
+    const now = Date.now();
+    const members: ProjectMember[] = [
+      {
+        projectId: "prj_1",
+        email: "uri@example.com",
+        role: "admin",
+        invitedBy: "uri@example.com",
+        createdAt: now - 86_400_000,
+      },
+    ];
+    const agents: AgentMember[] = [
+      makeAgent({
+        handle: "agy",
+        displayName: "Agy",
+        provider: "agy",
+        bio: "Local Antigravity",
+        allowedSecrets: null,
+      }),
+      makeAgent({
+        handle: "muse",
+        displayName: "Muse",
+        provider: "mcp",
+        bio: "Facebook Ads",
+        allowedSecrets: ["META_ADS_TOKEN"],
+      }),
+    ];
+    const tokens: ApiTokenInfo[] = [
+      {
+        id: "tok_human_1",
+        userEmail: "uri@example.com",
+        projectId: null,
+        agentHandle: null,
+        name: "Personal API key",
+        scope: "human",
+        tokenPrefix: "dcl_hum1",
+        lastUsedAt: now - 60_000,
+        createdAt: now - 3_600_000,
+        revokedAt: null,
+      },
+      {
+        id: "tok_agy_1",
+        userEmail: "uri@example.com",
+        projectId: "prj_1",
+        agentHandle: "agy",
+        name: "agy (laptop)",
+        scope: "agent",
+        tokenPrefix: "dcl_agy1",
+        lastUsedAt: now - 15_000,
+        createdAt: now - 3_600_000,
+        revokedAt: null,
+      },
+      {
+        id: "tok_orphan_1",
+        userEmail: "old@example.com",
+        projectId: "prj_1",
+        agentHandle: "legacy",
+        name: "legacy key",
+        scope: "agent",
+        tokenPrefix: "dcl_leg1",
+        lastUsedAt: null,
+        createdAt: now - 7_200_000,
+        revokedAt: null,
+      },
+    ];
+
+    const grouped = groupProjectTokens("prj_1", members, agents, tokens);
+    expect(grouped.humanTokens["uri@example.com"].map((t) => t.id)).toEqual(["tok_human_1"]);
+    expect(grouped.agentTokens["agy"].map((t) => t.id)).toEqual(["tok_agy_1"]);
+    expect(grouped.otherTokens.map((t) => t.id)).toEqual(["tok_orphan_1"]);
+
+    const html = renderToStaticMarkup(
+      <CollaboratorsModal
+        projectId="prj_1"
+        projectName="Demo Project"
+        members={members}
+        agentMembers={agents}
+        projectTokens={tokens}
+        entityActivity={{
+          "human:uri@example.com": {
+            lastSeenAt: now - 60_000,
+            lastSentAt: now - 300_000,
+          },
+          "agent:agy": {
+            lastSeenAt: now - 15_000,
+            lastSentAt: now - 120_000,
+          },
+          "agent:muse": {
+            lastSeenAt: null,
+            lastSentAt: now - 600_000,
+          },
+        }}
+        viewerEmail="uri@example.com"
+        viewerRole="admin"
+        onClose={vi.fn()}
+        onInvite={vi.fn()}
+        onUpdateRole={vi.fn()}
+        onRemove={vi.fn()}
+        onRemoveAgent={vi.fn()}
+        onRevokeToken={vi.fn()}
+        onConnectAgent={vi.fn()}
+      />,
+    );
+
+    expect(html).toContain("Members");
+    expect(html).toContain("1 human");
+    expect(html).toContain("2 agents");
+    expect(html).toContain("3 keys");
+    expect(html).toContain("Personal API key");
+    expect(html).toContain("dcl_hum1…");
+    expect(html).toContain("agy (laptop)");
+    expect(html).toContain("dcl_agy1…");
+    expect(html).toContain("Other keys (1)");
+    expect(html).toContain("dcl_leg1…");
+    expect(html).toContain("@agy");
+    expect(html).toContain("@muse");
+    expect(html).toContain("1 secret");
+    expect(html).toContain("all secrets");
+    expect(html).toContain("never seen");
+    expect(html).toContain("no active keys");
+    expect(html).not.toContain("Coordinator agent");
   });
 });

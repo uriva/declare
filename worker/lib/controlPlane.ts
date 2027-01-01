@@ -114,6 +114,7 @@ const HUMAN_TOKEN_ALLOWED_PATTERNS: Array<{ method: string; match: RegExp }> = [
   { method: "POST", match: /^\/api\/projects\/[^/]+\/members\/agents$/ },
   { method: "PATCH", match: /^\/api\/projects\/[^/]+\/members\/agents\/[^/]+$/ },
   { method: "DELETE", match: /^\/api\/projects\/[^/]+\/members\/agents\/[^/]+$/ },
+  { method: "DELETE", match: /^\/api\/projects\/[^/]+\/tokens\/[^/]+$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/(wake|claire\/wake)$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/widgets\/run$/ },
   { method: "POST", match: /^\/api\/projects\/[^/]+\/models\/run$/ },
@@ -309,6 +310,42 @@ export const listApiTokens = async (
   return (results as Row[]).map(mapApiToken);
 };
 
+export const listProjectAccessTokens = async (
+  db: D1Database,
+  projectId: string,
+  memberEmails: ReadonlyArray<string>,
+): Promise<ApiTokenInfo[]> => {
+  const cleanEmails = Array.from(
+    new Set(memberEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)),
+  );
+  try {
+    const query =
+      cleanEmails.length > 0
+        ? db
+            .prepare(
+              `SELECT * FROM api_tokens
+               WHERE revoked_at IS NULL
+                 AND (
+                   project_id = ?
+                   OR (project_id IS NULL AND LOWER(user_email) IN (${cleanEmails.map(() => "?").join(", ")}))
+                 )
+               ORDER BY created_at DESC`,
+            )
+            .bind(projectId, ...cleanEmails)
+        : db
+            .prepare(
+              `SELECT * FROM api_tokens
+               WHERE revoked_at IS NULL AND project_id = ?
+               ORDER BY created_at DESC`,
+            )
+            .bind(projectId);
+    const { results } = await query.all();
+    return (results as Row[]).map(mapApiToken);
+  } catch {
+    return [];
+  }
+};
+
 export const revokeApiToken = async (
   db: D1Database,
   userEmail: string,
@@ -321,6 +358,22 @@ export const revokeApiToken = async (
        WHERE id = ? AND user_email = ? AND revoked_at IS NULL`,
     )
     .bind(Date.now(), tokenId, userEmail.trim().toLowerCase())
+    .run();
+  return (res.meta?.changes ?? 0) > 0;
+};
+
+export const revokeProjectScopedToken = async (
+  db: D1Database,
+  projectId: string,
+  tokenId: string,
+): Promise<boolean> => {
+  const res = await db
+    .prepare(
+      `UPDATE api_tokens
+       SET revoked_at = ?
+       WHERE id = ? AND project_id = ? AND revoked_at IS NULL`,
+    )
+    .bind(Date.now(), tokenId, projectId)
     .run();
   return (res.meta?.changes ?? 0) > 0;
 };

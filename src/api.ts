@@ -172,6 +172,11 @@ export const api = {
     request<{ ok: boolean }>(`/api/tokens/${encodeURIComponent(tokenId)}`, {
       method: "DELETE",
     }),
+  revokeProjectToken: (projectId: string, tokenId: string) =>
+    request<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tokens/${encodeURIComponent(tokenId)}`,
+      { method: "DELETE" },
+    ),
   listLocks: (projectId: string) =>
     request<{ locks: ProjectLock[] }>(`/api/projects/${projectId}/locks`),
   releaseLock: (projectId: string, scope: string) =>

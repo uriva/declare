@@ -657,10 +657,17 @@ export interface PendingProjectChatSummary {
   recentMessages: ChatMessage[];
 }
 
+export interface ProjectEntityActivity {
+  lastSeenAt: number | null;
+  lastSentAt: number | null;
+}
+
 export interface ProjectDetail {
   project: Project;
   viewerRole: ProjectMemberRole;
   members: ProjectMember[];
+  projectTokens?: ApiTokenInfo[];
+  entityActivity?: Record<string, ProjectEntityActivity>;
   versions: DocVersion[];
   issues: Issue[];
   secrets: VaultSecret[];

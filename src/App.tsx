@@ -3640,13 +3640,13 @@ export const App = () => {
                   <button
                     onClick={() => setShowCollaboratorsModal(true)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-neutral-400 hover:text-black hover:bg-neutral-100 dark:hover:text-white dark:hover:bg-neutral-900 transition-colors cursor-pointer"
-                    title={`Collaborators (${detail.members.length})`}
-                    aria-label={`Collaborators (${detail.members.length})`}
+                    title={`Members (${detail.members.length + (detail.agentMembers?.length ?? 0)})`}
+                    aria-label={`Members (${detail.members.length + (detail.agentMembers?.length ?? 0)})`}
                   >
                     <Users className="w-4 h-4" />
-                    {detail.members.length > 1 && (
+                    {detail.members.length + (detail.agentMembers?.length ?? 0) > 1 && (
                       <span className="text-xs font-mono">
-                        {detail.members.length}
+                        {detail.members.length + (detail.agentMembers?.length ?? 0)}
                       </span>
                     )}
                   </button>
@@ -4112,11 +4112,11 @@ export const App = () => {
                       >
                         <span className="flex items-center gap-3">
                           <Users className="w-[18px] h-[18px] text-neutral-400 shrink-0" />
-                          <span>Collaborators</span>
+                          <span>Members</span>
                         </span>
-                        {detail.members.length > 1 && (
+                        {detail.members.length + (detail.agentMembers?.length ?? 0) > 1 && (
                           <span className="text-xs font-mono text-neutral-400">
-                            {detail.members.length}
+                            {detail.members.length + (detail.agentMembers?.length ?? 0)}
                           </span>
                         )}
                       </button>
@@ -5408,11 +5408,14 @@ export const App = () => {
 
       {showCollaboratorsModal && project && detail && (
         <CollaboratorsModal
+          projectId={project.id}
           projectName={project.name}
           members={detail.members}
+          agentMembers={detail.agentMembers ?? []}
+          projectTokens={detail.projectTokens ?? []}
+          entityActivity={detail.entityActivity ?? {}}
           viewerEmail={userEmail}
           viewerRole={detail.viewerRole}
-          coordinatorEmail={project.coordinatorEmail ?? project.ownerEmail}
           onClose={() => setShowCollaboratorsModal(false)}
           onUpgradeRequired={() => {
             setShowCollaboratorsModal(false);
@@ -5436,14 +5439,6 @@ export const App = () => {
             ]);
             flash(`Updated ${formatUserHandle(email)} to ${role}`);
           }}
-          onUpdateCoordinator={async (email) => {
-            await api.updateSettings(project.id, { coordinatorEmail: email });
-            await Promise.all([
-              loadDetail(project.id, false),
-              loadProjects().catch(() => {}),
-            ]);
-            flash(`Coordinator set to ${formatUserHandle(email)}'s agent`);
-          }}
           onRemove={async (email) => {
             await api.removeMember(project.id, email);
             await Promise.all([
@@ -5451,6 +5446,24 @@ export const App = () => {
               loadProjects().catch(() => {}),
             ]);
             flash(`Removed ${formatUserHandle(email)}`);
+          }}
+          onRemoveAgent={async (handle) => {
+            await api.deleteAgentMember(project.id, handle);
+            await loadDetail(project.id, false);
+            flash(`Removed @${handle}`);
+          }}
+          onRevokeToken={async (tok) => {
+            if (tok.projectId === project.id) {
+              await api.revokeProjectToken(project.id, tok.id);
+            } else {
+              await api.revokeToken(tok.id);
+            }
+            await loadDetail(project.id, false);
+            flash(`Revoked key ${tok.name}`);
+          }}
+          onConnectAgent={() => {
+            setShowCollaboratorsModal(false);
+            setShowConnectAgentModal(true);
           }}
         />
       )}

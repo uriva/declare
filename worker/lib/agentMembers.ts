@@ -3,10 +3,12 @@ import type {
   AgentMember,
   AgentRole,
   AgentState,
+  ApiTokenInfo,
   AssigneeType,
   ClaimedEventsResult,
   EventClaim,
   EventClaimStatus,
+  ProjectEntityActivity,
   WakeDeliveryMode,
   WakeEvent,
 } from "../../src/types";
@@ -1311,4 +1313,257 @@ export const dispatchAgentPushPings = async (
     }
   }
   return sentCount;
+};
+
+const maxTimestamp = (a: number | null, b: number | null | undefined): number | null => {
+  if (typeof b !== "number" || !Number.isFinite(b) || b <= 0) return a;
+  if (a === null) return b;
+  return b > a ? b : a;
+};
+
+export const getProjectEntityActivity = async (
+  db: D1Database,
+  projectId: string,
+  input: {
+    memberEmails: ReadonlyArray<string>;
+    agentMembers: ReadonlyArray<Pick<AgentMember, "handle" | "activityUpdatedAt">>;
+    tokens: ReadonlyArray<ApiTokenInfo>;
+  },
+): Promise<Record<string, ProjectEntityActivity>> => {
+  const activity: Record<string, ProjectEntityActivity> = {};
+  const ensure = (key: string): ProjectEntityActivity => {
+    if (!activity[key]) {
+      activity[key] = { lastSeenAt: null, lastSentAt: null };
+    }
+    return activity[key];
+  };
+  const touchSeen = (key: string, ts: number | null | undefined) => {
+    const entry = ensure(key);
+    entry.lastSeenAt = maxTimestamp(entry.lastSeenAt, ts);
+  };
+  const touchSent = (key: string, ts: number | null | undefined) => {
+    const entry = ensure(key);
+    entry.lastSentAt = maxTimestamp(entry.lastSentAt, ts);
+  };
+
+  const humanEmails = new Set<string>();
+  for (const raw of input.memberEmails) {
+    const email = raw.trim().toLowerCase();
+    if (!email) continue;
+    humanEmails.add(email);
+    ensure(`human:${email}`);
+  }
+
+  const agentHandles = new Set<string>();
+  for (const agent of input.agentMembers) {
+    const handle = agent.handle.trim().toLowerCase();
+    if (!handle) continue;
+    agentHandles.add(handle);
+    ensure(`agent:${handle}`);
+    if (agent.activityUpdatedAt) {
+      touchSeen(`agent:${handle}`, agent.activityUpdatedAt);
+    }
+  }
+
+  // Factor in active token lastUsedAt (covers polling, claims, MCP calls, and CLI calls)
+  for (const tok of input.tokens) {
+    if (!tok.lastUsedAt) continue;
+    if (tok.agentHandle) {
+      const handle = tok.agentHandle.trim().toLowerCase();
+      if (handle) touchSeen(`agent:${handle}`, tok.lastUsedAt);
+    } else if (tok.userEmail) {
+      const email = tok.userEmail.trim().toLowerCase();
+      if (email) touchSeen(`human:${email}`, tok.lastUsedAt);
+    }
+  }
+
+  const emailList = Array.from(humanEmails);
+  const safeAll = async (stmt: { all: () => Promise<{ results?: unknown[] }> }): Promise<Row[]> => {
+    try {
+      const res = await stmt.all();
+      return (res.results ?? []) as Row[];
+    } catch {
+      return [];
+    }
+  };
+
+  const [
+    userRows,
+    eventActorRows,
+    chatHumanRows,
+    chatAgentRows,
+    issueNotifRows,
+    pendingEmailRows,
+    claimRows,
+    directWakeRows,
+    deliveryRows,
+  ] = await Promise.all([
+    emailList.length > 0
+      ? safeAll(
+          db
+            .prepare(
+              `SELECT LOWER(email) AS email, last_active_at
+               FROM users
+               WHERE LOWER(email) IN (${emailList.map(() => "?").join(", ")})`,
+            )
+            .bind(...emailList),
+        )
+      : Promise.resolve([]),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(actor) AS actor, MAX(timestamp) AS last_ts
+           FROM events
+           WHERE project_id = ?
+           GROUP BY LOWER(actor)`,
+        )
+        .bind(projectId),
+    ),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(user_email) AS email,
+                  MAX(CASE WHEN author_type = 'human' THEN created_at END) AS last_seen,
+                  MAX(CASE WHEN author_type = 'agent' THEN created_at END) AS last_sent
+           FROM project_chat_messages
+           WHERE project_id = ?
+           GROUP BY LOWER(user_email)`,
+        )
+        .bind(projectId),
+    ),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(COALESCE(agent_handle, 'claire')) AS handle,
+                  MAX(CASE WHEN author_type = 'agent' THEN created_at END) AS last_seen,
+                  MAX(CASE WHEN author_type = 'human' THEN created_at END) AS last_sent
+           FROM project_chat_messages
+           WHERE project_id = ?
+           GROUP BY LOWER(COALESCE(agent_handle, 'claire'))`,
+        )
+        .bind(projectId),
+    ),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(user_email) AS email, MAX(notified_at) AS last_sent
+           FROM issue_notifications
+           WHERE project_id = ?
+           GROUP BY LOWER(user_email)`,
+        )
+        .bind(projectId),
+    ),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(user_email) AS email, MAX(created_at) AS last_sent
+           FROM pending_issue_emails
+           WHERE project_id = ?
+           GROUP BY LOWER(user_email)`,
+        )
+        .bind(projectId),
+    ),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(agent_handle) AS handle, MAX(updated_at) AS last_seen
+           FROM event_claims
+           WHERE project_id = ?
+           GROUP BY LOWER(agent_handle)`,
+        )
+        .bind(projectId),
+    ),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(target_agent) AS handle, MAX(created_at) AS last_sent
+           FROM wake_events
+           WHERE project_id = ? AND target_agent IS NOT NULL AND trim(target_agent) != ''
+           GROUP BY LOWER(target_agent)`,
+        )
+        .bind(projectId),
+    ),
+    safeAll(
+      db
+        .prepare(
+          `SELECT LOWER(COALESCE(claimed_by_agent, delivery_scope)) AS handle,
+                  MAX(updated_at) AS last_sent
+           FROM event_deliveries
+           WHERE project_id = ? AND COALESCE(claimed_by_agent, delivery_scope) != '*'
+           GROUP BY LOWER(COALESCE(claimed_by_agent, delivery_scope))`,
+        )
+        .bind(projectId),
+    ),
+  ]);
+
+  for (const r of userRows) {
+    const email = String(r.email ?? "").trim();
+    if (email && r.last_active_at != null) {
+      touchSeen(`human:${email}`, Number(r.last_active_at));
+    }
+  }
+
+  for (const r of eventActorRows) {
+    const rawActor = String(r.actor ?? "").trim();
+    const ts = r.last_ts != null ? Number(r.last_ts) : null;
+    if (!rawActor || !ts) continue;
+    if (humanEmails.has(rawActor)) {
+      touchSeen(`human:${rawActor}`, ts);
+    }
+    const cleanHandle = rawActor.replace(/^@+/, "");
+    if (agentHandles.has(cleanHandle)) {
+      touchSeen(`agent:${cleanHandle}`, ts);
+    }
+  }
+
+  for (const r of chatHumanRows) {
+    const email = String(r.email ?? "").trim();
+    if (!email || !humanEmails.has(email)) continue;
+    if (r.last_seen != null) touchSeen(`human:${email}`, Number(r.last_seen));
+    if (r.last_sent != null) touchSent(`human:${email}`, Number(r.last_sent));
+  }
+
+  for (const r of chatAgentRows) {
+    const handle = String(r.handle ?? "").trim();
+    if (!handle || !agentHandles.has(handle)) continue;
+    if (r.last_seen != null) touchSeen(`agent:${handle}`, Number(r.last_seen));
+    if (r.last_sent != null) touchSent(`agent:${handle}`, Number(r.last_sent));
+  }
+
+  for (const r of issueNotifRows) {
+    const email = String(r.email ?? "").trim();
+    if (email && humanEmails.has(email) && r.last_sent != null) {
+      touchSent(`human:${email}`, Number(r.last_sent));
+    }
+  }
+
+  for (const r of pendingEmailRows) {
+    const email = String(r.email ?? "").trim();
+    if (email && humanEmails.has(email) && r.last_sent != null) {
+      touchSent(`human:${email}`, Number(r.last_sent));
+    }
+  }
+
+  for (const r of claimRows) {
+    const handle = String(r.handle ?? "").trim();
+    if (handle && agentHandles.has(handle) && r.last_seen != null) {
+      touchSeen(`agent:${handle}`, Number(r.last_seen));
+    }
+  }
+
+  for (const r of directWakeRows) {
+    const handle = String(r.handle ?? "").trim();
+    if (handle && agentHandles.has(handle) && r.last_sent != null) {
+      touchSent(`agent:${handle}`, Number(r.last_sent));
+    }
+  }
+
+  for (const r of deliveryRows) {
+    const handle = String(r.handle ?? "").trim();
+    if (handle && agentHandles.has(handle) && r.last_sent != null) {
+      touchSent(`agent:${handle}`, Number(r.last_sent));
+    }
+  }
+
+  return activity;
 };

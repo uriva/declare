@@ -70,6 +70,7 @@ import {
   releaseProjectWatcher,
   renewProjectLock,
   revokeApiToken,
+  revokeProjectScopedToken,
   sanitizeAgentName,
   sanitizeApiTokenScope,
   sanitizeInjectedEventInput,
@@ -1892,6 +1893,28 @@ export const registerControlPlaneRoutes = (
       c.req.param("tokenId"),
     );
     if (!revoked) return c.json({ error: "Token not found" }, 404);
+    return c.json({ ok: true });
+  });
+
+  app.delete("/api/projects/:id/tokens/:tokenId", async (c) => {
+    const admin = await requireProjectAdmin(
+      c,
+      c.req.param("id"),
+      "Only project admins can revoke project keys.",
+    );
+    if (!admin.ok) return admin.response;
+    if (c.get("tokenProjectId")) {
+      return c.json(
+        { error: "Project-scoped tokens cannot revoke API tokens" },
+        403,
+      );
+    }
+    const revoked = await revokeProjectScopedToken(
+      c.env.DB,
+      admin.access.project.id,
+      c.req.param("tokenId"),
+    );
+    if (!revoked) return c.json({ error: "Project token not found" }, 404);
     return c.json({ ok: true });
   });
 

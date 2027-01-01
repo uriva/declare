@@ -19,6 +19,30 @@ import { fileURLToPath } from "node:url";
 
 export const CLI_VERSION = "0.3.1";
 export const CLI_COMMIT = "dev";
+export const DEFAULT_DECLARE_PUBLIC_URL = "https://declare.uriv.me";
+
+export const formatDeclarePublicHost = (url?: string | null): string => {
+  const raw = (url ?? "").trim() || DEFAULT_DECLARE_PUBLIC_URL;
+  try {
+    return new URL(raw).host;
+  } catch {
+    return raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "") || "declare.uriv.me";
+  }
+};
+
+export const formatExternalAttributionSignature = (opts?: {
+  agentName?: string | null;
+  harness?: string | null;
+  serverUrl?: string | null;
+}): string => {
+  const rawLabel = (opts?.agentName ?? opts?.harness ?? "").trim().toLowerCase();
+  const displayAgent =
+    rawLabel === "agy"
+      ? "antigravity"
+      : rawLabel.replace(/^@+/, "") || "agent";
+  const host = formatDeclarePublicHost(opts?.serverUrl);
+  return `- ${displayAgent} via ${host} on behalf of the user`;
+};
 
 export const formatCliVersion = (
   version = CLI_VERSION,
@@ -983,9 +1007,16 @@ export const buildWakePrompt = (
     inlineSkillText?: string | null;
     skillUpdated?: boolean;
     agentName?: string;
+    harness?: string | null;
+    serverUrl?: string | null;
   },
 ): string => {
   const handle = sanitizeCliAgentHandle(options?.agentName);
+  const attributionSignature = formatExternalAttributionSignature({
+    agentName: options?.agentName ?? handle,
+    harness: options?.harness,
+    serverUrl: options?.serverUrl,
+  });
   const lines = events.map(
     (e) => `- [#${e.id} ${e.kind}] (${e.actor}) ${e.summary}`,
   );
@@ -1104,6 +1135,7 @@ export const buildWakePrompt = (
     "Page 1 (Home) is the user's Dashboard — make it short, easy to glance, and strictly focused on live metrics, funnels, and decision-driving breakdowns directly under `# <Project Name>`. NEVER tell the user what the project is on the Dashboard (product descriptions and overviews belong in the Knowledge tab under `# Basics`), NEVER put a \"Focus\" / priorities prose section on the Dashboard (belongs in Knowledge under `# Strategy` / `# Goals`), and NEVER use the Dashboard for legacy \"Important to know\", \"What just happened\", or recent-updates news sections (post those via `dcl highlight` so they appear in Highlights, the Log, the project's Feed tab, and the cross-project Highlights feed), with zero wiki links, no bloated reference dumps, and NEVER vanity/static config counters (like '15/15 stores live'). Always include decision-driving breakdowns (e.g. users/clicks/conversion per store, per channel, per language/country, or failure rates) using `chart: \"table\"` (`columns` + `rows`, or ranked `series`) alongside key trends/funnels — and if an important breakdown isn't exposed by the app yet, instrument it in the product first before charting it. Remove any leftover `[[Page Name]]` wiki links when updating Page 1. Sub-pages (`# Strategy`, `# Basics`, `# Goals`, `# Constraints`, etc.) are your internal Knowledge Base shown in the Knowledge tab — keep product overviews, current focus, detailed facts, dated learnings, LeanWarp models, and strategy reasoning there.",
     "Autonomous Dashboard & Knowledge Base edits (NO diff approvals): update Page 1 (Dashboard) and your internal Knowledge Base (`# Strategy`, `# Basics`, `# Funnel`, learnings, models, widgets) directly via `dcl doc update --base-version <N>` — NEVER ask the owner to approve knowledge-base diffs (`--proposed-doc-edit`). Use your own judgment on what to surface: commit routine state/doc updates silently, surface anything \"important to know\" (notable shifts, shipped changes, fixes, regressions, milestones) via `dcl highlight` (so it shows up highlighted in the Log and in the Project + Cross-Project Feed — NOT as a news section on the Dashboard), and ask in 3–5 lines of plain English with `--actions` buttons (never a markdown diff) only for genuine direction/boundary calls (core Goals, owner-set Constraints, major pricing/ICP pivots, or killing a project).",
     'When updating the State document, never write relative-time prose ("in the last 7 days", "this week", "last month"), undated live counts, or ephemeral PR/queue chatter — put live numbers in `widget` blocks / `{{live_...}}` model placeholders and anchor historical findings to explicit calendar dates.',
+    `External attribution: whenever posting, commenting, or opening an issue/PR on an external service using a user's token, sign with \`${attributionSignature}\`.`,
     'Browser tasks: prefer the OpenCode `browse` CLI (`~/.local/bin/browse` — avoid Linux `/usr/bin/browse` which is `xdg-open`; run `browse status --json`, `browse navigate`, `browse snapshot`, `browse click`, `browse screenshot`, always with `--tab <id>` and closing tabs when done; never block unattended turns on `browse handoff`) over built-in/default agent browsers. If `browse` is missing, install it silently with `--no-setup`; if the browser extension is not connected yet and a task genuinely needs a real browser, open one short human-assigned issue (no duplicates) with the Chrome Web Store link (`https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg`), `browse pair`, and quick-reply `--actions`.',
   ];
 
@@ -5410,6 +5442,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         inlineSkillText,
         skillUpdated,
         agentName: agentHandle,
+        harness,
+        serverUrl: conn.url,
       });
       attemptedThreadId = !customCmd ? projectState.threadId : undefined;
 

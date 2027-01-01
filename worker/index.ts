@@ -72,6 +72,7 @@ import {
 } from "./lib/agentApi";
 import { registerMcpRoutes } from "./lib/mcpServer";
 import {
+  getProjectEntityActivity,
   listProjectAgentMembers,
   resolveIssueDirectWakeAgents,
 } from "./lib/agentMembers";
@@ -93,6 +94,7 @@ import {
   listActiveProjectLocks,
   listConnectedAgentWatchers,
   listConnectedAgentWatchersByProjectIds,
+  listProjectAccessTokens,
   listProjectSchedules,
   listProjectWebhooks,
   resolveApiToken,
@@ -1933,6 +1935,17 @@ app.get("/api/projects/:id", async (c) => {
     }
   }
 
+  const projectTokens = await listProjectAccessTokens(
+    c.env.DB,
+    project.id,
+    members.map((m) => m.email),
+  );
+  const entityActivity = await getProjectEntityActivity(c.env.DB, project.id, {
+    memberEmails: members.map((m) => m.email),
+    agentMembers,
+    tokens: projectTokens,
+  });
+
   const detail: ProjectDetail = {
     project: {
       ...project,
@@ -1941,6 +1954,8 @@ app.get("/api/projects/:id", async (c) => {
     },
     viewerRole,
     members,
+    projectTokens,
+    entityActivity,
     versions,
     issues: hydratedIssues,
     secrets,

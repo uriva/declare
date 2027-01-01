@@ -33,6 +33,17 @@ import {
   extractReferencedSecretNames,
   resolveVaultSecretsWithOAuthRefresh,
 } from "./oauth";
+import { resolveBaseUrl } from "./orchestrator";
+
+export const DEFAULT_DECLARE_PUBLIC_URL = "https://declare.uriv.me";
+
+const formatMcpPublicHost = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return new URL(DEFAULT_DECLARE_PUBLIC_URL).host;
+  }
+};
 import {
   appendVaultAccessLog,
   getIssueByNumber,
@@ -784,6 +795,12 @@ export const registerMcpRoutes = (
       const rosterSummary = agents
         .map((a) => `@${a.handle}${a.bio ? ` (${a.bio})` : ""}`)
         .join(", ");
+      const publicOrigin = resolveBaseUrl(
+        c.env,
+        new URL(c.req.url).origin || DEFAULT_DECLARE_PUBLIC_URL,
+      );
+      const publicHost = formatMcpPublicHost(publicOrigin);
+      const displayAgent = agentHandle === "agy" ? "antigravity" : agentHandle;
       return c.json(
         jsonRpcResult(id, {
           protocolVersion: MCP_PROTOCOL_VERSION,
@@ -794,7 +811,7 @@ export const registerMcpRoutes = (
             name: "declare",
             version: pkg.version,
           },
-          instructions: `You are connected to declare project "${project.name}" (${project.id}) as agent @${agentHandle}. All tools are strictly scoped to this project and identity. Use claim_events to receive work, heartbeat_claim while running to update Happening now, and ack_claim when done.${rosterSummary ? ` Project agents: ${rosterSummary}.` : ""}`,
+          instructions: `You are connected to declare project "${project.name}" (${project.id}) as agent @${agentHandle}. All tools are strictly scoped to this project and identity. Use claim_events to receive work, heartbeat_claim while running to update Happening now, and ack_claim when done. When posting externally using a user's token, sign as "- ${displayAgent} via ${publicHost} on behalf of the user".${rosterSummary ? ` Project agents: ${rosterSummary}.` : ""}`,
         }),
       );
     }

@@ -1020,5 +1020,52 @@ describe("Per-project Agent Members, Vault scoping, Event Claiming, and Remote /
         (e) => e.summary,
       ),
     ).toEqual(["Fresh webhook after enrollment"]);
+
+    // Send a direct chat message to @agy so lastSentAt is populated for @agy
+    const chatRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/chat`,
+      humanTok.token,
+      { body: { agentHandle: "agy", body: "Ping @agy!" } },
+    );
+    expect(chatRes.status).toBe(201);
+
+    // Project detail exposes all active projectTokens (human + agent) and entityActivity (lastSeenAt & lastSentAt)
+    const detailRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}`,
+      humanTok.token,
+    );
+    expect(detailRes.status).toBe(200);
+    const detailJson = detailRes.json as {
+      projectTokens: Array<{ id: string; projectId: string | null; agentHandle: string | null }>;
+      entityActivity: Record<string, { lastSeenAt: number | null; lastSentAt: number | null }>;
+    };
+    expect(detailJson.projectTokens.some((t) => t.projectId === null && t.agentHandle === null)).toBe(true);
+    const agyTokMeta = detailJson.projectTokens.find(
+      (t) => t.projectId === proj.project.id && t.agentHandle === "agy",
+    );
+    expect(agyTokMeta).toBeTruthy();
+    expect(detailJson.entityActivity[`human:${owner}`]?.lastSeenAt).toBeTypeOf("number");
+    expect(detailJson.entityActivity["agent:agy"]?.lastSeenAt).toBeTypeOf("number");
+    expect(detailJson.entityActivity["agent:agy"]?.lastSentAt).toBeTypeOf("number");
+
+    // Admin can revoke a project-scoped agent key via DELETE /api/projects/:id/tokens/:tokenId
+    const revokeRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/tokens/${agyTokMeta!.id}`,
+      humanTok.token,
+      { method: "DELETE" },
+    );
+    expect(revokeRes.status).toBe(200);
+
+    // Revoked token is gone from projectTokens and returns 401 on claim
+    const afterClaim = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/events/claim`,
+      agyToken,
+      { body: {} },
+    );
+    expect(afterClaim.status).toBe(401);
   });
 });
