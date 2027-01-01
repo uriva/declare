@@ -35,6 +35,7 @@ import {
   sanitizeDecisionPrompt,
   sanitizeDecisionThreshold,
 } from "./webhookDecision";
+import { verifyHmacSha256Hex } from "@uriv/vault";
 import { createGuardedWidgetFetch, scrubSecretsFromString } from "./widgets";
 
 type Row = Record<string, unknown>;
@@ -1181,27 +1182,7 @@ export const verifyWebhookHmacSha256 = async (input: {
 }): Promise<boolean> => {
   const rawSig = (input.signatureHeaderValue ?? "").trim();
   if (!rawSig || !input.secret) return false;
-  const hexSig = rawSig.replace(/^sha256=/i, "").trim().toLowerCase();
-  if (!/^[a-f0-9]{64}$/.test(hexSig)) return false;
-
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(input.secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sigBytes = new Uint8Array(
-    await crypto.subtle.sign("HMAC", key, encoder.encode(input.rawBody)),
-  );
-  const expected = Array.from(sigBytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  if (expected.length !== hexSig.length) return false;
-  let diff = 0;
-  for (let i = 0; i < expected.length; i += 1) {
-    diff |= expected.charCodeAt(i) ^ hexSig.charCodeAt(i);
-  }
-  return diff === 0;
+  return verifyHmacSha256Hex(input.secret, input.rawBody, rawSig);
 };
 
 export const executeWebhookSafescriptFilter = async (input: {

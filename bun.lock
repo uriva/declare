@@ -6,8 +6,8 @@
       "name": "declare",
       "dependencies": {
         "@uri/safescript": "npm:@jsr/uri__safescript",
-        "@uriv/chaff": "^0.4.77",
-        "@uriv/vault": "^0.2.0",
+        "@uriv/chaff": "^0.4.80",
+        "@uriv/vault": "^0.3.0",
         "hono": "^4.12.8",
         "lucide-react": "^0.511.0",
         "mermaid": "^12.4.1",
@@ -493,9 +493,9 @@
 
     "@uri/safescript": ["@jsr/uri__safescript@0.1.57", "https://npm.jsr.io/~/11/@jsr/uri__safescript/0.1.57.tgz", { "dependencies": { "@noble/curves": "^2.4.0", "@noble/hashes": "^2.4.0", "@noble/post-quantum": "^0.7.1", "zod": "^3.25.42" } }, "sha512-ryS3It2IX5PDgaBFnDlEefYp9ixpeKvmGoj/Et8Pnt3VZ1nsgv3U6xuoiGy0A0iDinXB9UesnfxwZpa3WZ7n9w=="],
 
-    "@uriv/chaff": ["@uriv/chaff@0.4.77", "", { "dependencies": { "@anthropic-ai/sdk": "^0.39.0", "@google/genai": "^3.9.0", "js-tiktoken": "^1.0.21", "openai": "^5.2.0", "zod": "^3.25.57" } }, "sha512-evOppeKZa81D2n4r4tciQVnXcWOaBtBFYYMsN+3KdiaIVeUOlKjvvN6bnzPQwjUKO/2BWHWlUl0cKPKD73P7Sw=="],
+    "@uriv/chaff": ["@uriv/chaff@0.4.80", "", { "dependencies": { "@anthropic-ai/sdk": "^0.39.0", "@google/genai": "^3.9.0", "js-tiktoken": "^1.0.21", "openai": "^5.2.0", "zod": "^3.25.57" } }, "sha512-GV79NSKy4L4slY4+nOV1029UOA7tQo7DQvQNY90aEoy7i0BIr+eUyPqEugU41ew5KJv8gUsHfkTuv2d5+VuocA=="],
 
-    "@uriv/vault": ["@uriv/vault@0.2.0", "", { "peerDependencies": { "ws": "^8.0.0" }, "optionalPeers": ["ws"] }, "sha512-vcXMOEMsTJj4xPyB36qax1hNXtJdS+zL77WxghWczJvXnv9ygc4j+JpqZFCxw13NtYjABvpvV6TUYolulEcZSA=="],
+    "@uriv/vault": ["@uriv/vault@0.3.0", "", { "peerDependencies": { "ws": "^8.0.0" }, "optionalPeers": ["ws"] }, "sha512-dQAbY1Lvpcne/yh3GO85/U0S7G2ZxOROrIlk0U/g3dNSBqBJn+p23C6DYWZ5U293Kkpiv14iVG519OWvlCTI3w=="],
 
     "@vitejs/plugin-react": ["@vitejs/plugin-react@4.7.0", "", { "dependencies": { "@babel/core": "^7.28.0", "@babel/plugin-transform-react-jsx-self": "^7.27.1", "@babel/plugin-transform-react-jsx-source": "^7.27.1", "@rolldown/pluginutils": "1.0.0-beta.27", "@types/babel__core": "^7.20.5", "react-refresh": "^0.17.0" }, "peerDependencies": { "vite": "^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0" } }, "sha512-gUu9hwfWvvEDBBmgtAowQCojwZmJ5mcLn3aufeCsitijs3+f2NsrPtlAWIR6OPiqljl96GVCUbLe0HyqIpVaoA=="],
 
