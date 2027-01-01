@@ -21,6 +21,7 @@ import {
   buildIssuePath,
   buildIssueUrl,
   buildProjectPath,
+  type CrossProjectTab,
   type WorkspaceTab,
 } from "../lib/urls";
 import { HappeningNowCard } from "./HappeningNowCard";
@@ -28,7 +29,7 @@ import { HighlightsFeed } from "./HighlightsFeed";
 import { SharedFilesView } from "./SharedFilesView";
 import { SnoozeIssueModal } from "./SnoozeIssueModal";
 
-export type CrossProjectTab = "highlights" | "issues" | "projects" | "shared";
+export type { CrossProjectTab };
 
 interface AssignedIssuesPageProps {
   view: CrossProjectTab;
@@ -368,7 +369,7 @@ export const AssignedIssuesPage = ({
               <button
                 type="button"
                 onClick={onOpenBroadcast}
-                title={`Switch project or message all active projects (${shortcutLabel})`}
+                title={`Switch tabs, projects, or message all active projects (${shortcutLabel})`}
                 className="hidden sm:inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
               >
                 <MessageSquare className="w-3.5 h-3.5" />

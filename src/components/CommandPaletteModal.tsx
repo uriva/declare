@@ -1,14 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ArrowRight,
+  BookOpen,
   CircleDot,
   CornerDownLeft,
   FileAudio,
+  Files,
   Film,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
   List,
   Lock,
   MessageSquare,
   Send,
+  Sparkles,
   X,
 } from "lucide-react";
 import type {
@@ -24,16 +31,55 @@ import {
   isPaletteOptionDisabled,
   stepEnabledOptionIndex,
   type PaletteOption,
+  type PaletteTabIndicator,
+  type PaletteTabOption,
 } from "../lib/commandPalette";
+import type { CrossProjectTab, WorkspaceTab } from "../lib/urls";
 import { extractMediaFilesFromDataTransfer } from "../lib/media";
 import { useMediaUpload } from "../lib/useMediaUpload";
 import { MediaAttachButton } from "./MediaAttachButton";
 import { VoiceInputButton } from "./VoiceInputButton";
 
+const getTabIcon = (option: PaletteTabOption) => {
+  if (option.scope === "cross_project") {
+    switch (option.tab) {
+      case "highlights":
+        return Sparkles;
+      case "issues":
+        return CircleDot;
+      case "projects":
+        return Layers;
+      case "shared":
+        return Files;
+    }
+  }
+  switch (option.tab) {
+    case "doc":
+      return LayoutDashboard;
+    case "feed":
+      return Sparkles;
+    case "chat":
+      return MessageSquare;
+    case "issues":
+      return CircleDot;
+    case "knowledge":
+      return BookOpen;
+    case "events":
+      return Activity;
+    case "vault":
+      return KeyRound;
+  }
+};
+
 interface CommandPaletteModalProps {
   projects: ProjectSummary[];
   currentProject: Pick<ProjectSummary, "id" | "name" | "status"> | null;
   isAssignedIssuesView: boolean;
+  activeTab?: WorkspaceTab | null;
+  crossProjectTab?: CrossProjectTab | null;
+  tabIndicators?: Partial<
+    Record<WorkspaceTab | CrossProjectTab, PaletteTabIndicator>
+  >;
   recentProjectIds: string[];
   nextAssignedIssue: AssignedIssueSummary | null;
   assignedIssuesCount: number;
@@ -42,6 +88,8 @@ interface CommandPaletteModalProps {
   isMac: boolean;
   onClose: () => void;
   onSelectProject: (projectId: string) => void;
+  onSelectTab?: (tab: WorkspaceTab) => void;
+  onSelectCrossProjectTab?: (tab: CrossProjectTab) => void;
   onJumpToIssue: (issue: AssignedIssueSummary) => void;
   onOpenAssignedIssues: () => void;
   onSendToClaire: (prompt: string) => Promise<void>;
@@ -53,6 +101,9 @@ export const CommandPaletteModal = ({
   projects,
   currentProject,
   isAssignedIssuesView,
+  activeTab = null,
+  crossProjectTab = null,
+  tabIndicators,
   recentProjectIds,
   nextAssignedIssue,
   assignedIssuesCount,
@@ -61,6 +112,8 @@ export const CommandPaletteModal = ({
   isMac,
   onClose,
   onSelectProject,
+  onSelectTab,
+  onSelectCrossProjectTab,
   onJumpToIssue,
   onOpenAssignedIssues,
   onSendToClaire,
@@ -111,6 +164,17 @@ export const CommandPaletteModal = ({
   const isRequest = trimmed.length > 0;
   const isMultiline = input.includes("\n");
   const hasOtherProjects = projects.some((p) => p.id !== currentProject?.id);
+  const canSwitchProjectTabs =
+    Boolean(currentProject) &&
+    !isAssignedIssuesView &&
+    activeTab != null &&
+    Boolean(onSelectTab);
+  const canSwitchCrossProjectTabs =
+    isAssignedIssuesView &&
+    !currentProject &&
+    crossProjectTab != null &&
+    Boolean(onSelectCrossProjectTab);
+  const hasTabActions = canSwitchProjectTabs || canSwitchCrossProjectTabs;
 
   const options = useMemo(
     () =>
@@ -118,6 +182,9 @@ export const CommandPaletteModal = ({
         projects,
         currentProjectId: currentProject?.id ?? null,
         currentProjectKilled: isInactive,
+        currentTab: canSwitchProjectTabs ? activeTab : null,
+        crossProjectTab: canSwitchCrossProjectTabs ? crossProjectTab : null,
+        tabIndicators,
         recentProjectIds,
         nextAssignedIssue,
         isAssignedIssuesView,
@@ -128,6 +195,11 @@ export const CommandPaletteModal = ({
       projects,
       currentProject?.id,
       isInactive,
+      canSwitchProjectTabs,
+      activeTab,
+      canSwitchCrossProjectTabs,
+      crossProjectTab,
+      tabIndicators,
       recentProjectIds,
       nextAssignedIssue,
       isAssignedIssuesView,
@@ -265,6 +337,16 @@ export const CommandPaletteModal = ({
     onClose();
   };
 
+  const handleSelectTab = (option: PaletteTabOption) => {
+    if (sending) return;
+    if (option.scope === "project") {
+      onSelectTab?.(option.tab);
+    } else {
+      onSelectCrossProjectTab?.(option.tab);
+    }
+    onClose();
+  };
+
   const handleJumpToIssue = (issue: AssignedIssueSummary) => {
     if (sending) return;
     onJumpToIssue(issue);
@@ -281,6 +363,8 @@ export const CommandPaletteModal = ({
     if (!option || isPaletteOptionDisabled(option)) return;
     if (option.kind === "project") {
       handlePickProject(option.project.id);
+    } else if (option.kind === "tab") {
+      handleSelectTab(option);
     } else if (option.kind === "next_issue") {
       if (option.issue) handleJumpToIssue(option.issue);
     } else if (option.kind === "all_assigned_issues") {
@@ -309,22 +393,32 @@ export const CommandPaletteModal = ({
   const modEnterLabel = isMac ? "⌘↵" : "Ctrl+↵";
 
   const placeholder = canSendToClaire
-    ? hasOtherProjects && hasIssueActions
-      ? "Switch project, jump to issues, or ask agent…"
-      : hasOtherProjects
-        ? "Switch project or say something to your agent…"
-        : hasIssueActions
-          ? "Go to issues or ask agent…"
-          : "Ask your agent to check something or make a change…"
+    ? hasTabActions && hasOtherProjects
+      ? "Switch tab, project, jump to issues, or ask agent…"
+      : hasTabActions
+        ? "Switch tab, jump to issues, or ask agent…"
+        : hasOtherProjects && hasIssueActions
+          ? "Switch project, jump to issues, or ask agent…"
+          : hasOtherProjects
+            ? "Switch project or say something to your agent…"
+            : hasIssueActions
+              ? "Go to issues or ask agent…"
+              : "Ask your agent to check something or make a change…"
     : canBroadcastAll
-      ? "Switch project, jump to issues, or message all active projects…"
-      : hasOtherProjects && hasIssueActions
-        ? "Switch project or jump to issues…"
-        : hasOtherProjects
-          ? "Switch project…"
-          : hasIssueActions
-            ? "Go to assigned issues…"
-            : "This project is killed — agent is inactive.";
+      ? hasTabActions
+        ? "Switch tab, project, jump to issues, or message all active projects…"
+        : "Switch project, jump to issues, or message all active projects…"
+      : hasTabActions && hasOtherProjects
+        ? "Switch tab, project, or jump to issues…"
+        : hasTabActions
+          ? "Switch tab or jump to issues…"
+          : hasOtherProjects && hasIssueActions
+            ? "Switch project or jump to issues…"
+            : hasOtherProjects
+              ? "Switch project…"
+              : hasIssueActions
+                ? "Go to assigned issues…"
+                : "This project is killed — agent is inactive.";
 
   return (
     <div
@@ -339,8 +433,8 @@ export const CommandPaletteModal = ({
         role="dialog"
         aria-modal="true"
         aria-label={
-          hasOtherProjects
-            ? "Switch project or ask agent"
+          hasTabActions || hasOtherProjects
+            ? "Switch tab, project, or ask agent"
             : `Ask agent about ${currentProject?.name ?? "project"}`
         }
         onDragOver={(e) => {
@@ -436,11 +530,15 @@ export const CommandPaletteModal = ({
             }}
             disabled={
               sending ||
-              (!canSendToClaire && !canBroadcastAll && !hasOtherProjects && !hasIssueActions)
+              (!canSendToClaire &&
+                !canBroadcastAll &&
+                !hasOtherProjects &&
+                !hasIssueActions &&
+                !hasTabActions)
             }
             rows={1}
             placeholder={placeholder}
-            aria-label="Switch project or message agent"
+            aria-label="Switch tab, project, or message agent"
             className="flex-1 min-h-[28px] max-h-[180px] resize-none bg-transparent text-base sm:text-[15px] leading-7 text-neutral-950 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 focus:outline-none disabled:opacity-50"
           />
 
@@ -458,7 +556,11 @@ export const CommandPaletteModal = ({
               inputRef={textareaRef}
               disabled={
                 sending ||
-                (!canSendToClaire && !canBroadcastAll && !hasOtherProjects && !hasIssueActions)
+                (!canSendToClaire &&
+                  !canBroadcastAll &&
+                  !hasOtherProjects &&
+                  !hasIssueActions &&
+                  !hasTabActions)
               }
               ariaLabel="Dictate message or command"
             />
@@ -541,7 +643,11 @@ export const CommandPaletteModal = ({
                 const isIssueOption =
                   option.kind === "next_issue" ||
                   option.kind === "all_assigned_issues";
-                const showIssueHeading = isIssueOption && prevKind === "project";
+                const showIssueHeading =
+                  isIssueOption &&
+                  (prevKind === "project" || prevKind === "tab");
+                const showTabHeading =
+                  option.kind === "tab" && prevKind !== "tab";
                 const showProjectHeading =
                   option.kind === "project" && prevKind !== "project";
                 const showClaireHeading =
@@ -552,6 +658,70 @@ export const CommandPaletteModal = ({
                   prevKind !== "claire" &&
                   prevKind !== "claire_chat" &&
                   prevKind !== "broadcast_all";
+
+                if (option.kind === "tab") {
+                  const TabIcon = getTabIcon(option);
+                  return (
+                    <div key={`tab-${option.scope}-${option.tab}`}>
+                      {showTabHeading && (
+                        <div
+                          className={`px-2.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-neutral-400 dark:text-neutral-500 ${
+                            idx > 0 ? "pt-2.5" : "pt-1"
+                          }`}
+                        >
+                          Switch tab
+                        </div>
+                      )}
+                      <button
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={sending}
+                        onMouseMove={() => {
+                          if (activeIndex !== idx) setActiveIndex(idx);
+                        }}
+                        onClick={() => handleSelectTab(option)}
+                        className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-50 ${
+                          isSelected
+                            ? "bg-neutral-100 dark:bg-neutral-800/90 text-neutral-950 dark:text-white"
+                            : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900/70"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <TabIcon className="w-3.5 h-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
+                          {option.hasActiveDot ? (
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                            />
+                          ) : option.hasNotificationDot ? (
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
+                            />
+                          ) : null}
+                          <span className="text-sm font-medium truncate">
+                            {option.label}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {option.badge && (
+                            <span className="text-[11px] font-mono tabular-nums text-neutral-400 dark:text-neutral-500">
+                              {option.badge}
+                            </span>
+                          )}
+                          {isSelected && (
+                            <CornerDownLeft className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-500 shrink-0" />
+                          )}
+                        </div>
+                      </button>
+                    </div>
+                  );
+                }
 
                 if (option.kind === "all_assigned_issues") {
                   return (
@@ -1049,7 +1219,7 @@ export const CommandPaletteModal = ({
             <span className="sm:hidden">
               {confirmingBroadcast
                 ? "Tap Confirm send to broadcast"
-                : hasOtherProjects || hasIssueActions
+                : hasTabActions || hasOtherProjects || hasIssueActions
                   ? canSendToClaire
                     ? "Tap an action or type to message agent"
                     : canBroadcastAll

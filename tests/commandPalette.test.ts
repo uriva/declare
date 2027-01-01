@@ -1,6 +1,9 @@
+import { createElement } from "react";
 import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   buildPaletteOptions,
+  CROSS_PROJECT_TAB_SPECS,
   findFirstEnabledOptionIndex,
   formatAssignedIssuesLeftLabel,
   isPaletteOptionDisabled,
@@ -10,9 +13,12 @@ import {
   scoreAllAssignedIssuesCommand,
   scoreNextIssueCommand,
   scoreProjectMatch,
+  scoreTabMatch,
   stepEnabledOptionIndex,
   syncAssignedIssuesWithIssue,
+  WORKSPACE_TAB_SPECS,
 } from "../src/lib/commandPalette";
+import { CommandPaletteModal } from "../src/components/CommandPaletteModal";
 import type { AssignedIssueSummary, Issue, ProjectSummary } from "../src/types";
 
 const makeProject = (
@@ -790,6 +796,350 @@ describe("buildPaletteOptions", () => {
       { kind: "claire", prompt: "nexus\ncheck status" },
       { kind: "claire_chat", prompt: "nexus\ncheck status" },
     ]);
+  });
+
+  it("includes switchable project tabs (excluding currentTab) on empty input between issues and projects", () => {
+    const options = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      tabIndicators: {
+        feed: { badge: "3 new", hasNotificationDot: true },
+        chat: { badge: "1 unread", hasNotificationDot: true },
+        events: { badge: "running", hasActiveDot: true },
+      },
+      nextAssignedIssue: nextIssue,
+      rawInput: "",
+    });
+    expect(options[0].kind).toBe("next_issue");
+    expect(options[1].kind).toBe("all_assigned_issues");
+    const tabOptions = options.filter((o) => o.kind === "tab");
+    expect(tabOptions.map((o) => o.tab)).toEqual([
+      "feed",
+      "chat",
+      "issues",
+      "knowledge",
+      "events",
+      "vault",
+    ]);
+    expect(tabOptions[0]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "feed",
+      label: "Feed",
+      badge: "3 new",
+      hasNotificationDot: true,
+    });
+    expect(tabOptions[4]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "events",
+      label: "Log",
+      badge: "running",
+      hasActiveDot: true,
+    });
+    // Projects follow tabs
+    const firstProjectIdx = options.findIndex((o) => o.kind === "project");
+    expect(firstProjectIdx).toBe(2 + tabOptions.length);
+  });
+
+  it("matches project tabs by name and alias and prioritizes them over Claire", () => {
+    const chatOpts = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      rawInput: "chat",
+    });
+    expect(chatOpts[0]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "chat",
+      label: "Chat",
+    });
+    expect(chatOpts.slice(1)).toEqual([
+      { kind: "claire", prompt: "chat" },
+      { kind: "claire_chat", prompt: "chat" },
+    ]);
+
+    const logByAlias = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      rawInput: "events",
+    });
+    expect(logByAlias[0]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "events",
+      label: "Log",
+    });
+
+    const vaultByAlias = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      rawInput: "secrets",
+    });
+    expect(vaultByAlias[0]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "vault",
+      label: "Vault",
+    });
+
+    const dashboardFromChat = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "chat",
+      rawInput: "dash",
+    });
+    expect(dashboardFromChat[0]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "doc",
+      label: "Dashboard",
+    });
+
+    const knowledgeByDoc = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      rawInput: "doc",
+    });
+    expect(knowledgeByDoc[0]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "knowledge",
+      label: "Knowledge",
+    });
+  });
+
+  it("ranks project Issues tab first for 'issues' while keeping 'my issues' and 'all issues' for assigned issues", () => {
+    const issuesOpts = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      nextAssignedIssue: nextIssue,
+      rawInput: "issues",
+    });
+    expect(issuesOpts.map((o) => o.kind)).toEqual([
+      "tab",
+      "all_assigned_issues",
+      "next_issue",
+      "claire",
+      "claire_chat",
+    ]);
+    if (issuesOpts[0].kind === "tab") {
+      expect(issuesOpts[0].tab).toBe("issues");
+    }
+
+    const myIssuesOpts = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      nextAssignedIssue: nextIssue,
+      rawInput: "my issues",
+    });
+    expect(myIssuesOpts.map((o) => o.kind)).toEqual([
+      "all_assigned_issues",
+      "next_issue",
+      "claire",
+      "claire_chat",
+    ]);
+
+    const allIssuesOpts = buildPaletteOptions({
+      projects: all,
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: false,
+      currentTab: "doc",
+      nextAssignedIssue: nextIssue,
+      rawInput: "all issues",
+    });
+    expect(allIssuesOpts.map((o) => o.kind)).toEqual([
+      "all_assigned_issues",
+      "claire",
+      "claire_chat",
+    ]);
+  });
+
+  it("does not false-positive on normal Claire prompts mentioning tab words", () => {
+    for (const prompt of [
+      "Fix the chat scroll bug",
+      "Check why the log stopped updating",
+      "Add Stripe key to vault",
+      "Update goals in knowledge doc",
+      "Check dashboard metrics",
+    ]) {
+      const options = buildPaletteOptions({
+        projects: all,
+        currentProjectId: pDeclare.id,
+        currentProjectKilled: false,
+        currentTab: "doc",
+        rawInput: prompt,
+      });
+      expect(options).toEqual([
+        { kind: "claire", prompt },
+        { kind: "claire_chat", prompt },
+      ]);
+    }
+  });
+
+  it("keeps tab switching available on killed/paused single-project workspaces", () => {
+    const options = buildPaletteOptions({
+      projects: [pDeclare],
+      currentProjectId: pDeclare.id,
+      currentProjectKilled: true,
+      currentTab: "doc",
+      rawInput: "log",
+    });
+    expect(options).toHaveLength(1);
+    expect(options[0]).toMatchObject({
+      kind: "tab",
+      scope: "project",
+      tab: "events",
+      label: "Log",
+    });
+  });
+
+  it("supports switching cross-project tabs on the cross-project hub", () => {
+    const emptyOnHighlights = buildPaletteOptions({
+      projects: all,
+      currentProjectId: null,
+      currentProjectKilled: false,
+      isAssignedIssuesView: true,
+      crossProjectTab: "highlights",
+      nextAssignedIssue: nextIssue,
+      rawInput: "",
+    });
+    expect(emptyOnHighlights[0].kind).toBe("next_issue");
+    const hubTabs = emptyOnHighlights.filter((o) => o.kind === "tab");
+    expect(hubTabs.map((o) => o.tab)).toEqual(["issues", "projects", "shared"]);
+    expect(hubTabs.every((o) => o.scope === "cross_project")).toBe(true);
+
+    const sharedQuery = buildPaletteOptions({
+      projects: all,
+      currentProjectId: null,
+      currentProjectKilled: false,
+      isAssignedIssuesView: true,
+      crossProjectTab: "issues",
+      rawInput: "shared",
+    });
+    expect(sharedQuery[0]).toMatchObject({
+      kind: "tab",
+      scope: "cross_project",
+      tab: "shared",
+      label: "Shared",
+    });
+    expect(sharedQuery[1]).toEqual({
+      kind: "broadcast_all",
+      prompt: "shared",
+      projectCount: 4,
+    });
+
+    // Omits Projects tab when there are no projects
+    const zeroProjectHub = buildPaletteOptions({
+      projects: [],
+      currentProjectId: null,
+      currentProjectKilled: false,
+      isAssignedIssuesView: true,
+      crossProjectTab: "highlights",
+      rawInput: "",
+    });
+    expect(
+      zeroProjectHub.filter((o) => o.kind === "tab").map((o) => o.tab),
+    ).toEqual(["issues", "shared"]);
+  });
+});
+
+describe("scoreTabMatch", () => {
+  it("scores exact, prefix, and alias matches for workspace and cross-project tabs", () => {
+    const logSpec = WORKSPACE_TAB_SPECS.find((s) => s.tab === "events")!;
+    expect(scoreTabMatch(logSpec, "log")).toBe(1000);
+    expect(scoreTabMatch(logSpec, "lo")).toBeGreaterThan(0);
+    expect(scoreTabMatch(logSpec, "events")).toBe(900);
+    expect(scoreTabMatch(logSpec, "l")).toBe(0);
+    expect(scoreTabMatch(logSpec, "login bug")).toBe(0);
+
+    const sharedSpec = CROSS_PROJECT_TAB_SPECS.find((s) => s.tab === "shared")!;
+    expect(scoreTabMatch(sharedSpec, "shared")).toBe(1000);
+    expect(scoreTabMatch(sharedSpec, "files")).toBe(900);
+  });
+});
+
+describe("CommandPaletteModal tab rendering", () => {
+  it("renders Switch tab section with project tabs and badges when inside a project", () => {
+    const p1 = makeProject("p1", "declare");
+    const p2 = makeProject("p2", "field-stone");
+    const html = renderToStaticMarkup(
+      createElement(CommandPaletteModal, {
+        projects: [p1, p2],
+        currentProject: p1,
+        isAssignedIssuesView: false,
+        activeTab: "doc",
+        tabIndicators: {
+          feed: { badge: "2 new", hasNotificationDot: true },
+          chat: { badge: "1 unread", hasNotificationDot: true },
+        },
+        recentProjectIds: [],
+        nextAssignedIssue: null,
+        assignedIssuesCount: 0,
+        unreadAssignedCount: 0,
+        activeRun: null,
+        isMac: false,
+        onClose: () => {},
+        onSelectProject: () => {},
+        onSelectTab: () => {},
+        onJumpToIssue: () => {},
+        onOpenAssignedIssues: () => {},
+        onSendToClaire: async () => {},
+      }),
+    );
+    expect(html).toContain("Switch tab");
+    expect(html).toContain("Feed");
+    expect(html).toContain("2 new");
+    expect(html).toContain("Chat");
+    expect(html).toContain("1 unread");
+    expect(html).toContain("Knowledge");
+    expect(html).toContain("Log");
+    expect(html).toContain("Vault");
+    expect(html).not.toContain(">Dashboard<");
+  });
+
+  it("renders Switch tab section with cross-project tabs on the cross-project hub", () => {
+    const p1 = makeProject("p1", "declare");
+    const html = renderToStaticMarkup(
+      createElement(CommandPaletteModal, {
+        projects: [p1],
+        currentProject: null,
+        isAssignedIssuesView: true,
+        crossProjectTab: "highlights",
+        recentProjectIds: [],
+        nextAssignedIssue: null,
+        assignedIssuesCount: 0,
+        unreadAssignedCount: 0,
+        activeRun: null,
+        isMac: false,
+        onClose: () => {},
+        onSelectProject: () => {},
+        onSelectCrossProjectTab: () => {},
+        onJumpToIssue: () => {},
+        onOpenAssignedIssues: () => {},
+        onSendToClaire: async () => {},
+      }),
+    );
+    expect(html).toContain("Switch tab");
+    expect(html).toContain("Assigned to you");
+    expect(html).toContain("Projects");
+    expect(html).toContain("Shared");
+    expect(html).not.toContain(">Highlights<");
   });
 });
 

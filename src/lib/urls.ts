@@ -1,5 +1,7 @@
 export type WorkspaceTab = "doc" | "feed" | "knowledge" | "chat" | "issues" | "vault" | "events";
 
+export type CrossProjectTab = "highlights" | "issues" | "projects" | "shared";
+
 export const HIGHLIGHTS_FEED_PATH = "/highlights";
 
 export const isHighlightsFeedPath = (pathname: string): boolean =>

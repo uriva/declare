@@ -509,7 +509,7 @@ export const App = () => {
       isBlog ||
       isLandingPage ||
       publicMovieToken ||
-      (!selectedId && projects.length === 0)
+      (!selectedId && projects.length === 0 && !isCrossProjectView)
     ) {
       return;
     }
@@ -522,7 +522,7 @@ export const App = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [authState, isHowItWorks, isBlog, isLandingPage, publicMovieToken, selectedId, projects.length]);
+  }, [authState, isHowItWorks, isBlog, isLandingPage, publicMovieToken, selectedId, projects.length, isCrossProjectView]);
 
   useEffect(() => {
     if (!showMobileMenu) return;
@@ -4009,8 +4009,8 @@ export const App = () => {
                 setShowCommandPalette(true);
               }}
               className="inline-flex items-center justify-center w-10 h-10 rounded-full text-neutral-500 hover:text-black active:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:active:bg-neutral-900 active:scale-95 transition-[colors,transform] cursor-pointer"
-              title="Switch projects or ask agent"
-              aria-label="Switch projects or ask agent"
+              title="Switch tabs, projects, or ask agent"
+              aria-label="Switch tabs, projects, or ask agent"
             >
               <MessageSquare className="w-[18px] h-[18px]" />
             </button>
@@ -4694,7 +4694,7 @@ export const App = () => {
                     type="button"
                     data-tour="ask-claire"
                     onClick={() => setShowCommandPalette(true)}
-                    title={`Switch projects or ask agent (${shortcutLabel})`}
+                    title={`Switch tabs, projects, or ask agent (${shortcutLabel})`}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
@@ -4709,7 +4709,7 @@ export const App = () => {
                   <button
                     type="button"
                     onClick={() => setShowCommandPalette(true)}
-                    title={`Switch projects (${shortcutLabel})`}
+                    title={`Switch tabs or projects (${shortcutLabel})`}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-neutral-500 hover:text-black dark:text-neutral-400 dark:hover:text-white border border-neutral-200 dark:border-neutral-800 hover:border-neutral-400 dark:hover:border-neutral-600 transition-colors cursor-pointer shrink-0"
                   >
                     <span>Switch project</span>
@@ -5499,7 +5499,7 @@ export const App = () => {
         />
       )}
 
-      {showCommandPalette && (projects.length > 0 || project) && (
+      {showCommandPalette && (projects.length > 0 || project || isCrossProjectView) && (
         <CommandPaletteModal
           projects={projects}
           currentProject={
@@ -5508,6 +5508,75 @@ export const App = () => {
               : (project ?? projects.find((p) => p.id === selectedId) ?? null)
           }
           isAssignedIssuesView={isCrossProjectView}
+          activeTab={isCrossProjectView ? null : activeTab}
+          crossProjectTab={isCrossProjectView ? crossProjectTab : null}
+          tabIndicators={
+            isCrossProjectView
+              ? (() => {
+                  const unseenHighlights = mergedUnifiedFeedItems.filter(
+                    (item) => !item.isSeen,
+                  ).length;
+                  return {
+                    highlights: {
+                      badge:
+                        unseenHighlights > 0
+                          ? `${unseenHighlights} new`
+                          : null,
+                      hasNotificationDot: unseenHighlights > 0,
+                    },
+                    issues: {
+                      badge:
+                        mergedAssignedIssues.length > 0
+                          ? `${mergedAssignedIssues.length} open`
+                          : null,
+                      hasNotificationDot: totalUnreadAssignedCount > 0,
+                    },
+                    projects: {
+                      badge:
+                        projects.length > 0 ? String(projects.length) : null,
+                    },
+                    shared: {
+                      badge:
+                        sharedFiles.length > 0
+                          ? String(sharedFiles.length)
+                          : null,
+                    },
+                  };
+                })()
+              : {
+                  feed: {
+                    badge:
+                      unseenProjectFeedCount > 0
+                        ? `${unseenProjectFeedCount} new`
+                        : null,
+                    hasNotificationDot: unseenProjectFeedCount > 0,
+                  },
+                  chat: {
+                    badge:
+                      activeTab !== "chat" &&
+                      (activeDetail?.chatUnreadCount ?? 0) > 0
+                        ? `${activeDetail?.chatUnreadCount} unread`
+                        : null,
+                    hasNotificationDot:
+                      activeTab !== "chat" &&
+                      (activeDetail?.chatUnreadCount ?? 0) > 0,
+                  },
+                  issues: {
+                    badge:
+                      unreadOpenIssuesCount > 0
+                        ? `${unreadOpenIssuesCount} unread`
+                        : openIssues.length > 0
+                          ? `${openIssues.length} open`
+                          : null,
+                    hasNotificationDot: unreadOpenIssuesCount > 0,
+                  },
+                  events: {
+                    badge: hasRunningAgents ? "running" : null,
+                    hasNotificationDot: !hasRunningAgents && hasNewLogEvents,
+                    hasActiveDot: hasRunningAgents,
+                  },
+                }
+          }
           recentProjectIds={recentProjectIds}
           nextAssignedIssue={nextAssignedIssue}
           assignedIssuesCount={mergedAssignedIssues.length}
@@ -5520,6 +5589,8 @@ export const App = () => {
           isMac={isMac}
           onClose={() => setShowCommandPalette(false)}
           onSelectProject={(projectId) => handleSelectProject(projectId)}
+          onSelectTab={navigateTab}
+          onSelectCrossProjectTab={handleCrossProjectTabChange}
           onJumpToIssue={handleJumpToIssue}
           onOpenAssignedIssues={openAssignedIssues}
           onSendToClaire={async (prompt) => {

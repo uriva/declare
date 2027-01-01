@@ -5,6 +5,35 @@ import type {
   ProjectSummary,
 } from "../types";
 import { isInUserQueue } from "./issues";
+import type { CrossProjectTab, WorkspaceTab } from "./urls";
+
+export interface PaletteTabIndicator {
+  badge?: string | null;
+  hasNotificationDot?: boolean;
+  hasActiveDot?: boolean;
+}
+
+export type PaletteTabOption =
+  | {
+      kind: "tab";
+      scope: "project";
+      tab: WorkspaceTab;
+      label: string;
+      badge?: string | null;
+      hasNotificationDot?: boolean;
+      hasActiveDot?: boolean;
+      score: number;
+    }
+  | {
+      kind: "tab";
+      scope: "cross_project";
+      tab: CrossProjectTab;
+      label: string;
+      badge?: string | null;
+      hasNotificationDot?: boolean;
+      hasActiveDot?: boolean;
+      score: number;
+    };
 
 export interface PaletteProjectOption {
   kind: "project";
@@ -41,6 +70,7 @@ export interface PaletteBroadcastAllOption {
 }
 
 export type PaletteOption =
+  | PaletteTabOption
   | PaletteProjectOption
   | PaletteNextIssueOption
   | PaletteAllAssignedIssuesOption
@@ -246,6 +276,111 @@ export const scoreAllAssignedIssuesCommand = (rawQuery: string): number =>
     rawQuery,
   );
 
+export interface WorkspaceTabSpec {
+  tab: WorkspaceTab;
+  label: string;
+  aliases: string[];
+  secondaryAliases?: string[];
+}
+
+export const WORKSPACE_TAB_SPECS: readonly WorkspaceTabSpec[] = [
+  {
+    tab: "doc",
+    label: "Dashboard",
+    aliases: ["state", "overview"],
+  },
+  {
+    tab: "feed",
+    label: "Feed",
+    aliases: ["highlights"],
+  },
+  {
+    tab: "chat",
+    label: "Chat",
+    aliases: ["private chat"],
+  },
+  {
+    tab: "issues",
+    label: "Issues",
+    aliases: [],
+  },
+  {
+    tab: "knowledge",
+    label: "Knowledge",
+    aliases: [
+      "doc",
+      "docs",
+      "document",
+      "wiki",
+      "goals",
+      "constraints",
+      "strategy",
+    ],
+  },
+  {
+    tab: "events",
+    label: "Log",
+    aliases: ["events", "activity", "runs"],
+  },
+  {
+    tab: "vault",
+    label: "Vault",
+    aliases: ["secrets", "keys", "oauth"],
+  },
+];
+
+export interface CrossProjectTabSpec {
+  tab: CrossProjectTab;
+  label: string;
+  aliases: string[];
+  secondaryAliases?: string[];
+}
+
+export const CROSS_PROJECT_TAB_SPECS: readonly CrossProjectTabSpec[] = [
+  {
+    tab: "highlights",
+    label: "Highlights",
+    aliases: ["feed", "home"],
+  },
+  {
+    tab: "issues",
+    label: "Assigned to you",
+    aliases: [
+      "assigned to me",
+      "my issues",
+      "all issues",
+      "all issues assigned to me",
+      "issues",
+      "/issues",
+      "mine",
+    ],
+  },
+  {
+    tab: "projects",
+    label: "Projects",
+    aliases: ["all projects"],
+  },
+  {
+    tab: "shared",
+    label: "Shared",
+    aliases: ["shared files", "files"],
+  },
+];
+
+/**
+ * Scores how well a query matches a workspace or cross-project tab.
+ */
+export const scoreTabMatch = (
+  spec: { label: string; aliases: string[]; secondaryAliases?: string[] },
+  rawQuery: string,
+): number =>
+  scoreCommandPhrases(
+    spec.label.toLowerCase(),
+    spec.aliases,
+    rawQuery,
+    spec.secondaryAliases,
+  );
+
 export const toAssignedIssueSummary = (
   project: Pick<Project, "id" | "slug" | "name">,
   issue: Issue,
@@ -400,6 +535,11 @@ export interface BuildPaletteOptionsInput {
   projects: ProjectSummary[];
   currentProjectId: string | null;
   currentProjectKilled: boolean;
+  currentTab?: WorkspaceTab | null;
+  crossProjectTab?: CrossProjectTab | null;
+  tabIndicators?: Partial<
+    Record<WorkspaceTab | CrossProjectTab, PaletteTabIndicator>
+  >;
   recentProjectIds?: string[];
   nextAssignedIssue?: AssignedIssueSummary | null;
   isAssignedIssuesView?: boolean;
@@ -410,9 +550,10 @@ export interface BuildPaletteOptionsInput {
 /**
  * Builds the ordered list of options in the Ctrl+K / Cmd+K palette:
  * - Empty input: "Next issue assigned to me" first (shown disabled when no other open issue is
- *   assigned to the viewer), "All issues assigned to me" next (unless already on /issues),
- *   followed by other projects ordered by most recently visited and server order.
- * - Non-empty input matching commands/projects: best matches first so Enter acts right away,
+ *   assigned to the viewer), "All issues assigned to me" next (unless already on the cross-project
+ *   hub), then other tabs in the current view, followed by other projects ordered by most recently
+ *   visited and server order.
+ * - Non-empty input matching tabs/commands/projects: best matches first so Enter acts right away,
  *   followed by sending the message to Claire (if current project is active).
  * - Non-empty input matching nothing (or multi-line): sending to Claire only.
  */
@@ -420,6 +561,9 @@ export const buildPaletteOptions = ({
   projects,
   currentProjectId,
   currentProjectKilled,
+  currentTab = null,
+  crossProjectTab = null,
+  tabIndicators,
   recentProjectIds = [],
   nextAssignedIssue = null,
   isAssignedIssuesView = false,
@@ -445,6 +589,64 @@ export const buildPaletteOptions = ({
   recentProjectIds.forEach((id, idx) => {
     if (!recentRank.has(id)) recentRank.set(id, idx);
   });
+
+  const matchedTabs: PaletteTabOption[] = isMultiline
+    ? []
+    : currentProjectId !== null && !isAssignedIssuesView && currentTab != null
+      ? WORKSPACE_TAB_SPECS.filter((spec) => spec.tab !== currentTab)
+          .map((spec, idx) => ({
+            spec,
+            idx,
+            score: trimmed ? scoreTabMatch(spec, rawInput) : 1,
+          }))
+          .filter((entry) => entry.score > 0)
+          .sort((a, b) =>
+            b.score !== a.score ? b.score - a.score : a.idx - b.idx,
+          )
+          .map(({ spec, score }) => {
+            const ind = tabIndicators?.[spec.tab];
+            return {
+              kind: "tab" as const,
+              scope: "project" as const,
+              tab: spec.tab,
+              label: spec.label,
+              badge: ind?.badge ?? null,
+              hasNotificationDot: Boolean(ind?.hasNotificationDot),
+              hasActiveDot: Boolean(ind?.hasActiveDot),
+              score,
+            };
+          })
+      : isAssignedIssuesView &&
+          currentProjectId === null &&
+          crossProjectTab != null
+        ? CROSS_PROJECT_TAB_SPECS.filter(
+            (spec) =>
+              spec.tab !== crossProjectTab &&
+              (spec.tab !== "projects" || projects.length > 0),
+          )
+            .map((spec, idx) => ({
+              spec,
+              idx,
+              score: trimmed ? scoreTabMatch(spec, rawInput) : 1,
+            }))
+            .filter((entry) => entry.score > 0)
+            .sort((a, b) =>
+              b.score !== a.score ? b.score - a.score : a.idx - b.idx,
+            )
+            .map(({ spec, score }) => {
+              const ind = tabIndicators?.[spec.tab];
+              return {
+                kind: "tab" as const,
+                scope: "cross_project" as const,
+                tab: spec.tab,
+                label: spec.label,
+                badge: ind?.badge ?? null,
+                hasNotificationDot: Boolean(ind?.hasNotificationDot),
+                hasActiveDot: Boolean(ind?.hasActiveDot),
+                score,
+              };
+            })
+        : [];
 
   const switchableProjects = projects.filter((p) => p.id !== currentProjectId);
 
@@ -516,6 +718,7 @@ export const buildPaletteOptions = ({
     }
     if (nextIssueOption) ordered.push(nextIssueOption);
     if (allAssignedIssuesOption) ordered.push(allAssignedIssuesOption);
+    ordered.push(...matchedTabs);
     ordered.push(...matchedProjects);
     return ordered;
   }
@@ -532,16 +735,38 @@ export const buildPaletteOptions = ({
     ordered.push(claireOption);
     if (claireChatOption) ordered.push(claireChatOption);
   }
-  if (matchedIssueCommands.length > 0 && matchedProjects.length > 0) {
-    if (matchedIssueCommands[0].score >= matchedProjects[0].score) {
-      ordered.push(...matchedIssueCommands, ...matchedProjects);
-    } else {
-      ordered.push(...matchedProjects, ...matchedIssueCommands);
-    }
-  } else if (matchedIssueCommands.length > 0) {
-    ordered.push(...matchedIssueCommands);
-  } else if (matchedProjects.length > 0) {
-    ordered.push(...matchedProjects);
+
+  const groups: Array<{
+    priority: number;
+    topScore: number;
+    items: PaletteOption[];
+  }> = [];
+  if (matchedTabs.length > 0) {
+    groups.push({
+      priority: 0,
+      topScore: matchedTabs[0].score,
+      items: matchedTabs,
+    });
+  }
+  if (matchedIssueCommands.length > 0) {
+    groups.push({
+      priority: 1,
+      topScore: matchedIssueCommands[0].score,
+      items: matchedIssueCommands,
+    });
+  }
+  if (matchedProjects.length > 0) {
+    groups.push({
+      priority: 2,
+      topScore: matchedProjects[0].score,
+      items: matchedProjects,
+    });
+  }
+  groups.sort((a, b) =>
+    b.topScore !== a.topScore ? b.topScore - a.topScore : a.priority - b.priority,
+  );
+  for (const group of groups) {
+    ordered.push(...group.items);
   }
 
   if (!canSendWithAttachments && claireOption) {
