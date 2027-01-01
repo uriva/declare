@@ -69,7 +69,7 @@ describe("dcl watch interactive setup helpers", () => {
     ]);
   });
 
-  it("filters watchable projects strictly to active admin projects where viewer is coordinator", () => {
+  it("filters watchable projects strictly to active admin projects", () => {
     const projects = [
       { id: "prj_1", slug: "mine", status: "active", viewerRole: "admin" as const, canCoordinate: true },
       { id: "prj_2", slug: "friends-proj", status: "active", viewerRole: "member" as const, canCoordinate: false },
@@ -79,7 +79,7 @@ describe("dcl watch interactive setup helpers", () => {
       { id: "prj_6", slug: "other-admin-coord", status: "active", viewerRole: "admin" as const, canCoordinate: false },
     ];
     const watchable = filterWatchableAdminProjects(projects);
-    expect(watchable.map((p) => p.id)).toEqual(["prj_1", "prj_5"]);
+    expect(watchable.map((p) => p.id)).toEqual(["prj_1", "prj_5", "prj_6"]);
   });
 
   it("parses and matches explicit --projects lists by id, slug, or name", () => {

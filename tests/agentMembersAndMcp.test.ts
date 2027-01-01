@@ -935,4 +935,90 @@ describe("Per-project Agent Members, Vault scoping, Event Claiming, and Remote /
       ]),
     ).toEqual({ ok: true });
   });
+
+  it("lets a human Personal API key enroll per-project agents with startFromLatest + defaultEventKinds and marks project online on claim", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const proj = await createProject(db, {
+      name: "Bridge Project",
+      ownerEmail: owner,
+      initialContent: "# Bridge Project\n",
+    });
+
+    // Historical wake event created BEFORE the agent enrolled
+    await enqueueWakeEvent(db, {
+      projectId: proj.project.id,
+      kind: "webhook.received",
+      actor: "system",
+      summary: "Old webhook before enrollment",
+      deliveryMode: "claimable",
+    });
+
+    const humanTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Personal API Key",
+      scope: "human",
+    });
+
+    // Human token can enroll an agent member with startFromLatest + defaultEventKinds
+    const enrollRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      {
+        body: {
+          handle: "agy",
+          displayName: "Agy",
+          provider: "agy",
+          defaultEventKinds: ["*"],
+          startFromLatest: true,
+          createToken: true,
+        },
+      },
+    );
+    expect(enrollRes.status).toBe(201);
+    const agyToken = (enrollRes.json as { token: string }).token;
+    expect(agyToken).toBeTruthy();
+
+    // First claim poll skips pre-enrollment history AND marks watcher online
+    const initialClaim = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/events/claim`,
+      agyToken,
+      { body: { limit: 10, leaseSeconds: 180 } },
+    );
+    expect(initialClaim.status).toBe(200);
+    expect((initialClaim.json as { events: unknown[] }).events).toEqual([]);
+
+    const liveRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/live`,
+      humanTok.token,
+    );
+    expect(liveRes.status).toBe(200);
+    expect((liveRes.json as { watcherOnline: boolean }).watcherOnline).toBe(true);
+
+    // New claimable event AFTER enrollment IS delivered to @agy
+    await enqueueWakeEvent(db, {
+      projectId: proj.project.id,
+      kind: "webhook.received",
+      actor: "system",
+      summary: "Fresh webhook after enrollment",
+      deliveryMode: "claimable",
+    });
+    const nextClaim = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/events/claim`,
+      agyToken,
+      { body: { limit: 10, leaseSeconds: 180 } },
+    );
+    expect(nextClaim.status).toBe(200);
+    expect(
+      (nextClaim.json as { events: Array<{ summary: string }> }).events.map(
+        (e) => e.summary,
+      ),
+    ).toEqual(["Fresh webhook after enrollment"]);
+  });
 });

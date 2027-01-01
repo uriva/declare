@@ -5,22 +5,17 @@ import { describe, expect, it } from "vitest";
 import {
   buildHarnessInvocation,
   buildWakePrompt,
-  computeInterruptCoalesceMs,
   detectHarnessJsonError,
-  extractHarnessUsageFromStdout,
   extractThreadId,
   extractThreadIdFromLine,
   isAgyThreadMissing,
   isHarnessJsonInterrupted,
   isHarnessJsonSuccess,
-  isInterruptingWake,
   isMissingThreadError,
   parseAvailableModels,
   runHarnessProcess,
   shouldRotateWatchThread,
-  supportsMidTurnInterrupt,
   validateWatchModel,
-  WatchWakeQueue,
   type HarnessProcessController,
   type WakeEventMsg,
 } from "../cli/declare";
@@ -223,178 +218,9 @@ describe("stream-json status, error & usage extraction", () => {
     expect(detectHarnessJsonError(codexFailed)).toBe("Stream disconnected");
   });
 
-  it("extracts usage from agy and claude stream-json without double-counting and handles interrupted partials", () => {
-    const agyCompleted = [
-      JSON.stringify({
-        event: "init",
-        conversation_id: "c1",
-        init: { model: "gemini-4-neon-medium" },
-      }),
-      JSON.stringify({
-        event: "step_update",
-        step_update: {
-          step_index: 2,
-          state: "DONE",
-          usage: { input_tokens: 1000, cache_read_tokens: 5000, output_tokens: 100 },
-        },
-      }),
-      JSON.stringify({
-        event: "result",
-        result: {
-          conversation_id: "c1",
-          status: "SUCCESS",
-          usage: { input_tokens: 1200, cache_read_tokens: 6000, output_tokens: 150 },
-        },
-      }),
-    ].join("\n");
-    expect(extractHarnessUsageFromStdout("agy", agyCompleted)).toEqual({
-      harness: "agy",
-      model: "gemini-4-neon-medium",
-      inputTokens: 1200,
-      cacheReadTokens: 6000,
-      cacheWriteTokens: 0,
-      outputTokens: 150,
-      costUsd: null,
-      subagentCount: 0,
-    });
-
-    const agyInterruptedPartial = [
-      JSON.stringify({
-        event: "init",
-        conversation_id: "c1",
-        init: { model: "gemini-4-neon-medium" },
-      }),
-      JSON.stringify({
-        event: "step_update",
-        step_update: {
-          step_index: 2,
-          state: "ACTIVE",
-          usage: { input_tokens: 9999, output_tokens: 999 },
-        },
-      }),
-      JSON.stringify({
-        event: "step_update",
-        step_update: {
-          step_index: 2,
-          state: "DONE",
-          usage: { input_tokens: 400, cache_read_tokens: 2000, output_tokens: 80 },
-        },
-      }),
-      JSON.stringify({
-        event: "step_update",
-        step_update: {
-          step_index: 3,
-          state: "DONE",
-          usage: { input_tokens: 300, cache_read_tokens: 2200, output_tokens: 40 },
-        },
-      }),
-    ].join("\n");
-    expect(extractHarnessUsageFromStdout("agy", agyInterruptedPartial)).toEqual({
-      harness: "agy",
-      model: "gemini-4-neon-medium",
-      inputTokens: 700,
-      cacheReadTokens: 4200,
-      cacheWriteTokens: 0,
-      outputTokens: 120,
-      costUsd: null,
-      subagentCount: 0,
-    });
-
-    const claudeCompleted = [
-      JSON.stringify({
-        type: "system",
-        subtype: "init",
-        session_id: "s1",
-        model: "claude-sonnet-4",
-      }),
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          id: "msg_1",
-          model: "claude-sonnet-4",
-          usage: { input_tokens: 500, cache_read_input_tokens: 1000, output_tokens: 50 },
-        },
-      }),
-      JSON.stringify({
-        type: "result",
-        session_id: "s1",
-        is_error: false,
-        total_cost_usd: 0.08,
-        usage: {
-          input_tokens: 800,
-          cache_read_input_tokens: 3000,
-          cache_creation_input_tokens: 200,
-          output_tokens: 120,
-        },
-      }),
-    ].join("\n");
-    expect(extractHarnessUsageFromStdout("claude", claudeCompleted)).toEqual({
-      harness: "claude",
-      model: "claude-sonnet-4",
-      inputTokens: 800,
-      cacheReadTokens: 3000,
-      cacheWriteTokens: 200,
-      outputTokens: 120,
-      costUsd: 0.08,
-      subagentCount: 0,
-    });
-
-    const claudePartial = [
-      JSON.stringify({ type: "system", subtype: "init", session_id: "s1" }),
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          id: "msg_1",
-          model: "claude-opus-4",
-          usage: { input_tokens: 100, output_tokens: 10 },
-        },
-      }),
-      JSON.stringify({
-        type: "assistant",
-        message: {
-          id: "msg_1",
-          model: "claude-opus-4",
-          usage: { input_tokens: 100, cache_read_input_tokens: 500, output_tokens: 45 },
-        },
-      }),
-    ].join("\n");
-    expect(extractHarnessUsageFromStdout("claude", claudePartial)).toEqual({
-      harness: "claude",
-      model: "claude-opus-4",
-      inputTokens: 100,
-      cacheReadTokens: 500,
-      cacheWriteTokens: 0,
-      outputTokens: 45,
-      costUsd: null,
-      subagentCount: 0,
-    });
-  });
 });
 
-describe("interrupt policy, rotation guard & wake prompt", () => {
-  it("classifies human wakes vs background wakes and checks harness interrupt support", () => {
-    expect(isInterruptingWake(mkWake(1, "issue.human_replied"))).toBe(true);
-    expect(isInterruptingWake(mkWake(2, "issue.human_opened"))).toBe(true);
-    expect(isInterruptingWake(mkWake(3, "manual.request"))).toBe(true);
-    expect(isInterruptingWake(mkWake(4, "manual.ping"))).toBe(true);
-    expect(isInterruptingWake(mkWake(5, "webhook.received"))).toBe(false);
-    expect(isInterruptingWake(mkWake(6, "schedule.due"))).toBe(false);
-    expect(isInterruptingWake(mkWake(7, "issue.wake_due"))).toBe(false);
-
-    expect(supportsMidTurnInterrupt("agy", false)).toBe(true);
-    expect(supportsMidTurnInterrupt("claude", false)).toBe(true);
-    expect(supportsMidTurnInterrupt("codex", false)).toBe(true);
-    expect(supportsMidTurnInterrupt("opencode", false)).toBe(true);
-    expect(supportsMidTurnInterrupt("gemini", false)).toBe(false);
-    expect(supportsMidTurnInterrupt("gemini", true)).toBe(true);
-    expect(supportsMidTurnInterrupt("t3", true)).toBe(false);
-    expect(supportsMidTurnInterrupt(null, true)).toBe(false);
-
-    expect(computeInterruptCoalesceMs([mkWake(1, "issue.human_replied")], 1500, 5000)).toBe(1500);
-    expect(computeInterruptCoalesceMs([mkWake(1, "manual.request")], 1500, 5000)).toBe(250);
-    expect(computeInterruptCoalesceMs([mkWake(1, "issue.human_replied")], 1500, 800)).toBe(800);
-  });
-
+describe("rotation guard & wake prompt", () => {
   it("suppresses thread rotation when pending wakes are queued", () => {
     expect(
       shouldRotateWatchThread({
@@ -409,30 +235,20 @@ describe("interrupt policy, rotation guard & wake prompt", () => {
     ).toBeNull();
   });
 
-  it("prepends interruption notice to wake prompt when interruptedEvents are passed", () => {
+  it("identifies the scoped agent handle in new-thread wake prompts", () => {
     const prompt = buildWakePrompt(
       "prj_1",
       [mkWake(20, "issue.human_replied", "Reply on #34: wait plz")],
       {
-        interruptedEvents: [
-          mkWake(19, "issue.human_replied", "Reply on #34: build a dashboard"),
-        ],
+        isNewThread: true,
+        skillPath: "/skills/SKILL.md",
+        agentName: "agy",
       },
     );
-    expect(prompt).toContain("previous turn was interrupted mid-run");
-    expect(prompt).toContain("[#19 issue.human_replied]");
-    expect(prompt).toContain("build a dashboard");
+    expect(prompt).toContain("You are agent `@agy` for project `prj_1`");
     expect(prompt).toContain("[#20 issue.human_replied]");
     expect(prompt).toContain("wait plz");
-  });
-
-  it("tracks peekPending and hasInterruptingPending on WatchWakeQueue", () => {
-    const q = new WatchWakeQueue();
-    q.enqueue(mkWake(10, "webhook.received", "CI push"), 5);
-    expect(q.hasInterruptingPending()).toBe(false);
-    expect(q.peekPending().map((e) => e.id)).toEqual([10]);
-    q.enqueue(mkWake(11, "issue.human_replied", "wait plz"), 5);
-    expect(q.hasInterruptingPending()).toBe(true);
+    expect(prompt).not.toContain("claire");
   });
 });
 

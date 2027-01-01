@@ -10,7 +10,10 @@ import type {
   WakeDeliveryMode,
   WakeEvent,
 } from "../../src/types";
-import { inferDefaultWakeDeliveryMode } from "./controlPlane";
+import {
+  getLatestWakeEventId,
+  inferDefaultWakeDeliveryMode,
+} from "./controlPlane";
 import { newId } from "./crypto";
 import { isBlockedPrivateHost } from "./vaultProxy";
 import { heartbeatProjectAgent } from "./swarm";
@@ -272,6 +275,8 @@ export const upsertProjectAgentMember = async (
     role?: AgentRole;
     allowedSecrets?: string[] | null;
     eventKinds?: string[] | null;
+    defaultEventKinds?: string[] | null;
+    startFromLatest?: boolean;
     pushUrl?: string | null;
     pushSecret?: string | null;
     now?: number;
@@ -302,8 +307,15 @@ export const upsertProjectAgentMember = async (
   const nextAllowedSecrets =
     allowedSecrets !== undefined ? allowedSecrets : existing?.allowedSecrets ?? null;
   const eventKinds = sanitizeOptionalEventKinds(input.eventKinds);
+  const defaultEventKinds = sanitizeOptionalEventKinds(input.defaultEventKinds);
   const nextEventKinds =
-    eventKinds !== undefined ? eventKinds : existing?.eventKinds ?? null;
+    eventKinds !== undefined
+      ? eventKinds
+      : existing
+        ? existing.eventKinds ?? null
+        : defaultEventKinds !== undefined
+          ? defaultEventKinds
+          : null;
   const pushUrl = sanitizeOptionalPushUrl(input.pushUrl);
   const nextPushUrl =
     pushUrl !== undefined ? pushUrl : existing?.pushUrl ?? null;
@@ -370,6 +382,9 @@ export const upsertProjectAgentMember = async (
         .run();
     }
   } else {
+    const initialLastWakeId = input.startFromLatest
+      ? await getLatestWakeEventId(db, input.projectId).catch(() => 0)
+      : 0;
     await db
       .prepare(
         `INSERT INTO project_agents
@@ -377,13 +392,14 @@ export const upsertProjectAgentMember = async (
           channels_json, workspace_mode, desired_action, control_id, acked_control_id,
           display_name, bio, provider, allowed_secrets_json, event_kinds_json, push_url, push_secret,
           created_at, updated_at)
-         VALUES (?, ?, ?, 'waiting', 'mentions', 0, 0, 0, '["main"]', 'inherit', 'none', 0, 0,
+         VALUES (?, ?, ?, 'waiting', 'mentions', 0, 0, ?, '["main"]', 'inherit', 'none', 0, 0,
                  ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         input.projectId,
         handle,
         role,
+        initialLastWakeId,
         displayName,
         bio,
         provider,
@@ -768,10 +784,7 @@ const findCandidateWakeEventsForAgent = async (
        WHERE w.project_id = ?
          AND (w.target_agent = ? OR w.target_agent IS NULL)
          AND (
-           (d.wake_event_id IS NULL AND (
-             (w.target_agent IS NULL AND COALESCE(w.delivery_mode, 'broadcast') = 'claimable')
-             OR w.id > ?
-           ))
+           (d.wake_event_id IS NULL AND w.id > ?)
            OR (d.status = 'claimed' AND d.lease_expires_at <= ?)
          )
        ORDER BY w.id ASC
@@ -800,6 +813,29 @@ const findCandidateWakeEventsForAgent = async (
   return matching;
 };
 
+const touchAgentPresence = async (
+  db: D1Database,
+  projectId: string,
+  handle: string,
+  now: number,
+): Promise<void> => {
+  const watcherId = `agent:${handle}`;
+  await db
+    .prepare(
+      `INSERT INTO project_agent_state
+       (project_id, active_watcher_id, active_watcher_label, connected_at, last_seen_at, acked_event_id)
+       VALUES (?, ?, ?, ?, ?, 0)
+       ON CONFLICT(project_id) DO UPDATE SET
+         active_watcher_id = excluded.active_watcher_id,
+         active_watcher_label = excluded.active_watcher_label,
+         connected_at = COALESCE(project_agent_state.connected_at, excluded.connected_at),
+         last_seen_at = excluded.last_seen_at`,
+    )
+    .bind(projectId, watcherId, handle, now, now)
+    .run()
+    .catch(() => {});
+};
+
 export const claimAgentEvents = async (
   db: D1Database,
   input: {
@@ -817,6 +853,8 @@ export const claimAgentEvents = async (
   const limit = clampClaimLimit(input.limit);
   const leaseSeconds = clampLeaseSeconds(input.leaseSeconds);
   const leaseExpiresAt = now + leaseSeconds * 1000;
+
+  await touchAgentPresence(db, input.projectId, handle, now);
 
   const member = await getProjectAgentMember(db, input.projectId, handle);
   const lastWakeId = member?.lastWakeId ?? 0;
@@ -1024,6 +1062,8 @@ export const heartbeatEventClaim = async (
     )
     .bind(leaseExpiresAt, now, input.projectId, input.claimId)
     .run();
+
+  await touchAgentPresence(db, input.projectId, handle, now);
 
   await heartbeatProjectAgent(db, {
     projectId: input.projectId,

@@ -1990,6 +1990,8 @@ export const registerControlPlaneRoutes = (
       role?: AgentRole;
       allowedSecrets?: string[] | null;
       eventKinds?: string[] | null;
+      defaultEventKinds?: string[] | null;
+      startFromLatest?: boolean;
       pushUrl?: string | null;
       pushSecret?: string | null;
       createToken?: boolean;
@@ -2005,6 +2007,8 @@ export const registerControlPlaneRoutes = (
         role: body.role,
         allowedSecrets: body.allowedSecrets,
         eventKinds: body.eventKinds,
+        defaultEventKinds: body.defaultEventKinds,
+        startFromLatest: Boolean(body.startFromLatest),
         pushUrl: body.pushUrl,
         pushSecret: body.pushSecret,
       });

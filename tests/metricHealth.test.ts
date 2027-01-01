@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildWakePrompt, isInterruptingWake } from "../cli/declare";
+import { buildWakePrompt } from "../cli/declare";
 import type { Project, WidgetMetricSummary } from "../src/types";
 import type { Env } from "../worker/types";
 import {
@@ -515,8 +515,7 @@ describe("dcl state metrics & CLI wake prompt integration", () => {
     expect(String((anomalies[0].anomalies as string[]).join(" "))).toContain("Other jumped");
   });
 
-  it("treats metric.anomaly as non-interrupting and adds METRIC ANOMALY guidance to wake prompt", () => {
-    expect(isInterruptingWake({ kind: "metric.anomaly" })).toBe(false);
+  it("adds METRIC ANOMALY guidance to wake prompt", () => {
     const prompt = buildWakePrompt(
       "prj_metric_test",
       [

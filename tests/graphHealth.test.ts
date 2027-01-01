@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildWakePrompt, isInterruptingWake } from "../cli/declare";
+import { buildWakePrompt } from "../cli/declare";
 import type { Project } from "../src/types";
 import type { Env } from "../worker/types";
 import { isAllowedForHumanToken } from "../worker/lib/controlPlane";
@@ -463,8 +463,7 @@ describe("graphHealth error classification and anti-spam notification", () => {
     expect(ctx.wakes).toHaveLength(0);
   });
 
-  it("adds non-interrupting broken-graph instructions to CLI wake prompt and allows human token reporting", () => {
-    expect(isInterruptingWake({ kind: "graph.broken" })).toBe(false);
+  it("adds broken-graph instructions to CLI wake prompt and allows human token reporting", () => {
     expect(
       isAllowedForHumanToken("POST", "/api/projects/prj_1/graphs/report-error"),
     ).toBe(true);

@@ -6,10 +6,7 @@ import { ChatTab } from "../src/components/ChatTab";
 import { MetricWidget } from "../src/components/MetricWidget";
 import {
   buildWakePrompt,
-  computeInterruptCoalesceMs,
-  computeWakeDebounceMs,
   describeWakeReason,
-  isInterruptingWake,
   type WakeEventMsg,
 } from "../cli/declare";
 import {
@@ -392,7 +389,7 @@ describe("per-user private project chat", () => {
     expect(isAllowedForHumanToken("POST", "/api/projects/prj_1/agent/reply_chat")).toBe(false);
   });
 
-  it("treats chat.message as a fast interrupting wake in dcl watch and formats private reply instructions", () => {
+  it("describes chat.message wake reason cleanly and formats private reply instructions", () => {
     const wake: WakeEventMsg = {
       id: 42,
       projectId: "prj_1",
@@ -406,9 +403,6 @@ describe("per-user private project chat", () => {
       createdAt: 1_000,
     };
 
-    expect(isInterruptingWake(wake)).toBe(true);
-    expect(computeWakeDebounceMs([wake], 5_000)).toBe(250);
-    expect(computeInterruptCoalesceMs([wake], 1_500, 5_000)).toBe(250);
     expect(describeWakeReason([wake])).toBe("chat message");
 
     const prompt = buildWakePrompt("prj_1", [wake]);

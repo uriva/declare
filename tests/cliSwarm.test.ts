@@ -5,26 +5,26 @@ import { describe, expect, it } from "vitest";
 import {
   buildExperimentPayload,
   buildHarnessInvocation,
-  buildManagedWorktreeSpec,
   buildRuntimeTurnEnv,
   buildWakePrompt,
   classifyHarnessError,
   collectUnsupportedHarnessFlagWarnings,
   DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES,
   describeWakeActivity,
+  ensureProjectAgentCredentials,
   extractHarnessActivityFromLine,
   extractHarnessContextTokens,
   extractIssueNumberFromHarnessLine,
   extractWakeIssueNumbers,
   findUnknownFlags,
-  formatBoardWarmContext,
   HarnessProcessError,
   HELP,
   mergeWatchProjectState,
-  normalizeRuntimeAgentName,
   parseArgs,
+  resolveDefaultAgentHandle,
   resolveEffectiveTurnTimeoutMs,
   runHarnessProcess,
+  sanitizeCliAgentHandle,
   SUBCOMMAND_HELP,
   WatchTurnScheduler,
   type WakeEventMsg,
@@ -127,13 +127,12 @@ describe("extractHarnessContextTokens across harnesses", () => {
   });
 });
 
-describe("buildWakePrompt proactive banners, worker role, and anti-hibernation fix", () => {
-  it("emits open-ended, peer-swarm proactive banners for goal.stagnant, explore.empty_pipeline, model.stale_bet, experiment.eval_due, and swarm.stall", () => {
+describe("buildWakePrompt proactive banners, agent handle identity, and runtime env isolation", () => {
+  it("emits proactive banners for goal.stagnant, explore.empty_pipeline, model.stale_bet, and experiment.eval_due", () => {
     const stagnant = buildWakePrompt("prj_1", [mkWake(1, "goal.stagnant", "MRR flat 14d")]);
     expect(stagnant).toContain("GOAL STAGNANT");
     expect(stagnant).toContain("live primary data outside `# Strategy`");
-    expect(stagnant).toContain("dcl worker add explore --n 2");
-    expect(stagnant).not.toContain("red-teamer");
+    expect(stagnant).not.toContain("dcl worker");
     expect(stagnant).toContain("no brainstorming fluff");
 
     const empty = buildWakePrompt("prj_1", [mkWake(2, "explore.empty_pipeline", "Idle unmet goal")]);
@@ -151,17 +150,18 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     const evalDue = buildWakePrompt("prj_1", [mkWake(4, "experiment.eval_due", "Eval #12")]);
     expect(evalDue).toContain("EXPERIMENT EVALUATION DUE");
     expect(evalDue).toContain("dcl issue verdict");
-
-    const stall = buildWakePrompt("prj_1", [mkWake(5, "swarm.stall", "@peer unanswered")]);
-    expect(stall).toContain("SWARM STALL");
-    expect(stall).toContain("dcl worker model");
   });
 
-  it("removes the unset-budget hibernation trap while preserving numeric budget guidance", () => {
-    const prompt = buildWakePrompt("prj_1", [mkWake(10, "manual.ping", "Check in")]);
-    expect(prompt).toContain("ONLY defer with `--wait-hours`");
-    expect(prompt).toContain('never self-hibernate when no numeric cap is set');
-    expect(prompt).not.toContain("while waiting for an unset budget confirmation");
+  it("omits removed token usage and legacy Claire copy from wake prompts", () => {
+    const prompt = buildWakePrompt("prj_1", [mkWake(10, "manual.ping", "Check in")], {
+      isNewThread: true,
+      skillPath: "/skills/SKILL.md",
+      agentName: "agy",
+    });
+    expect(prompt).toContain("You are agent `@agy` for project `prj_1`");
+    expect(prompt).toContain("dcl issue subscribe <N>");
+    expect(prompt).not.toContain("dcl usage");
+    expect(prompt).not.toContain("claire");
   });
 
   it("embeds default-proactive opt-out autonomy, freeform Status Page, and peer-swarm rules in buildWakePrompt and SKILL.md", () => {
@@ -221,69 +221,85 @@ describe("buildWakePrompt proactive banners, worker role, and anti-hibernation f
     expect(cliRefSection).not.toContain("--role worker|verifier|strategist");
   });
 
-  it("tailors prompt for worker roles with warmContext and forbids dcl finish", () => {
-    const prompt = buildWakePrompt("prj_1", [mkWake(11, "board.mention", "@verifier check #4")], {
-      isNewThread: true,
-      skillPath: "/skills/SKILL.md",
-      agentName: "verifier",
-      agentRole: "verifier",
-      warmContext: "Forked warm context from `coordinator`: #4 shipped PR",
-    });
-    expect(prompt).toContain("You are worker `verifier` (role: `verifier`)");
-    expect(prompt).toContain("NEVER call `dcl finish`");
-    expect(prompt).toContain("WARM CONTEXT");
-    expect(prompt).toContain("dcl board post --project prj_1");
-  });
+  it("sanitizes agent handles and injects isolated per-project DECLARE_TOKEN env", () => {
+    expect(sanitizeCliAgentHandle("@My Agent!")).toBe("my-agent");
+    expect(sanitizeCliAgentHandle("")).toBe("agent");
+    expect(resolveDefaultAgentHandle({ harness: "agy" })).toBe("agy");
+    expect(resolveDefaultAgentHandle({ explicitHandle: "@Muse", harness: "agy" })).toBe("muse");
+    expect(resolveDefaultAgentHandle({ customCmd: "echo hi" })).toBe("custom");
 
-  it("enforces strict zero-action --notify rule and child-issue handoff in buildWakePrompt and SKILL.md", () => {
-    const prompt = buildWakePrompt("prj_1", [mkWake(15, "manual.ping", "Check in")]);
-    expect(prompt).toContain("`--notify` (Acknowledge) is strictly zero-action");
-    expect(prompt).toContain("NEVER put a human action request");
-    expect(prompt).toContain("open a tiny dedicated human-assigned child issue");
-    expect(prompt).toContain("--parent <N> --assignee human");
-
-    const skillMd = readFileSync(resolve(process.cwd(), "skills/declare/SKILL.md"), "utf8");
-    expect(skillMd).toContain("`--notify` (Acknowledge) is strictly zero-action");
-    expect(skillMd).toContain("NEVER put a human action request");
-    expect(skillMd).toContain("open a tiny dedicated human-assigned child issue");
-    expect(skillMd).toContain("--parent <N> --assignee human");
-  });
-
-  it("canonicalizes coordinator runtime identity to DECLARE_AGENT=claire + DECLARE_ROLE=coordinator while preserving workers", () => {
-    expect(normalizeRuntimeAgentName(undefined)).toBe("claire");
-    expect(normalizeRuntimeAgentName("")).toBe("claire");
-    expect(normalizeRuntimeAgentName("claire")).toBe("claire");
-    expect(normalizeRuntimeAgentName("coordinator")).toBe("claire");
-    expect(normalizeRuntimeAgentName("Coordinator")).toBe("claire");
-    expect(normalizeRuntimeAgentName("verifier")).toBe("verifier");
-
-    const coordEnv = buildRuntimeTurnEnv({
+    const env = buildRuntimeTurnEnv({
       turnId: "turn_1",
-      harness: "claude",
-      model: "opus",
-      agentName: "coordinator",
-      agentRole: "coordinator",
-    });
-    expect(coordEnv.DECLARE_AGENT).toBe("claire");
-    expect(coordEnv.DECLARE_ROLE).toBe("coordinator");
-
-    const defaultCoordEnv = buildRuntimeTurnEnv({
-      turnId: "turn_2",
+      url: "https://declare.test",
+      token: "dcl_agt_scoped_123",
+      projectId: "prj_alpha",
       harness: "agy",
+      model: "gemini-4-neon-high",
+      agentName: "agy",
     });
-    expect(defaultCoordEnv.DECLARE_AGENT).toBe("claire");
-    expect(defaultCoordEnv.DECLARE_ROLE).toBe("coordinator");
+    expect(env).toEqual({
+      DECLARE_TURN_ID: "turn_1",
+      DECLARE_URL: "https://declare.test",
+      DECLARE_TOKEN: "dcl_agt_scoped_123",
+      DECLARE_PROJECT: "prj_alpha",
+      DECLARE_HARNESS: "agy",
+      DECLARE_MODEL: "gemini-4-neon-high",
+      DECLARE_AGENT: "agy",
+    });
+  });
 
-    const workerEnv = buildRuntimeTurnEnv({
-      turnId: "turn_3",
-      harness: "claude",
-      agentName: "verifier",
-      agentRole: "verifier",
-      workspacePath: "/tmp/wt",
+  it("auto-enrolls project-scoped agent credentials and caches or re-enrolls cleanly", async () => {
+    // 1. Reuses cached token when handle matches
+    const cached = await ensureProjectAgentCredentials({
+      url: "https://declare.test",
+      authToken: "dcl_human_master",
+      projectId: "prj_1",
+      handle: "agy",
+      harness: "agy",
+      cached: { agentHandle: "agy", agentToken: "dcl_agt_cached" },
     });
-    expect(workerEnv.DECLARE_AGENT).toBe("verifier");
-    expect(workerEnv.DECLARE_ROLE).toBe("verifier");
-    expect(workerEnv.DECLARE_WORKSPACE).toBe("/tmp/wt");
+    expect(cached).toEqual({ handle: "agy", token: "dcl_agt_cached", enrolled: false });
+
+    // 2. Uses bound project token directly when already scoped to this project
+    const bound = await ensureProjectAgentCredentials({
+      url: "https://declare.test",
+      authToken: "dcl_agt_bound",
+      projectId: "prj_1",
+      handle: "agy",
+      boundTokenProjectId: "prj_1",
+      boundTokenAgentHandle: "muse",
+    });
+    expect(bound).toEqual({ handle: "muse", token: "dcl_agt_bound", enrolled: false });
+
+    // 3. Calls POST /members/agents when uncached or forceReenroll=true
+    let capturedUrl = "";
+    let capturedBody: Record<string, unknown> = {};
+    const enrolled = await ensureProjectAgentCredentials({
+      url: "https://declare.test",
+      authToken: "dcl_human_master",
+      projectId: "prj_1",
+      handle: "agy",
+      harness: "agy",
+      cached: { agentHandle: "agy", agentToken: "dcl_agt_revoked" },
+      forceReenroll: true,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        capturedUrl = String(input);
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            agent: { handle: "agy" },
+            token: "dcl_agt_fresh_999",
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch,
+    });
+    expect(capturedUrl).toBe("https://declare.test/api/projects/prj_1/members/agents");
+    expect(capturedBody.handle).toBe("agy");
+    expect(capturedBody.defaultEventKinds).toEqual(["*"]);
+    expect(capturedBody.startFromLatest).toBe(true);
+    expect(capturedBody.createToken).toBe(true);
+    expect(enrolled).toEqual({ handle: "agy", token: "dcl_agt_fresh_999", enrolled: true });
   });
 });
 
@@ -359,23 +375,6 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
     expect(agyNoFork.args).not.toContain("--fork-session");
   });
 
-  it("builds managed worktree paths outside target repos and formats board warm context", () => {
-    const spec = buildManagedWorktreeSpec({
-      projectId: "prj_1234567890",
-      workerName: "author-1",
-      homeDir: "/home/tester",
-      shortId: "abc123",
-    });
-    expect(spec.worktreePath).toBe("/home/tester/.local/share/declare/worktrees/prj_1234567890/author-1");
-    expect(spec.branchName).toBe("dcl/12345678/author-1-abc123");
-
-    const warm = formatBoardWarmContext("coordinator", [
-      { seq: 1, agent: "coordinator", text: "Starting sprint" },
-      { seq: 2, agent: "ops", text: "Fixed CI" },
-    ]);
-    expect(warm).toContain("#1 (coordinator): Starting sprint");
-  });
-
   it("builds and validates experiment payloads", () => {
     const now = 1_800_000_000_000;
     const payload = buildExperimentPayload(
@@ -408,35 +407,32 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
     );
   });
 
-  it("merges multi-agent watch state and schedules with project-first fairness + split cancel mode", async () => {
+  it("merges per-project watch state with cached agent credentials and schedules with project-first fairness", async () => {
     const merged = mergeWatchProjectState(
       {
         harness: "agy",
         threadId: "t1",
         lastEventId: 10,
-        agents: {
-          verifier: { harness: "agy", threadId: "v1", lastEventId: 9, ackedControlId: 2 },
-        },
+        threadTurns: 3,
+        agentHandle: "agy",
+        agentToken: "dcl_agt_saved",
       },
       {
         harness: "agy",
         threadId: "t1",
         lastEventId: 12,
-        agents: {
-          verifier: { harness: "agy", threadId: "v1", lastEventId: 11, ackedControlId: 1 },
-          ops: { harness: "agy", threadId: "o1", lastEventId: 12 },
-        },
+        threadTurns: 4,
       },
     );
     expect(merged.lastEventId).toBe(12);
-    expect(merged.agents?.verifier.lastEventId).toBe(11);
-    expect(merged.agents?.verifier.ackedControlId).toBe(2);
-    expect(merged.agents?.ops.threadId).toBe("o1");
+    expect(merged.threadTurns).toBe(4);
+    expect(merged.agentHandle).toBe("agy");
+    expect(merged.agentToken).toBe("dcl_agt_saved");
 
     const scheduler = new WatchTurnScheduler({ maxConcurrent: 1 });
     const hold = await scheduler.acquire({
       projectId: "prj_a",
-      agentName: "claire",
+      agentName: "agy",
       projectLabel: "alpha",
       priority: "normal",
       reason: "schedule",
@@ -447,57 +443,57 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
       cancelMode = m;
     });
 
-    const pWorkerA = scheduler.acquire({
+    const pSecondA = scheduler.acquire({
       projectId: "prj_a",
-      agentName: "worker-1",
-      projectLabel: "alpha/worker-1",
+      agentName: "claude",
+      projectLabel: "alpha/claude",
       priority: "normal",
-      reason: "board",
+      reason: "issue",
       streaming: true,
     });
-    const pCoordB = scheduler.acquire({
+    const pProjB = scheduler.acquire({
       projectId: "prj_b",
-      agentName: "claire",
+      agentName: "agy",
       projectLabel: "beta",
       priority: "normal",
       reason: "schedule",
       streaming: true,
     });
 
-    // beta has lower project lastDispatchedSeq than alpha -> runs before alpha/worker-1!
+    // beta has lower project lastDispatchedSeq than alpha -> runs before alpha/claude!
     expect(scheduler.snapshot().queued.map((q) => q.projectLabel)).toEqual([
       "beta",
-      "alpha/worker-1",
+      "alpha/claude",
     ]);
 
-    // Cancelling via legacy alias "coordinator" still cancels the "claire" slot
-    expect(scheduler.cancelRunning("prj_a", "park", "coordinator")).toBe(true);
+    expect(scheduler.cancelRunning("prj_a", "park", "agy")).toBe(true);
     expect(cancelMode).toBe("park");
 
     hold!.release();
-    const sB = await pCoordB;
+    const sB = await pProjB;
     expect(sB?.projectId).toBe("prj_b");
     sB!.release();
-    const sWA = await pWorkerA;
-    expect(sWA?.agentName).toBe("worker-1");
-    sWA!.release();
+    const sA2 = await pSecondA;
+    expect(sA2?.agentName).toBe("claude");
+    sA2!.release();
   });
 
-  it("exposes peer swarm, board, lock run, and optional experiment commands in HELP and SUBCOMMAND_HELP without rigid org-chart roles", () => {
-    expect(HELP).toContain("dcl board post");
-    expect(HELP).toContain("dcl worker add");
-    expect(HELP).not.toContain("strategist|red-teamer");
+  it("exposes per-project watch, issue subscribe, lock run, and experiment commands without dead board/worker/usage commands", () => {
+    expect(HELP).not.toContain("dcl board post");
+    expect(HELP).not.toContain("dcl worker add");
+    expect(HELP).not.toContain("dcl usage");
+    expect(HELP).toContain("dcl issue subscribe");
+    expect(HELP).toContain("dcl issue unsubscribe");
+    expect(HELP).toContain("--handle <name>");
     expect(HELP).toContain("dcl lock run");
     expect(HELP).toContain("dcl issue verdict");
     expect(HELP).toContain("--fallback-models");
-    expect(SUBCOMMAND_HELP.board).toContain("dcl board park");
-    expect(SUBCOMMAND_HELP.worker).toContain("dcl worker model");
-    expect(SUBCOMMAND_HELP.worker).toContain("dcl worker add explore --n 3");
-    expect(SUBCOMMAND_HELP.worker).not.toContain("strategist|red-teamer");
+    expect(SUBCOMMAND_HELP.board).toBeUndefined();
+    expect(SUBCOMMAND_HELP.worker).toBeUndefined();
     expect(SUBCOMMAND_HELP.lock).toContain("dcl lock run");
     expect(SUBCOMMAND_HELP.issue).toContain("dcl issue verdict");
     expect(SUBCOMMAND_HELP.issue).toContain("dcl issue status");
-    expect(SUBCOMMAND_HELP.worker).toContain("--issue <N>");
+    expect(SUBCOMMAND_HELP.issue).toContain("dcl issue subscribe");
     expect(HELP).toContain("dcl issue status");
   });
 

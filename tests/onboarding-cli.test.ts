@@ -249,7 +249,7 @@ describe("dcl login credential verification", () => {
     }
   });
 
-  it("saves a valid human token and emits a clear 1-line warning about dcl watch", async () => {
+  it("saves a valid personal API key (human token) with no warnings", async () => {
     const root = mkdtempSync(join(tmpdir(), "declare-login-human-"));
     try {
       const configPath = join(root, "config.json");
@@ -274,11 +274,9 @@ describe("dcl login credential verification", () => {
       expect(result.verified).toBe(true);
       expect(result.tokenScope).toBe("human");
       expect(result.messages[0]).toBe(
-        "Verified login for sam@example.com (human token).",
+        "Verified login for sam@example.com (personal API key).",
       );
-      expect(result.warnings).toHaveLength(1);
-      expect(result.warnings[0]).toContain("dcl watch");
-      expect(result.warnings[0]).toContain("agent");
+      expect(result.warnings).toEqual([]);
       expect(existsSync(configPath)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
