@@ -11,6 +11,7 @@ import {
   classifyHarnessError,
   collectUnsupportedHarnessFlagWarnings,
   DEFAULT_NON_STREAMING_TURN_TIMEOUT_MINUTES,
+  describeWakeActivity,
   extractHarnessActivityFromLine,
   extractHarnessContextTokens,
   extractIssueNumberFromHarnessLine,
@@ -581,5 +582,203 @@ describe("flag validation, timeout defaults, fork flags, worktrees, and experime
         },
       ]),
     ).toEqual([8, 11, 19]);
+  });
+
+  it("extracts rich tool activity and issue numbers from real agy stream-json tool_info.parameters", () => {
+    const agyRunCmd = (CommandLine: string) =>
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 3,
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "run_command",
+          tool_info: {
+            name: "run_command",
+            parameters: { CommandLine },
+          },
+        },
+      });
+
+    // Reads issue number and crisp verb from agy run_command (never "Running command")
+    const agyIssueRead = agyRunCmd("cd /home/uri/uriva/declare && dcl issue read 86");
+    expect(extractHarnessActivityFromLine("agy", agyIssueRead)).toBe("Reading issue #86");
+    expect(extractIssueNumberFromHarnessLine("agy", agyIssueRead)).toBe(86);
+
+    // Suppresses dcl issue status while still attaching issue number
+    const agyIssueStatus = agyRunCmd('dcl issue status 14 "Testing Stripe retry backoff"');
+    expect(extractHarnessActivityFromLine("agy", agyIssueStatus)).toBeNull();
+    expect(extractIssueNumberFromHarnessLine("agy", agyIssueStatus)).toBe(14);
+
+    // Handles multiline heredocs, vault proxy hosts, chat replies, lock run unwrapping, curl, and inline python
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        agyRunCmd(
+          "gh issue comment 8921 --repo recharts/recharts --body-file - <<'EOF'\nLooks good!\nEOF",
+        ),
+      ),
+    ).toBe("Commenting on GitHub issue");
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        agyRunCmd('dcl vault proxy https://api.stripe.com/v1/charges -H "Authorization: Bearer {{STRIPE}}"'),
+      ),
+    ).toBe("Calling api.stripe.com");
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        agyRunCmd("dcl chat reply --user alice@example.com --body-file - <<'EOF'\nHi\nEOF"),
+      ),
+    ).toBe("Replying in chat");
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        agyRunCmd("dcl lock run issue:12 -- bun run test"),
+      ),
+    ).toBe("Running bun run test");
+    expect(
+      extractIssueNumberFromHarnessLine(
+        "agy",
+        agyRunCmd("dcl lock run issue:12 -- bun run test"),
+      ),
+    ).toBe(12);
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        agyRunCmd("curl -fsSL https://us.posthog.com/api/projects/1/query"),
+      ),
+    ).toBe("Calling us.posthog.com");
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        agyRunCmd('python3 -c "import json; print(1)"'),
+      ),
+    ).toBe("Running Python script");
+    expect(
+      extractIssueNumberFromHarnessLine(
+        "agy",
+        agyRunCmd('dcl worker add explore --issue 91 --brief "Audit funnel"'),
+      ),
+    ).toBe(91);
+
+    // Non-shell agy tools read tool_info.parameters cleanly
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_type: "tool",
+            state: "ACTIVE",
+            tool_name: "read_file",
+            tool_info: { name: "read_file", parameters: { Path: "/repo/src/App.tsx" } },
+          },
+        }),
+      ),
+    ).toBe("Reading App.tsx");
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_type: "tool",
+            state: "ACTIVE",
+            tool_name: "find_by_name",
+            tool_info: { name: "find_by_name", parameters: { Pattern: "*.test.ts" } },
+          },
+        }),
+      ),
+    ).toBe("Searching *.test.ts");
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_type: "tool",
+            state: "ACTIVE",
+            tool_name: "invoke_subagent",
+            tool_info: { name: "invoke_subagent", parameters: { Role: "Funnel Investigator" } },
+          },
+        }),
+      ),
+    ).toBe("Delegating: Funnel Investigator");
+
+    // Never leaks raw agy internal step_type enum names
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        JSON.stringify({
+          event: "step_update",
+          step_update: { step_type: "user_input", state: "DONE" },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        JSON.stringify({
+          event: "step_update",
+          step_update: { step_type: "agent_response", state: "DONE" },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      extractHarnessActivityFromLine(
+        "agy",
+        JSON.stringify({
+          event: "step_update",
+          step_update: { step_type: "agent_response", state: "DONE", text_delta: "Done!\n" },
+        }),
+      ),
+    ).toBe("Writing response");
+
+    // OpenCode nested part.state.input unwrapping
+    const opencodeCmd = JSON.stringify({
+      part: {
+        type: "tool",
+        tool: "bash",
+        state: {
+          status: "running",
+          input: { command: "dcl issue comment 44 --body-file -" },
+        },
+      },
+    });
+    expect(extractHarnessActivityFromLine("opencode", opencodeCmd)).toBe(
+      "Posting update on #44",
+    );
+    expect(extractIssueNumberFromHarnessLine("opencode", opencodeCmd)).toBe(44);
+
+    // Claude tool_result user frames do not flash noisy "Processing tool result"
+    expect(
+      extractHarnessActivityFromLine("claude", JSON.stringify({ type: "user" })),
+    ).toBeNull();
+  });
+
+  it("describes initial wake activity cleanly instead of generic Starting", () => {
+    expect(
+      describeWakeActivity([{ ...mkWake(1, "chat.message"), payload: {} }]),
+    ).toBe("Replying in chat");
+    expect(
+      describeWakeActivity([
+        { ...mkWake(2, "issue.human_replied"), payload: { issueNumber: 86 } },
+        { ...mkWake(3, "issue.human_replied"), payload: { issueNumber: 87 } },
+      ]),
+    ).toBe("Checking replies on #86, #87");
+    expect(
+      describeWakeActivity([
+        { ...mkWake(4, "schedule.due"), payload: { name: "Daily funnel check" } },
+      ]),
+    ).toBe("Running schedule: Daily funnel check");
+    expect(
+      describeWakeActivity([
+        { ...mkWake(5, "webhook.received"), payload: { webhookName: "GitHub CI" } },
+      ]),
+    ).toBe("Handling webhook: GitHub CI");
+    expect(
+      describeWakeActivity([{ ...mkWake(6, "metric.anomaly"), payload: {} }]),
+    ).toBe("Investigating metric anomaly");
   });
 });

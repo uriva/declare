@@ -570,6 +570,29 @@ describe("per-issue run liveness", () => {
       doingLine: "Fixing Stripe retry · Editing webhook.ts",
     });
 
+    // Generic fallback steps ("Running command", etc.) never pollute explicit issue notes
+    const genericIgnored = getActiveIssueWork(
+      [],
+      [
+        makeLock({
+          scope: "issue:12",
+          owner: "claire",
+          note: "Fixing Stripe retry",
+          acquiredAt: now - 40_000,
+          updatedAt: now - 20_000,
+          expiresAt: now + 600_000,
+        }),
+      ],
+      issue12,
+      now,
+      [makeAgent({ issueNumber: 12, activityText: "Running command" })],
+    );
+    expect(genericIgnored).toMatchObject({
+      source: "lock",
+      agentName: "claire",
+      doingLine: "Fixing Stripe retry",
+    });
+
     // Live harness step replaces generic server wake default ("Responding to reply") cleanly
     const liveReplacesAutoWake = getActiveIssueWork(
       [

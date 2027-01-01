@@ -157,7 +157,7 @@ export const formatAgentActivityText = (
 };
 
 const isGenericLiveStep = (text: string): boolean =>
-  /^(?:starting|working|finishing|working on issue|background worker running)(?:\.{3}|…)?$/i.test(
+  /^(?:starting|working|finishing|running command|running tool|processing tool result|working on issue|background worker running)(?:\.{3}|…)?$/i.test(
     text.trim(),
   );
 

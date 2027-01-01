@@ -2168,6 +2168,7 @@ const READ_TOOL_NAMES = new Set([
 const EDIT_TOOL_NAMES = new Set([
   "edit",
   "edit_file",
+  "sed_file",
   "multiedit",
   "replace_file_content",
   "multi_replace_file_content",
@@ -2196,12 +2197,61 @@ const SUBAGENT_TOOL_NAMES = new Set([
   "agent",
   "task",
 ]);
+const BROWSER_TOOL_PREFIX = "browser_";
+const WAIT_TASK_TOOL_NAMES = new Set([
+  "manage_task",
+  "command_status",
+  "wait",
+  "wait_5_seconds",
+]);
+
+const extractHostnameFromText = (text: string): string | null => {
+  const m = text.match(/https?:\/\/([^/\s'"`<>]+)/i);
+  if (!m) return null;
+  const host = m[1].replace(/:\d+$/, "").replace(/^www\./i, "").trim();
+  return host || null;
+};
+
+const normalizeLeadingShellCommand = (rawCmd: string): string => {
+  const lines = rawCmd.split(/\r?\n/);
+  let primaryLine = "";
+  for (const rawLine of lines) {
+    const trimmedLine = rawLine.trim();
+    if (!trimmedLine || trimmedLine.startsWith("#")) continue;
+    if (/^(?:set\s+-[a-zA-Z]+|export\s+[A-Za-z_][A-Za-z0-9_]*=.*)$/.test(trimmedLine)) {
+      continue;
+    }
+    primaryLine = trimmedLine;
+    break;
+  }
+  if (!primaryLine) {
+    primaryLine = rawCmd.replace(/\s+/g, " ").trim();
+  }
+  // Drop heredoc redirection suffix (e.g. `--body-file - <<'EOF'`)
+  let cleaned = primaryLine.replace(/\s*<<-?\s*['"]?[A-Za-z0-9_.-]+['"]?.*$/, "").trim();
+  // Repeatedly strip leading `cd <dir> &&` and `VAR=value` env assignments
+  let prev = "";
+  while (cleaned && cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(/^cd\s+[^;&|]+&&\s*/i, "").trim();
+    cleaned = cleaned
+      .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/, "")
+      .trim();
+  }
+  // Normalize absolute/tilde paths on dcl / declare / browse commands
+  cleaned = cleaned.replace(
+    /^(?:~\/|\/)[^\s;&|]*\/(dcl|declare|browse)\b/i,
+    "$1",
+  );
+  return cleaned;
+};
 
 const extractIssueNumberFromCommand = (cmd: string): number | null => {
   const patterns = [
-    /\b(?:dcl|declare)\s+issue\s+(?:read|comment|status|close|verdict|reassign)\s+#?(\d+)\b/i,
-    /\b(?:dcl|declare)\s+lock\s+(?:acquire|renew|run)\s+issue:#?(\d+)\b/i,
-    /\b(?:dcl|declare)\s+board\s+post\b[^\n]*--issue(?:=|\s+)#?(\d+)\b/i,
+    /(?:^|[\s/;&|])(?:dcl|declare)\s+issue\s+(?:read|comment|status|close|verdict|reassign|wait)\s+#?(\d+)\b/i,
+    /(?:^|[\s/;&|])(?:dcl|declare)\s+issue\s+open\b[^\n]*--parent(?:=|\s+)#?(\d+)\b/i,
+    /(?:^|[\s/;&|])(?:dcl|declare)\s+lock\s+(?:acquire|renew|run)\s+issue:#?(\d+)\b/i,
+    /(?:^|[\s/;&|])(?:dcl|declare)\s+(?:board\s+post|worker\s+add)\b[^\n]*--issue(?:=|\s+)#?(\d+)\b/i,
   ];
   for (const re of patterns) {
     const m = cmd.match(re);
@@ -2213,19 +2263,41 @@ const extractIssueNumberFromCommand = (cmd: string): number | null => {
   return null;
 };
 
+const isPureBookkeepingSegment = (seg: string): boolean =>
+  /^(?:dcl|declare)\s+issue\s+status\b/i.test(seg) ||
+  /^(?:dcl|declare)\s+lock\s+(?:acquire|renew|release)\b/i.test(seg) ||
+  /^(?:dcl|declare)\s+board\s+park\b/i.test(seg);
+
 const summarizeShellCommand = (
   rawCmd: string,
   summaryHint?: string,
+  depth = 0,
 ): string | null => {
   const trimmed = rawCmd.replace(/\s+/g, " ").trim();
   if (!trimmed) return summaryHint ? compactActivityArg(summaryHint, 64) : "Running command";
 
-  // Strip leading `cd <dir> &&` boilerplate so the real command shines
-  const stripped = trimmed.replace(/^cd\s+[^;&|]+&&\s*/i, "").trim();
+  let stripped = normalizeLeadingShellCommand(rawCmd);
+  if (!stripped) return summaryHint ? compactActivityArg(summaryHint, 64) : "Running command";
 
-  // Suppress pure status/lock bookkeeping so explicit human notes aren't overwritten
-  if (/^(?:dcl|declare)\s+issue\s+status\b/i.test(stripped)) return null;
-  if (/^(?:dcl|declare)\s+lock\s+(?:acquire|renew|release)\b/i.test(stripped)) {
+  // Unwrap `dcl lock run <scope> -- <innerCmd>`
+  const lockRunMatch = stripped.match(/^(?:dcl|declare)\s+lock\s+run\s+\S+\s+--\s+(.+)$/i);
+  if (lockRunMatch && depth < 2) {
+    return summarizeShellCommand(lockRunMatch[1], summaryHint, depth + 1);
+  }
+
+  // Unwrap `bash -c "..."` / `sh -lc '...'`
+  const subshellMatch = stripped.match(/^(?:bash|sh|zsh)\s+-[a-z]*c\s+(['"])([\s\S]+)\1$/i);
+  if (subshellMatch && depth < 2) {
+    return summarizeShellCommand(subshellMatch[2], summaryHint, depth + 1);
+  }
+
+  // Suppress pure status/lock bookkeeping so explicit human notes aren't overwritten.
+  // If chained with real work (`dcl lock acquire ... && real-cmd`), summarize the real work.
+  if (isPureBookkeepingSegment(stripped)) {
+    const chainMatch = stripped.match(/(?:&&|;)\s*(.+)$/);
+    if (chainMatch && depth < 2) {
+      return summarizeShellCommand(chainMatch[1], summaryHint, depth + 1);
+    }
     return null;
   }
 
@@ -2233,19 +2305,56 @@ const summarizeShellCommand = (
   if (/^(?:dcl|declare)\s+state\b/i.test(stripped)) return "Checking project state";
   if (/^(?:dcl|declare)\s+doc\s+read\b/i.test(stripped)) return "Reading project doc";
   if (/^(?:dcl|declare)\s+doc\s+update\b/i.test(stripped)) return "Updating status page";
+  if (/^(?:dcl|declare)\s+issue\s+list\b/i.test(stripped)) return "Checking open issues";
   const issueRead = stripped.match(/^(?:dcl|declare)\s+issue\s+read\s+#?(\d+)\b/i);
   if (issueRead) return `Reading issue #${issueRead[1]}`;
   const issueComment = stripped.match(/^(?:dcl|declare)\s+issue\s+comment\s+#?(\d+)\b/i);
   if (issueComment) return `Posting update on #${issueComment[1]}`;
-  if (/^(?:dcl|declare)\s+issue\s+open\b/i.test(stripped)) return "Opening new issue";
+  if (/^(?:dcl|declare)\s+issue\s+open\b/i.test(stripped)) {
+    const titleMatch = stripped.match(/--title(?:=|\s+)(?:"([^"]+)"|'([^']+)')/);
+    const title = compactActivityArg(titleMatch?.[1] ?? titleMatch?.[2], 42);
+    return title ? `Opening issue: ${title}` : "Opening new issue";
+  }
   const issueClose = stripped.match(/^(?:dcl|declare)\s+issue\s+close\s+#?(\d+)\b/i);
   if (issueClose) return `Closing issue #${issueClose[1]}`;
   const issueVerdict = stripped.match(/^(?:dcl|declare)\s+issue\s+verdict\s+#?(\d+)\b/i);
   if (issueVerdict) return `Recording verdict on #${issueVerdict[1]}`;
+  const issueReassign = stripped.match(/^(?:dcl|declare)\s+issue\s+reassign\s+#?(\d+)\b/i);
+  if (issueReassign) return `Reassigning issue #${issueReassign[1]}`;
+  const issueWait = stripped.match(/^(?:dcl|declare)\s+issue\s+wait\s+#?(\d+)\b/i);
+  if (issueWait) return `Scheduling follow-up on #${issueWait[1]}`;
+  if (/^(?:dcl|declare)\s+chat\s+reply\b/i.test(stripped)) return "Replying in chat";
+  if (/^(?:dcl|declare)\s+chat\b/i.test(stripped)) return "Checking chat";
+  if (/^(?:dcl|declare)\s+highlight\b/i.test(stripped)) return "Posting highlight";
+  if (/^(?:dcl|declare)\s+usage\b/i.test(stripped)) return "Checking token usage";
+  if (/^(?:dcl|declare)\s+model\s+(?:check|verify)\b/i.test(stripped)) {
+    return "Verifying strategy model";
+  }
+  if (/^(?:dcl|declare)\s+media\s+upload\b/i.test(stripped)) return "Uploading media";
+  if (/^(?:dcl|declare)\s+media\s+download\b/i.test(stripped)) return "Downloading media";
+  if (/^(?:dcl|declare)\s+webhook\s+(?:create|update|delete)\b/i.test(stripped)) {
+    return "Updating webhooks";
+  }
+  if (/^(?:dcl|declare)\s+webhook\b/i.test(stripped)) return "Checking webhooks";
+  if (/^(?:dcl|declare)\s+schedule\s+(?:create|update|delete)\b/i.test(stripped)) {
+    return "Updating schedules";
+  }
+  if (/^(?:dcl|declare)\s+schedule\b/i.test(stripped)) return "Checking schedules";
   if (/^(?:dcl|declare)\s+board\s+read\b/i.test(stripped)) return "Reading team board";
   if (/^(?:dcl|declare)\s+board\s+post\b/i.test(stripped)) return "Posting to team board";
+  const workerAdd = stripped.match(/^(?:dcl|declare)\s+worker\s+add\s+([a-z0-9_-]+)\b/i);
+  if (workerAdd) return `Spawning worker ${workerAdd[1]}`;
   if (/^(?:dcl|declare)\s+worker\s+add\b/i.test(stripped)) return "Spawning worker";
-  if (/^(?:dcl|declare)\s+vault\s+proxy\b/i.test(stripped)) return "Calling external API";
+  if (/^(?:dcl|declare)\s+worker\s+(?:list|status)\b/i.test(stripped)) return "Checking workers";
+  const workerKill = stripped.match(/^(?:dcl|declare)\s+worker\s+kill\s+([a-z0-9_-]+)\b/i);
+  if (workerKill) return `Stopping worker ${workerKill[1]}`;
+  if (/^(?:dcl|declare)\s+worker\s+model\b/i.test(stripped)) return "Switching worker model";
+  if (/^(?:dcl|declare)\s+vault\s+proxy\b/i.test(stripped)) {
+    const host = extractHostnameFromText(stripped);
+    return host ? `Calling ${compactActivityArg(host, 40)}` : "Calling external API";
+  }
+  if (/^(?:dcl|declare)\s+vault\s+refresh\b/i.test(stripped)) return "Refreshing OAuth token";
+  if (/^(?:dcl|declare)\s+vault\b/i.test(stripped)) return "Checking vault secrets";
   if (/^(?:dcl|declare)\s+finish\b/i.test(stripped)) return "Wrapping up";
 
   if (summaryHint) {
@@ -2253,10 +2362,58 @@ const summarizeShellCommand = (
     if (cleanHint) return cleanHint;
   }
 
+  // Friendly labels for noisy external/scripting commands that otherwise dump flags or code
+  if (/^gh\s+pr\s+create\b/i.test(stripped)) return "Opening pull request";
+  if (/^gh\s+pr\s+merge\b/i.test(stripped)) return "Merging pull request";
+  if (/^gh\s+pr\s+(?:comment|review)\b/i.test(stripped)) return "Commenting on pull request";
+  if (/^gh\s+pr\b/i.test(stripped)) return "Checking pull request";
+  if (/^gh\s+issue\s+comment\b/i.test(stripped)) return "Commenting on GitHub issue";
+  if (/^gh\s+issue\s+create\b/i.test(stripped)) return "Opening GitHub issue";
+  if (/^gh\s+issue\b/i.test(stripped)) return "Checking GitHub issues";
+  if (/^gh\s+run\b/i.test(stripped)) return "Checking CI run";
+  if (/^gh\s+api\b/i.test(stripped)) return "Calling GitHub API";
+
+  if (/^curl\b/i.test(stripped)) {
+    const host = extractHostnameFromText(stripped);
+    return host ? `Calling ${compactActivityArg(host, 40)}` : "Making HTTP request";
+  }
+
+  if (/^(?:browse|agent-browser)\b/i.test(stripped)) {
+    if (/\bscreenshot\b/i.test(stripped)) return "Taking browser screenshot";
+    const host = extractHostnameFromText(stripped);
+    if (host) return `Opening ${compactActivityArg(host, 34)} in browser`;
+    return "Using browser";
+  }
+
+  const composioExec = stripped.match(/^composio\s+execute\s+([A-Z0-9_]+)/i);
+  if (composioExec) return `Running ${compactActivityArg(composioExec[1], 40)}`;
+  if (/^composio\s+proxy\b/i.test(stripped)) {
+    const host = extractHostnameFromText(stripped);
+    return host ? `Calling ${compactActivityArg(host, 40)}` : "Calling external API";
+  }
+
+  if (/^python3?\s+(?:-c\b|-\s*$)/i.test(stripped)) return "Running Python script";
+  const pyFile = stripped.match(/^python3?\s+([^\s-][^\s]*\.py)\b/i);
+  if (pyFile) return `Running ${compactActivityArg(basename(pyFile[1]), 40)}`;
+  if (/^(?:node|bun|deno)\s+(?:-e\b|--eval\b|-\s*$)/i.test(stripped)) {
+    return "Running script";
+  }
+
   return `Running ${compactActivityArg(stripped, 48)}`;
 };
 
-const summarizeToolCall = (name: string, input: unknown): string | null => {
+const humanizeToolName = (name: string): string =>
+  name
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[a-z]/, (c) => c.toUpperCase());
+
+const summarizeToolCall = (
+  name: string,
+  input: unknown,
+  extraSummaryHint?: string,
+): string | null => {
   const cleanName = name.trim();
   if (!cleanName) return "Working";
   const lower = cleanName.toLowerCase();
@@ -2270,9 +2427,11 @@ const summarizeToolCall = (name: string, input: unknown): string | null => {
       ? String(rec.command ?? rec.CommandLine ?? rec.cmd)
       : "";
   const summaryHint =
-    rec && typeof (rec.toolSummary ?? rec.description) === "string"
+    (rec && typeof (rec.toolSummary ?? rec.description) === "string"
       ? String(rec.toolSummary ?? rec.description)
-      : "";
+      : "") ||
+    extraSummaryHint ||
+    "";
 
   if (SHELL_TOOL_NAMES.has(lower) || rawCmd) {
     return summarizeShellCommand(rawCmd, summaryHint || undefined);
@@ -2280,8 +2439,26 @@ const summarizeToolCall = (name: string, input: unknown): string | null => {
 
   const pathVal =
     rec &&
-    typeof (rec.file_path ?? rec.path ?? rec.Path ?? rec.TargetFile ?? rec.AbsolutePath) === "string"
-      ? String(rec.file_path ?? rec.path ?? rec.Path ?? rec.TargetFile ?? rec.AbsolutePath).trim()
+    typeof (
+      rec.file_path ??
+      rec.path ??
+      rec.Path ??
+      rec.TargetFile ??
+      rec.AbsolutePath ??
+      rec.DirectoryPath ??
+      rec.SearchDirectory ??
+      rec.SearchPath
+    ) === "string"
+      ? String(
+          rec.file_path ??
+            rec.path ??
+            rec.Path ??
+            rec.TargetFile ??
+            rec.AbsolutePath ??
+            rec.DirectoryPath ??
+            rec.SearchDirectory ??
+            rec.SearchPath,
+        ).trim()
       : "";
   const fileLabel = pathVal ? compactActivityArg(basename(pathVal), 40) : "";
 
@@ -2295,7 +2472,7 @@ const summarizeToolCall = (name: string, input: unknown): string | null => {
     return fileLabel ? `Writing ${fileLabel}` : "Writing file";
   }
   if (SEARCH_TOOL_NAMES.has(lower)) {
-    const q = compactActivityArg(rec?.pattern ?? rec?.query ?? rec?.Query, 40);
+    const q = compactActivityArg(rec?.pattern ?? rec?.Pattern ?? rec?.query ?? rec?.Query, 40);
     if (q) return `Searching ${q}`;
     if (fileLabel) return `Inspecting ${fileLabel}`;
     return "Searching codebase";
@@ -2304,34 +2481,110 @@ const summarizeToolCall = (name: string, input: unknown): string | null => {
     const q = compactActivityArg(rec?.query ?? rec?.Query, 44);
     return q ? `Searching web: ${q}` : "Searching web";
   }
-  if (WEB_FETCH_TOOL_NAMES.has(lower)) {
-    const rawUrl = typeof (rec?.url ?? rec?.Url) === "string" ? String(rec?.url ?? rec?.Url).trim() : "";
+  if (WEB_FETCH_TOOL_NAMES.has(lower) || lower === "open_browser_url") {
+    const rawUrl =
+      typeof (rec?.url ?? rec?.Url) === "string" ? String(rec?.url ?? rec?.Url).trim() : "";
     if (rawUrl) {
       try {
-        return `Reading ${new URL(rawUrl).hostname}`;
+        const host = new URL(rawUrl).hostname.replace(/^www\./i, "");
+        return lower === "open_browser_url"
+          ? `Opening ${host} in browser`
+          : `Reading ${host}`;
       } catch {
         return `Reading ${compactActivityArg(rawUrl, 40)}`;
       }
     }
-    return "Fetching page";
+    return lower === "open_browser_url" ? "Opening page in browser" : "Fetching page";
+  }
+  if (lower === "capture_browser_screenshot") {
+    return "Taking browser screenshot";
+  }
+  if (lower === "read_browser_page" || lower.startsWith(BROWSER_TOOL_PREFIX)) {
+    return "Using browser";
   }
   if (SUBAGENT_TOOL_NAMES.has(lower)) {
     const roleOrDesc = compactActivityArg(rec?.Role ?? rec?.role ?? rec?.description, 44);
     return roleOrDesc ? `Delegating: ${roleOrDesc}` : "Delegating task";
   }
+  if (lower === "run_workflow") {
+    const desc = compactActivityArg(rec?.Description ?? rec?.description, 42);
+    return desc ? `Running workflow: ${desc}` : "Running workflow";
+  }
+  if (lower === "generate_image") {
+    return "Generating image";
+  }
+  if (lower === "call_mcp_tool") {
+    const mcpTool = compactActivityArg(rec?.ToolName ?? rec?.toolName ?? rec?.ServerName, 36);
+    return mcpTool ? `Using ${mcpTool}` : "Calling external tool";
+  }
+  if (WAIT_TASK_TOOL_NAMES.has(lower)) {
+    return lower === "wait" || lower === "wait_5_seconds"
+      ? "Waiting for background task"
+      : "Checking background task";
+  }
+  if (lower === "send_message") {
+    return "Messaging teammate";
+  }
 
-  if (fileLabel) return `${cleanName} ${fileLabel}`;
+  if (fileLabel) return `${humanizeToolName(cleanName)} ${fileLabel}`;
   const query = compactActivityArg(
     rec?.toolSummary ??
       rec?.pattern ??
+      rec?.Pattern ??
       rec?.query ??
+      rec?.Query ??
       rec?.description ??
+      rec?.Description ??
       rec?.url ??
-      rec?.prompt,
+      rec?.Url ??
+      rec?.prompt ??
+      extraSummaryHint,
     40,
   );
-  if (query) return `${cleanName}: ${query}`;
-  return cleanName;
+  const prettyName = humanizeToolName(cleanName);
+  if (query) return `${prettyName}: ${query}`;
+  return prettyName;
+};
+
+const extractAgyStepToolPayload = (
+  su: Record<string, unknown>,
+): {
+  toolName: string;
+  toolInput: unknown;
+  actionHint: string;
+} => {
+  const toolInfo =
+    su.tool_info && typeof su.tool_info === "object" && !Array.isArray(su.tool_info)
+      ? (su.tool_info as Record<string, unknown>)
+      : null;
+  const toolName = compactActivityArg(
+    su.tool_name ?? su.tool ?? su.name ?? toolInfo?.name,
+    36,
+  );
+  const toolInput =
+    su.tool_input ??
+    su.input ??
+    toolInfo?.parameters ??
+    toolInfo?.input ??
+    toolInfo?.args ??
+    toolInfo?.arguments;
+  const actionHint = compactActivityArg(
+    su.tool_action ?? su.tool_summary ?? su.title ?? su.summary ?? toolInfo?.summary,
+    64,
+  );
+  return { toolName, toolInput, actionHint };
+};
+
+const unwrapOpenCodeToolInput = (
+  part: Record<string, unknown>,
+): { toolInput: unknown; titleHint: string } => {
+  const state =
+    part.state && typeof part.state === "object" && !Array.isArray(part.state)
+      ? (part.state as Record<string, unknown>)
+      : null;
+  const toolInput = state?.input ?? part.input ?? state;
+  const titleHint = compactActivityArg(state?.title ?? part.title, 64);
+  return { toolInput, titleHint };
 };
 
 export const extractIssueNumberFromHarnessLine = (
@@ -2359,14 +2612,20 @@ export const extractIssueNumberFromHarnessLine = (
     if (rec.input && typeof rec.input === "object") {
       return fromInput(rec.input);
     }
+    if (rec.parameters && typeof rec.parameters === "object") {
+      return fromInput(rec.parameters);
+    }
     return null;
   };
 
   if (harness === "agy") {
     if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
       const su = obj.step_update as Record<string, unknown>;
-      return fromInput(su.tool_input ?? su.input) ??
-        (typeof su.tool_action === "string" ? extractIssueNumberFromCommand(su.tool_action) : null);
+      const { toolInput } = extractAgyStepToolPayload(su);
+      return (
+        fromInput(toolInput) ??
+        (typeof su.tool_action === "string" ? extractIssueNumberFromCommand(su.tool_action) : null)
+      );
     }
     return null;
   }
@@ -2416,7 +2675,8 @@ export const extractIssueNumberFromHarnessLine = (
           ? obj.type
           : "";
     if (pType === "tool" || pType === "tool_use") {
-      return fromInput(part.state ?? part.input);
+      const { toolInput } = unwrapOpenCodeToolInput(part);
+      return fromInput(toolInput);
     }
     return null;
   }
@@ -2444,27 +2704,24 @@ export const extractHarnessActivityFromLine = (
     if (obj.event === "result") return "Finishing";
     if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
       const su = obj.step_update as Record<string, unknown>;
-      const toolName = compactActivityArg(su.tool_name ?? su.tool ?? su.name, 32);
-      const toolInput = su.tool_input ?? su.input;
+      const { toolName, toolInput, actionHint } = extractAgyStepToolPayload(su);
       if (toolName && SHELL_TOOL_NAMES.has(toolName.toLowerCase())) {
-        const shellSummary = summarizeToolCall(toolName, toolInput);
+        const shellSummary = summarizeToolCall(toolName, toolInput, actionHint || undefined);
         if (shellSummary === null) return null;
-        const actionHint = compactActivityArg(
-          su.tool_action ?? su.tool_summary ?? su.title ?? su.summary,
-          64,
-        );
         return actionHint || shellSummary;
       }
-      const action = compactActivityArg(
-        su.tool_action ?? su.tool_summary ?? su.title ?? su.summary,
-        64,
-      );
-      if (action) return action;
+      if (actionHint) return actionHint;
       if (toolName) return summarizeToolCall(toolName, toolInput);
-      const stepType = compactActivityArg(su.step_type, 24);
-      if (stepType) {
-        return stepType === "planner" || stepType === "thought" ? "Thinking" : stepType;
+      const stepType = compactActivityArg(su.step_type, 24).toLowerCase();
+      if (stepType === "user_input") return null;
+      if (stepType === "planner" || stepType === "thought") return "Thinking";
+      if (stepType === "agent_response") {
+        const hasText = typeof su.text_delta === "string" && su.text_delta.trim().length > 0;
+        if (hasText) return "Writing response";
+        const state = typeof su.state === "string" ? su.state.toUpperCase() : "";
+        return state === "ACTIVE" ? "Thinking" : null;
       }
+      return null;
     }
     if (obj.event === "assistant" || obj.event === "delta" || obj.event === "message") {
       return "Writing response";
@@ -2475,7 +2732,7 @@ export const extractHarnessActivityFromLine = (
   if (harness === "claude") {
     if (obj.type === "system" && obj.subtype === "init") return "Starting";
     if (obj.type === "result") return "Finishing";
-    if (obj.type === "user") return "Processing tool result";
+    if (obj.type === "user") return null;
     if (obj.type === "assistant" && obj.message && typeof obj.message === "object") {
       const msg = obj.message as Record<string, unknown>;
       const content = Array.isArray(msg.content) ? msg.content : [];
@@ -2520,7 +2777,7 @@ export const extractHarnessActivityFromLine = (
         const tool = compactActivityArg(item.tool ?? item.name, 36);
         return tool ? `Using ${tool}` : "Running tool";
       }
-      if (itemType) return itemType.replace(/_/g, " ");
+      if (itemType) return humanizeToolName(itemType);
     }
     return null;
   }
@@ -2533,7 +2790,8 @@ export const extractHarnessActivityFromLine = (
     const pType = typeof part.type === "string" ? part.type : typeof obj.type === "string" ? obj.type : "";
     if (pType === "tool" || pType === "tool_use") {
       const tool = compactActivityArg(part.tool ?? part.name, 36);
-      return tool ? summarizeToolCall(tool, part.state ?? part.input) : "Running tool";
+      const { toolInput, titleHint } = unwrapOpenCodeToolInput(part);
+      return tool ? summarizeToolCall(tool, toolInput, titleHint || undefined) : "Running tool";
     }
     if (pType === "reasoning") return "Thinking";
     if (pType === "text") return "Writing response";
@@ -3902,6 +4160,83 @@ export const describeWakeReason = (events: ReadonlyArray<WakeEventMsg>): string 
   if (events.some((e) => e.kind === "webhook.received")) return "webhook";
   if (events.some((e) => e.kind === "issue.wake_due")) return "scheduled wake";
   return events[0].kind || "activity";
+};
+
+export const describeWakeActivity = (events: ReadonlyArray<WakeEventMsg>): string => {
+  if (events.length === 0) return "Starting";
+  const formatIssueList = (nums: number[]): string => {
+    if (nums.length === 1) return `#${nums[0]}`;
+    if (nums.length <= 3) return nums.map((n) => `#${n}`).join(", ");
+    return `${nums.length} issues`;
+  };
+  const payloadOf = (ev: WakeEventMsg): Record<string, unknown> | null =>
+    ev.payload && typeof ev.payload === "object" && !Array.isArray(ev.payload)
+      ? (ev.payload as Record<string, unknown>)
+      : null;
+
+  if (events.some((e) => e.kind === "chat.message")) {
+    return "Replying in chat";
+  }
+  const humanReplies = events.filter((e) => e.kind === "issue.human_replied");
+  if (humanReplies.length > 0) {
+    const nums = extractWakeIssueNumbers(humanReplies);
+    if (nums.length === 1) return `Reading reply on #${nums[0]}`;
+    if (nums.length > 1) return `Checking replies on ${formatIssueList(nums)}`;
+    return "Reading reply";
+  }
+  const humanOpened = events.filter((e) => e.kind === "issue.human_opened");
+  if (humanOpened.length > 0) {
+    const nums = extractWakeIssueNumbers(humanOpened);
+    if (nums.length === 1) return `Reviewing new issue #${nums[0]}`;
+    if (nums.length > 1) return `Reviewing new issues ${formatIssueList(nums)}`;
+    return "Reviewing new issue";
+  }
+  if (events.some((e) => e.kind === "wake.storm_detected")) {
+    return "Investigating wake storm";
+  }
+  if (events.some((e) => e.kind === "metric.anomaly")) {
+    return "Investigating metric anomaly";
+  }
+  if (events.some((e) => e.kind === "graph.broken")) {
+    return "Fixing broken graph";
+  }
+  const scheduleEv = events.find((e) => e.kind === "schedule.due");
+  if (scheduleEv) {
+    const rec = payloadOf(scheduleEv);
+    const name = compactActivityArg(rec?.scheduleName ?? rec?.name, 42);
+    return name ? `Running schedule: ${name}` : "Running scheduled check";
+  }
+  const webhookEv = events.find((e) => e.kind === "webhook.received");
+  if (webhookEv) {
+    const rec = payloadOf(webhookEv);
+    const name = compactActivityArg(rec?.webhookName ?? rec?.name ?? rec?.source, 42);
+    return name ? `Handling webhook: ${name}` : "Handling webhook";
+  }
+  const wakeDue = events.filter((e) => e.kind === "issue.wake_due");
+  if (wakeDue.length > 0) {
+    const nums = extractWakeIssueNumbers(wakeDue);
+    if (nums.length > 0) return `Following up on ${formatIssueList(nums)}`;
+    return "Checking scheduled follow-up";
+  }
+  if (events.some((e) => e.kind === "doc.updated" || e.kind === "document.updated")) {
+    return "Reviewing doc update";
+  }
+  if (events.some((e) => e.kind.startsWith("shared_file."))) {
+    return "Reviewing shared file update";
+  }
+  if (events.some((e) => e.kind === "board.message")) {
+    return "Reading team board";
+  }
+  const spawned = events.find((e) => e.kind === "agent.spawned");
+  if (spawned) {
+    const rec = payloadOf(spawned);
+    const brief = compactActivityArg(rec?.brief, 48);
+    return brief ? `Starting: ${brief}` : "Starting worker task";
+  }
+  if (events.some((e) => e.kind === "manual.ping" || e.kind === "manual.request")) {
+    return "Checking project";
+  }
+  return "Starting";
 };
 
 export const computeDefaultWatchConcurrency = (
@@ -6264,10 +6599,12 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       log(
         `${agentPrefix(rt)} waking ${customCmd ? "custom cmd" : harness}${activeModel ? ` (${activeModel})` : ""} with ${batch.length} event(s) (up to #${maxId})${waitedNote}${slotNote}...`,
       );
+      const initialActivity = describeWakeActivity(batch);
+      rt.pendingActivityText = initialActivity;
       rt.lastHeartbeatAt = Date.now();
       void sendAgentHeartbeat(rt, {
         state: "working",
-        activityText: "Starting",
+        activityText: initialActivity,
         issueNumber: turn.issueNumber,
         lastErrorKind: null,
         lastErrorDetail: null,
@@ -6333,6 +6670,13 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           maxTurnRamBytes,
           onOutput: () => slot.markOutput(),
           onActivityLabel: (label) => {
+            if (
+              label === "Starting" &&
+              rt.pendingActivityText &&
+              rt.pendingActivityText !== "Starting"
+            ) {
+              return;
+            }
             slot.updateActivity(label);
             queueActivityHeartbeat(rt, label);
           },
