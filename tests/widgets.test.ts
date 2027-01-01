@@ -209,6 +209,124 @@ describe("widgetSpec", () => {
     }
   });
 
+  it("does not fall back to point-to-point delta on explicit previousValue: 0, aggregate headlines, or mismatched series values", () => {
+    const dailySeries = [
+      { date: "2026-11-28", value: 35 },
+      { date: "2026-11-29", value: 114 },
+      { date: "2026-11-30", value: 32 },
+    ];
+
+    // 1. aggregation: "sum" with explicit previousValue: 0 must stay null (not day-over-day -72%)
+    const sumZeroPrev = normalizeWidgetData({
+      title: "30d Signups",
+      value: "181",
+      previousValue: 0,
+      aggregation: "sum",
+      chart: "bar",
+      series: dailySeries,
+    });
+    expect(sumZeroPrev.delta).toBeNull();
+
+    // 2. aggregation: "sum" with non-zero previousValue computes period-over-period delta
+    const sumWithPrev = normalizeWidgetData({
+      title: "30d Signups",
+      value: "181",
+      previousValue: 100,
+      aggregation: "sum",
+      chart: "bar",
+      series: dailySeries,
+    });
+    expect(sumWithPrev.delta).toBe("+81%");
+
+    // 3. aggregation: "sum" or "avg" without previousValue never falls back to day-over-day delta
+    const sumNoPrev = normalizeWidgetData({
+      title: "30d Signups",
+      value: "32",
+      aggregation: "sum",
+      chart: "line",
+      series: [
+        { date: "2026-11-29", value: 0 },
+        { date: "2026-11-30", value: 32 },
+      ],
+    });
+    expect(sumNoPrev.delta).toBeNull();
+
+    const avgNoPrev = normalizeWidgetData({
+      title: "Average Latency",
+      value: "20",
+      aggregation: "avg",
+      chart: "line",
+      series: [
+        { date: "2026-11-29", value: 10 },
+        { date: "2026-11-30", value: 20 },
+      ],
+    });
+    expect(avgNoPrev.delta).toBeNull();
+
+    // 4. Omitted aggregation with cumulative headline mismatching last point stays null
+    const mismatchedHeadline = normalizeWidgetData({
+      title: "Total Signups",
+      value: "181",
+      chart: "line",
+      series: dailySeries,
+    });
+    expect(mismatchedHeadline.delta).toBeNull();
+
+    // 5. aggregation: "last" without previousValue where headline matches last non-partial point computes point-to-point delta
+    const lastWithPartial = normalizeWidgetData({
+      title: "Active Users",
+      value: "114",
+      aggregation: "last",
+      chart: "line",
+      series: [
+        { date: "2026-11-28", value: 57 },
+        { date: "2026-11-29", value: 114 },
+        { date: "2026-11-30", value: 12, partial: true },
+      ],
+    });
+    expect(lastWithPartial.delta).toBe("+100%");
+
+    // 6. explicit previousValue: 0 on aggregation: "last" suppresses point-to-point fallback
+    const lastZeroPrev = normalizeWidgetData({
+      title: "Active Users",
+      value: "114",
+      previousValue: 0,
+      aggregation: "last",
+      chart: "line",
+      series: [
+        { date: "2026-11-28", value: 57 },
+        { date: "2026-11-29", value: 114 },
+        { date: "2026-11-30", value: 12, partial: true },
+      ],
+    });
+    expect(lastZeroPrev.delta).toBeNull();
+
+    // 7. Multi-line widget with explicit previousValue: 0 also suppresses fallback
+    const multiZeroPrev = normalizeWidgetData({
+      title: "Active Users by Region",
+      value: "150",
+      previousValue: 0,
+      chart: "line",
+      lines: [
+        {
+          label: "North",
+          series: [
+            { date: "2026-11-29", value: 20 },
+            { date: "2026-11-30", value: 100 },
+          ],
+        },
+        {
+          label: "South",
+          series: [
+            { date: "2026-11-29", value: 10 },
+            { date: "2026-11-30", value: 50 },
+          ],
+        },
+      ],
+    });
+    expect(multiZeroPrev.delta).toBeNull();
+  });
+
   it("anchors Y-axis scales at zero with clean non-noisy ticks and tight units", () => {
     expect(computeYAxisScale([14.4, 20, 20.7, 14.8])).toEqual({
       min: 0,
