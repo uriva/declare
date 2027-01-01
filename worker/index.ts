@@ -3845,8 +3845,8 @@ app.post("/api/projects/:id/issues", async (c) => {
   const assigneeType: AssigneeType = isHumanAssignee ? "human" : "bot";
   const assigneeLabel =
     assigneeType === "bot"
-      ? rawAssignee === "bot" || rawAssignee === "coordinator"
-        ? "claire"
+      ? rawAssignee === "bot" || rawAssignee === "coordinator" || rawAssignee === "agent"
+        ? "agent"
         : rawAssignee.slice(0, 32)
       : rawAssignee.includes("@")
         ? rawAssignee
@@ -4000,11 +4000,11 @@ app.post("/api/projects/:id/issues/:issueId/comments", async (c) => {
           : undefined;
   const reassignLabel =
     reassignTo === "bot"
-      ? rawReassign && rawReassign !== "bot" && rawReassign !== "coordinator"
+      ? rawReassign && rawReassign !== "bot" && rawReassign !== "coordinator" && rawReassign !== "agent"
         ? rawReassign.slice(0, 32)
         : existing.assigneeType === "bot" && existing.assigneeLabel
           ? existing.assigneeLabel
-          : "claire"
+          : "agent"
       : rawReassign.includes("@")
         ? rawReassign
         : body.assigneeEmail?.trim()

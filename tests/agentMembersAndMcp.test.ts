@@ -1068,4 +1068,154 @@ describe("Per-project Agent Members, Vault scoping, Event Claiming, and Remote /
     );
     expect(afterClaim.status).toBe(401);
   });
+
+  it("falls back to claimable pool when replying on legacy 'claire'-assigned issues with no active claire key", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const proj = await createProject(db, {
+      name: "Legacy Issues Project",
+      ownerEmail: owner,
+      initialContent: "# Legacy Issues Project\n",
+    });
+
+    // Legacy ghost claire row with NO active key or pushUrl
+    await upsertProjectAgentMember(db, {
+      projectId: proj.project.id,
+      handle: "claire",
+      role: "coordinator",
+    });
+
+    const humanTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Personal API Key",
+      scope: "human",
+    });
+
+    // Enroll active local agent @uri-antigravity with wildcard eventKinds
+    const enrollRes = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      {
+        body: {
+          handle: "uri-antigravity",
+          displayName: "Uri's Antigravity",
+          provider: "agy",
+          defaultEventKinds: ["*"],
+          startFromLatest: true,
+          createToken: true,
+        },
+      },
+    );
+    expect(enrollRes.status).toBe(201);
+    const agyToken = (enrollRes.json as { token: string }).token;
+
+    // Enroll specialist @muse (with its own active key)
+    const museEnroll = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/members/agents`,
+      humanTok.token,
+      {
+        body: {
+          handle: "muse",
+          displayName: "Muse",
+          createToken: true,
+        },
+      },
+    );
+    const museToken = (museEnroll.json as { token: string }).token;
+
+    // Legacy issue assigned to non-existent/unkeyed 'claire'
+    const openLegacy = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/issues`,
+      humanTok.token,
+      {
+        body: {
+          title: "Old Claire issue",
+          body: "Check Stripe revenue",
+          assignee: "claire",
+        },
+      },
+    );
+    expect(openLegacy.status).toBe(201);
+    const legacyNum = (openLegacy.json as { issue: { number: number } }).issue.number;
+
+    // @uri-antigravity receives the open wake because ghost claire has no key -> claimable fallback!
+    const agyClaim1 = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/events/claim`,
+      agyToken,
+      { body: {} },
+    );
+    const claim1Json = agyClaim1.json as {
+      claim: { claimId: string } | null;
+      events: Array<{ kind: string; targetAgent: string | null }>;
+    };
+    expect(claim1Json.events).toHaveLength(1);
+    expect(claim1Json.events[0].targetAgent ?? null).toBeNull();
+    await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/claims/${claim1Json.claim!.claimId}/ack`,
+      agyToken,
+      { body: {} },
+    );
+
+    // Human replies on the legacy claire-assigned issue -> ALSO arrives at @uri-antigravity!
+    await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/issues/${legacyNum}/comments`,
+      humanTok.token,
+      { body: { body: "Any update?" } },
+    );
+    const agyClaim2 = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/events/claim`,
+      agyToken,
+      { body: {} },
+    );
+    const claim2Json = agyClaim2.json as {
+      claim: { claimId: string } | null;
+      events: Array<{ kind: string; targetAgent: string | null }>;
+    };
+    expect(claim2Json.events).toHaveLength(1);
+    expect(claim2Json.events[0].kind).toBe("issue.human_replied");
+    await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/claims/${claim2Json.claim!.claimId}/ack`,
+      agyToken,
+      { body: {} },
+    );
+
+    // Meanwhile, an issue assigned to LIVE keyed @muse STILL routes directly to @muse and NOT @uri-antigravity
+    await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/issues`,
+      humanTok.token,
+      {
+        body: {
+          title: "Muse-only ads task",
+          body: "Pause ad set",
+          assignee: "muse",
+        },
+      },
+    );
+    const agyClaim3 = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/events/claim`,
+      agyToken,
+      { body: {} },
+    );
+    expect((agyClaim3.json as { events: unknown[] }).events).toHaveLength(0);
+
+    const museClaim = await apiReq(
+      env,
+      `/api/projects/${proj.project.id}/events/claim`,
+      museToken,
+      { body: {} },
+    );
+    expect((museClaim.json as { events: unknown[] }).events).toHaveLength(1);
+  });
 });

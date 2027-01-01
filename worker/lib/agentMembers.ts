@@ -620,9 +620,47 @@ export const extractMentionedAgentHandles = (
   return found;
 };
 
+const GENERIC_AGENT_LABELS = new Set(["agent", "bot", "coordinator"]);
+
+const listReachableAgentHandles = async (
+  db: D1Database,
+  projectId: string,
+  members: ReadonlyArray<AgentMember>,
+): Promise<Set<string>> => {
+  const reachable = new Set<string>();
+  const activeMemberHandles = new Set(
+    members.map((m) => m.handle.trim().toLowerCase()).filter(Boolean),
+  );
+  for (const m of members) {
+    if (m.pushUrl) {
+      reachable.add(m.handle.trim().toLowerCase());
+    }
+  }
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT DISTINCT LOWER(agent_handle) AS handle
+         FROM api_tokens
+         WHERE project_id = ? AND agent_handle IS NOT NULL AND trim(agent_handle) != ''
+           AND revoked_at IS NULL`,
+      )
+      .bind(projectId)
+      .all();
+    for (const r of results as Row[]) {
+      const h = String(r.handle ?? "").trim().toLowerCase();
+      if (h && (activeMemberHandles.size === 0 || activeMemberHandles.has(h))) {
+        reachable.add(h);
+      }
+    }
+  } catch {
+    // ignore if api_tokens unavailable in minimal mock DB
+  }
+  return reachable;
+};
+
 /**
  * Resolves all direct agent targets for activity on a specific issue thread:
- * 1) Current bot assignee (if any)
+ * 1) Current bot assignee (if it is an active, reachable agent — otherwise falls back to claimable pool)
  * 2) Agents explicitly subscribed to this issue thread
  * 3) Registered project agents explicitly @mentioned in the comment/body
  */
@@ -638,14 +676,29 @@ export const resolveIssueDirectWakeAgents = async (
   },
 ): Promise<string[]> => {
   const exclude = input.excludeAgent?.trim().toLowerCase() || null;
+  const [subscribed, members] = await Promise.all([
+    listIssueSubscribedAgents(db, input.projectId, input.issueId),
+    listProjectAgentMembers(db, input.projectId),
+  ]);
+  const reachable = await listReachableAgentHandles(db, input.projectId, members);
+
+  const isTargetReachable = (handle: string): boolean => {
+    if (GENERIC_AGENT_LABELS.has(handle)) return false;
+    // Never trap wakes on a ghost legacy "claire" row that has no active key or pushUrl
+    if (handle === "claire") return reachable.has("claire");
+    if (reachable.size > 0) return reachable.has(handle);
+    return members.some((m) => m.handle.trim().toLowerCase() === handle);
+  };
+
   const targets: string[] = [];
   const seen = new Set<string>();
   const add = (raw: string | null | undefined) => {
     if (!raw) return;
-    let clean = raw.trim().toLowerCase();
+    let clean = raw.trim().toLowerCase().replace(/^@+/, "");
     if (!clean || clean.includes("@")) return;
-    if (clean === "coordinator") clean = "claire";
+    if (GENERIC_AGENT_LABELS.has(clean)) return;
     if (exclude && clean === exclude) return;
+    if (!isTargetReachable(clean)) return;
     if (!seen.has(clean)) {
       seen.add(clean);
       targets.push(clean);
@@ -653,18 +706,14 @@ export const resolveIssueDirectWakeAgents = async (
   };
 
   if (input.assigneeType === "bot") {
-    add(input.assigneeLabel || "claire");
+    add(input.assigneeLabel);
   }
 
-  const [subscribed, members] = await Promise.all([
-    listIssueSubscribedAgents(db, input.projectId, input.issueId),
-    listProjectAgentMembers(db, input.projectId),
-  ]);
   for (const h of subscribed) add(h);
 
   if (input.text) {
     const knownHandles = Array.from(
-      new Set(["claire", ...members.map((m) => m.handle)]),
+      new Set([...members.map((m) => m.handle), ...reachable]),
     );
     for (const h of extractMentionedAgentHandles(input.text, knownHandles)) {
       add(h);
