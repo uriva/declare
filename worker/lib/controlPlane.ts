@@ -2204,9 +2204,9 @@ esac
 
 echo ""
 echo "Next steps:"
-echo "  dcl --help"
-echo "  dcl login --url \$BASE_URL --token <YOUR_TOKEN>"
-echo "  dcl watch   # interactive menu to choose harness, model, and projects"
+echo "  1. Sign in at \$BASE_URL/#sign-in and create an agent token in Members"
+echo "  2. dcl login --url \$BASE_URL --token <YOUR_TOKEN>   (or just run: dcl login)"
+echo "  3. dcl watch   # interactive menu to choose harness, model, and projects"
 `;
 };
 
@@ -2340,9 +2340,9 @@ if (Test-Path $BrowseExePath) {
 
 Write-Host ""
 Write-Host "Next steps:"
-Write-Host "  dcl --help"
-Write-Host "  dcl login --url $BaseUrl --token <YOUR_TOKEN>"
-Write-Host "  dcl watch   # interactive menu to choose harness, model, and projects"
+Write-Host "  1. Sign in at $BaseUrl/#sign-in and create an agent token in Members"
+Write-Host "  2. dcl login --url $BaseUrl --token <YOUR_TOKEN>   (or just run: dcl login)"
+Write-Host "  3. dcl watch   # interactive menu to choose harness, model, and projects"
 `;
 };
 

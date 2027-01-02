@@ -15,11 +15,14 @@ import {
 } from "node:fs";
 import { cpus, freemem, homedir, hostname, tmpdir, totalmem } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
 export const CLI_VERSION = "0.3.1";
 export const CLI_COMMIT = "dev";
 export const DEFAULT_DECLARE_PUBLIC_URL = "https://declare.uriv.me";
+const LOGIN_SIGN_IN_URL = `${DEFAULT_DECLARE_PUBLIC_URL}/#sign-in`;
+const LOGIN_ONBOARDING_HINT = `Sign in at ${LOGIN_SIGN_IN_URL} to create a token, then run: dcl login`;
 
 export const formatDeclarePublicHost = (url?: string | null): string => {
   const raw = (url ?? "").trim() || DEFAULT_DECLARE_PUBLIC_URL;
@@ -265,7 +268,9 @@ export const runLogin = async (options: {
   const cleanUrl = options.url.trim().replace(/\/+$/, "");
   const cleanToken = options.token.trim();
   if (!cleanUrl || !cleanToken) {
-    throw new Error("Usage: dcl login --url <https://...> --token <dcl_...>");
+    throw new Error(
+      `Usage: dcl login --url <https://...> --token <dcl_...>\n${LOGIN_ONBOARDING_HINT}`,
+    );
   }
 
   let verifiedInfo: VerifiedLoginInfo | null = null;
@@ -313,6 +318,86 @@ export const runLogin = async (options: {
     messages,
     warnings,
   };
+};
+
+const defaultPromptLine = async (question: string): Promise<string> => {
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+  try {
+    return await rl.question(question);
+  } catch {
+    return "";
+  } finally {
+    rl.close();
+  }
+};
+
+export const runLoginCommand = async (options: {
+  url?: string;
+  token?: string;
+  defaultProjectId?: string;
+  skipVerify?: boolean;
+  configPath?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  isTTY?: boolean;
+  prompt?: (question: string) => Promise<string>;
+  write?: (text: string) => void;
+}): Promise<LoginResult> => {
+  let url = options.url?.trim().replace(/\/+$/, "") || "";
+  let token = options.token?.trim() || "";
+  const isTTY = options.isTTY ?? Boolean(process.stdin.isTTY);
+  const write =
+    options.write ??
+    ((text: string) => {
+      process.stdout.write(text);
+    });
+  const prompt = options.prompt ?? defaultPromptLine;
+
+  if (!token) {
+    if (!isTTY) {
+      throw new Error(
+        `Usage: dcl login --url <https://...> --token <dcl_...>\n${LOGIN_ONBOARDING_HINT}`,
+      );
+    }
+    const signInBase = url || DEFAULT_DECLARE_PUBLIC_URL;
+    write(
+      `Sign in at ${signInBase}/#sign-in and create an agent token in Members.\n` +
+        `Then enter your server URL and agent token below:\n`,
+    );
+    if (!url) {
+      const enteredUrl = (
+        await prompt(`Server URL [${DEFAULT_DECLARE_PUBLIC_URL}]: `)
+      ).trim();
+      url = (enteredUrl || DEFAULT_DECLARE_PUBLIC_URL).replace(/\/+$/, "");
+    }
+    token = (await prompt("Agent token (dcl_...): ")).trim();
+    if (!token) {
+      throw new Error(`Missing API token. ${LOGIN_ONBOARDING_HINT}`);
+    }
+  } else if (!url) {
+    if (!isTTY) {
+      throw new Error(
+        `Usage: dcl login --url <https://...> --token <dcl_...>\n${LOGIN_ONBOARDING_HINT}`,
+      );
+    }
+    const enteredUrl = (
+      await prompt(`Server URL [${DEFAULT_DECLARE_PUBLIC_URL}]: `)
+    ).trim();
+    url = (enteredUrl || DEFAULT_DECLARE_PUBLIC_URL).replace(/\/+$/, "");
+  }
+
+  return runLogin({
+    url,
+    token,
+    defaultProjectId: options.defaultProjectId,
+    skipVerify: options.skipVerify,
+    configPath: options.configPath,
+    fetchImpl: options.fetchImpl,
+    timeoutMs: options.timeoutMs,
+  });
 };
 
 const loadWatchState = (statePath = WATCH_STATE_PATH): WatchStateMap => {
@@ -515,41 +600,45 @@ export const buildRuntimeTurnEnv = (opts: {
   };
 };
 
-const resolveConnection = (flags: Record<string, string | boolean>) => {
-  const saved = loadConfig();
+export const resolveConnection = (
+  flags: Record<string, string | boolean>,
+  options?: { configPath?: string; env?: NodeJS.ProcessEnv },
+) => {
+  const saved = loadConfig(options?.configPath);
+  const env = options?.env ?? process.env;
   const url = (
     strFlag(flags, "url") ||
-    process.env.DECLARE_URL ||
+    env.DECLARE_URL ||
     saved.url ||
     ""
   ).replace(/\/+$/, "");
   const token =
-    strFlag(flags, "token") || process.env.DECLARE_TOKEN || saved.token || "";
+    strFlag(flags, "token") || env.DECLARE_TOKEN || saved.token || "";
   const projectId =
     strFlag(flags, "project", "project-id") ||
-    process.env.DECLARE_PROJECT ||
+    env.DECLARE_PROJECT ||
     saved.defaultProjectId ||
     "";
   const rawAgentName =
     strFlag(flags, "handle", "as", "agent", "agent-name") ||
-    process.env.DECLARE_AGENT ||
+    env.DECLARE_AGENT ||
     undefined;
   const agentName = rawAgentName
     ? sanitizeCliAgentHandle(rawAgentName)
     : undefined;
   const agentRole =
     strFlag(flags, "as-role") ||
-    process.env.DECLARE_ROLE ||
+    env.DECLARE_ROLE ||
     undefined;
 
   if (!url) {
     throw new Error(
-      "Missing declare server URL. Run `dcl login --url https://... --token dcl_...` or set DECLARE_URL.",
+      `Missing declare server URL. ${LOGIN_ONBOARDING_HINT} (or set DECLARE_URL).`,
     );
   }
   if (!token) {
     throw new Error(
-      "Missing API token. Run `dcl login --url https://... --token dcl_...` or set DECLARE_TOKEN.",
+      `Missing API token. ${LOGIN_ONBOARDING_HINT} (or set DECLARE_TOKEN).`,
     );
   }
   return { url, token, projectId, agentName, agentRole };
@@ -7257,7 +7346,7 @@ Tip: Pass Markdown with backticks, $, or apostrophes via a single-quoted heredoc
   EOF
 
 Usage:
-  dcl login --url <url> --token <dcl_...> [--project <id>] [--skip-verify]
+  dcl login [--url <url> --token <dcl_...>] [--project <id>] [--skip-verify]
   dcl projects
   dcl shared list [--project <id>]
   dcl shared read <id-or-slug>
@@ -8156,14 +8245,9 @@ export const main = async (argv = process.argv.slice(2)): Promise<void> => {
   }
 
   if (cmd === "login") {
-    const url = strFlag(flags, "url")?.replace(/\/+$/, "");
-    const token = strFlag(flags, "token");
-    if (!url || !token) {
-      throw new Error("Usage: dcl login --url <https://...> --token <dcl_...>");
-    }
-    const result = await runLogin({
-      url,
-      token,
+    const result = await runLoginCommand({
+      url: strFlag(flags, "url"),
+      token: strFlag(flags, "token"),
       defaultProjectId: strFlag(flags, "project"),
       skipVerify: boolFlag(flags, "skip-verify"),
     });
