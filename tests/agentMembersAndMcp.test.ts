@@ -1407,4 +1407,191 @@ describe("Per-project Agent Members, Vault scoping, Event Claiming, and Remote /
     expect(fetchedIssue.author).toBe("lead-agent");
     expect(fetchedIssue.authorModel).toBe("antigravity · gemini-4-neon-medium");
   });
+
+  it("allows project-scoped tokens and MCP agents to update shared files connected to their project without self-waking", async () => {
+    const { db } = createSqliteD1();
+    const env = makeEnv(db);
+    const owner = "uri@example.com";
+
+    const projA = await createProject(db, {
+      name: "Declare",
+      ownerEmail: owner,
+      initialContent: "# Declare\n",
+    });
+    const projB = await createProject(db, {
+      name: "Find Scene",
+      ownerEmail: owner,
+      initialContent: "# Find Scene\n",
+    });
+    const projC = await createProject(db, {
+      name: "Unrelated",
+      ownerEmail: owner,
+      initialContent: "# Unrelated\n",
+    });
+
+    const ownerTok = await createApiToken(db, {
+      userEmail: owner,
+      name: "Owner",
+      scope: "agent",
+    });
+
+    // Provision project-scoped agent token for Claire on Project A
+    const claireARes = await apiReq(
+      env,
+      `/api/projects/${projA.project.id}/members/agents`,
+      ownerTok.token,
+      { body: { handle: "claire", displayName: "Claire", bio: "Coordinator" } },
+    );
+    expect(claireARes.status).toBe(201);
+    const claireAToken = (claireARes.json as { token: string }).token;
+
+    // Create two shared files: one connected to A & B, one connected only to C
+    const sharedABRes = await apiReq(env, "/api/shared-files", ownerTok.token, {
+      body: {
+        title: "Social Posting Guide",
+        content: "Keep replies honest.",
+        projectIds: [projA.project.id, projB.project.id],
+      },
+    });
+    expect(sharedABRes.status).toBe(201);
+    const sharedAB = (
+      sharedABRes.json as { sharedFile: { id: string; slug: string } }
+    ).sharedFile;
+
+    const sharedCRes = await apiReq(env, "/api/shared-files", ownerTok.token, {
+      body: {
+        title: "Private Guide",
+        content: "Only for project C.",
+        projectIds: [projC.project.id],
+      },
+    });
+    expect(sharedCRes.status).toBe(201);
+    const sharedC = (
+      sharedCRes.json as { sharedFile: { id: string; slug: string } }
+    ).sharedFile;
+
+    // Project A's scoped token CAN update the connected shared file (quiet by default)
+    const patchConnected = await apiReq(
+      env,
+      `/api/shared-files/${sharedAB.id}`,
+      claireAToken,
+      {
+        method: "PATCH",
+        body: { content: "Keep replies honest.\nBe terse." },
+      },
+    );
+    expect(patchConnected.status).toBe(200);
+    expect(patchConnected.json).toMatchObject({
+      changed: true,
+      wokenProjectIds: [],
+      sharedFile: {
+        id: sharedAB.id,
+        version: 2,
+        content: "Keep replies honest.\nBe terse.",
+      },
+    });
+
+    // Event log attributes the edit to the agent handle ("claire")
+    const projAState = await apiReq(
+      env,
+      `/api/projects/${projA.project.id}/state`,
+      ownerTok.token,
+    );
+    const recentEvents = (
+      projAState.json as { recentEvents: Array<{ action: string; actor: string }> }
+    ).recentEvents;
+    expect(
+      recentEvents.some(
+        (e) => e.action === "shared_file.updated" && e.actor === "claire",
+      ),
+    ).toBe(true);
+
+    // Passing wake: true wakes OTHER connected active projects (Project B) without self-waking Project A
+    const patchWithWake = await apiReq(
+      env,
+      `/api/shared-files/${sharedAB.id}`,
+      claireAToken,
+      {
+        method: "PATCH",
+        body: {
+          content: "Keep replies honest.\nBe terse.\nAdmit real tradeoffs.",
+          wake: true,
+        },
+      },
+    );
+    expect(patchWithWake.status).toBe(200);
+    expect(
+      (patchWithWake.json as { wokenProjectIds: string[] }).wokenProjectIds,
+    ).toEqual([projB.project.id]);
+
+    // Project A's scoped token CANNOT update a shared file NOT connected to Project A
+    const patchUnconnected = await apiReq(
+      env,
+      `/api/shared-files/${sharedC.id}`,
+      claireAToken,
+      {
+        method: "PATCH",
+        body: { content: "Tampered" },
+      },
+    );
+    expect(patchUnconnected.status).toBe(404);
+
+    // Project A's scoped token STILL cannot create, delete, or change project connections
+    expect(
+      (
+        await apiReq(env, "/api/shared-files", claireAToken, {
+          body: { title: "New", content: "x" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await apiReq(env, `/api/shared-files/${sharedAB.id}`, claireAToken, {
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await apiReq(
+          env,
+          `/api/shared-files/${sharedAB.id}/projects/${projC.project.id}`,
+          claireAToken,
+          { method: "POST", body: {} },
+        )
+      ).status,
+    ).toBe(403);
+
+    // MCP update_shared_file also updates connected shared files (by slug) and rejects unconnected ones
+    const mcpOk = await mcpCall(env, claireAToken, "tools/call", {
+      name: "update_shared_file",
+      arguments: {
+        id: sharedAB.slug,
+        content: "Updated via MCP.",
+        wake: true,
+      },
+    });
+    const mcpOkParsed = JSON.parse(
+      (mcpOk.json?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as {
+      changed: boolean;
+      wokenProjectIds: string[];
+      sharedFile: { version: number; content: string };
+    };
+    expect(mcpOkParsed.changed).toBe(true);
+    expect(mcpOkParsed.sharedFile.version).toBe(4);
+    expect(mcpOkParsed.sharedFile.content).toBe("Updated via MCP.");
+    expect(mcpOkParsed.wokenProjectIds).toEqual([projB.project.id]);
+
+    const mcpUnconnected = await mcpCall(env, claireAToken, "tools/call", {
+      name: "update_shared_file",
+      arguments: {
+        id: sharedC.id,
+        content: "Nope",
+      },
+    });
+    expect((mcpUnconnected.json?.result as { isError?: boolean }).isError).toBe(
+      true,
+    );
+  });
 });

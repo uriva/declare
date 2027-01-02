@@ -3,7 +3,7 @@ import type { Env } from "../types";
 import { newId } from "./crypto";
 import { formatUnifiedDiff } from "./diff";
 import { wakeProjectAgents } from "./orchestrator";
-import { appendEvent } from "./store";
+import { appendEvent, getProjectById } from "./store";
 
 type Row = Record<string, unknown>;
 
@@ -445,4 +445,49 @@ export const notifyProjectOfSharedFileChange = async (
   });
 
   return { woken: res.woken, diff };
+};
+
+export const updateAndNotifySharedFile = async (
+  env: Env,
+  input: {
+    id: string;
+    title?: string;
+    content?: string;
+    actor: string;
+    wake?: boolean;
+    skipWakeProjectId?: string | null;
+  },
+): Promise<{
+  file: SharedFile;
+  previous: SharedFile;
+  changed: boolean;
+  contentChanged: boolean;
+  wokenProjectIds: string[];
+}> => {
+  const result = await updateSharedFile(env.DB, input.id, {
+    title: input.title,
+    content: input.content,
+  });
+
+  const wokenProjectIds: string[] = [];
+  if (result.changed) {
+    for (const pid of result.file.projectIds) {
+      const project = await getProjectById(env.DB, pid);
+      if (!project) continue;
+      const shouldWakeProject =
+        input.wake === true &&
+        (!input.skipWakeProjectId || pid !== input.skipWakeProjectId);
+      const res = await notifyProjectOfSharedFileChange(env, project, {
+        kind: "updated",
+        file: result.file,
+        previousContent: result.previous.content,
+        previousTitle: result.previous.title,
+        actorEmail: input.actor,
+        wake: shouldWakeProject,
+      });
+      if (res.woken) wokenProjectIds.push(project.id);
+    }
+  }
+
+  return { ...result, wokenProjectIds };
 };

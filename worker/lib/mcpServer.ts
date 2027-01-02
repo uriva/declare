@@ -34,6 +34,10 @@ import {
   resolveVaultSecretsWithOAuthRefresh,
 } from "./oauth";
 import { resolveBaseUrl } from "./orchestrator";
+import {
+  listProjectSharedFiles,
+  updateAndNotifySharedFile,
+} from "./sharedFiles";
 
 export const DEFAULT_DECLARE_PUBLIC_URL = "https://declare.uriv.me";
 
@@ -164,6 +168,27 @@ const MCP_TOOLS: McpToolDef[] = [
         baseVersion: { type: "integer", description: "Version number you read before editing." },
         summary: { type: "string", description: "Short commit message describing the update." },
         reason: { type: "string", description: "Why this update was made." },
+      },
+    },
+  },
+  {
+    name: "update_shared_file",
+    description:
+      "Update a cross-project shared Markdown file connected to this project (identified by id, slug, or title from get_state.sharedFiles). Quiet by default; pass wake: true to wake other connected active projects with a diff.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: {
+          type: "string",
+          description: "Shared file ID (shf_...), slug, or title connected to this project.",
+        },
+        title: { type: "string", description: "Optional new title." },
+        content: { type: "string", description: "Full updated Markdown content." },
+        wake: {
+          type: "boolean",
+          description: "Wake other connected active projects with a diff (default false).",
+        },
       },
     },
   },
@@ -486,6 +511,50 @@ const executeMcpTool = async (
     });
     if (!claim) return mcpToolResult({ error: "Active claim not found" }, true);
     return mcpToolResult({ ok: true, claim });
+  }
+
+  if (name === "update_shared_file") {
+    if (project.status === "killed") {
+      return mcpToolResult(
+        { error: "Cannot edit shared files from a killed project" },
+        true,
+      );
+    }
+    const rawRef = String(args.id ?? "").trim();
+    if (!rawRef) {
+      return mcpToolResult({ error: "id is required" }, true);
+    }
+    const title = typeof args.title === "string" ? args.title : undefined;
+    const content = typeof args.content === "string" ? args.content : undefined;
+    if (title === undefined && content === undefined) {
+      return mcpToolResult(
+        { error: "Provide at least title or content" },
+        true,
+      );
+    }
+    const connectedFiles = await listProjectSharedFiles(c.env.DB, project.id);
+    const lower = rawRef.toLowerCase();
+    const match =
+      connectedFiles.find(
+        (f) => f.id === rawRef || f.slug.toLowerCase() === lower,
+      ) ??
+      connectedFiles.find((f) => f.title.trim().toLowerCase() === lower);
+    if (!match) {
+      return mcpToolResult({ error: "Shared file not found" }, true);
+    }
+    const result = await updateAndNotifySharedFile(c.env, {
+      id: match.id,
+      title,
+      content,
+      actor: agentHandle,
+      wake: Boolean(args.wake),
+      skipWakeProjectId: project.id,
+    });
+    return mcpToolResult({
+      sharedFile: result.file,
+      changed: result.changed,
+      wokenProjectIds: result.wokenProjectIds,
+    });
   }
 
   if (name === "vault_proxy") {

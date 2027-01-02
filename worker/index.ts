@@ -132,7 +132,7 @@ import {
   notifyProjectOfSharedFileChange,
   shouldWakeSharedFileFromBody,
   shouldWakeSharedFileFromQuery,
-  updateSharedFile,
+  updateAndNotifySharedFile,
 } from "./lib/sharedFiles";
 import {
   MAX_MEDIA_BYTES,
@@ -1422,16 +1422,22 @@ app.get("/api/shared-files/:id", async (c) => {
 });
 
 app.patch("/api/shared-files/:id", async (c) => {
-  if (c.get("tokenProjectId")) {
-    return c.json(
-      { error: "Project-scoped tokens cannot edit shared files" },
-      403,
-    );
-  }
   const actorEmail = c.get("userEmail");
+  const tokenProjectId = c.get("tokenProjectId");
   const existing = await getSharedFileById(c.env.DB, c.req.param("id"));
   if (!existing) return c.json({ error: "Shared file not found" }, 404);
-  if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
+  if (tokenProjectId) {
+    const access = await getProjectAccess(c, tokenProjectId);
+    if (!access || !existing.projectIds.includes(tokenProjectId)) {
+      return c.json({ error: "Shared file not found" }, 404);
+    }
+    if (access.project.status === "killed") {
+      return c.json(
+        { error: "Cannot edit shared files from a killed project" },
+        400,
+      );
+    }
+  } else if (normalizeEmail(existing.ownerEmail) !== normalizeEmail(actorEmail)) {
     return c.json({ error: "Only the owner can edit this shared file" }, 403);
   }
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -1441,11 +1447,19 @@ app.patch("/api/shared-files/:id", async (c) => {
     wakeClaire?: boolean;
   };
 
+  const actor =
+    c.get("tokenAgentHandle") ||
+    (c.get("tokenScope") === "agent" && tokenProjectId ? "claire" : actorEmail);
+
   let result;
   try {
-    result = await updateSharedFile(c.env.DB, existing.id, {
+    result = await updateAndNotifySharedFile(c.env, {
+      id: existing.id,
       title: body.title,
       content: body.content,
+      actor,
+      wake: shouldWakeSharedFileFromBody(body),
+      skipWakeProjectId: tokenProjectId,
     });
   } catch (err) {
     return c.json(
@@ -1454,27 +1468,10 @@ app.patch("/api/shared-files/:id", async (c) => {
     );
   }
 
-  const wokenProjectIds: string[] = [];
-  if (result.changed) {
-    for (const pid of result.file.projectIds) {
-      const project = await getProjectById(c.env.DB, pid);
-      if (!project) continue;
-      const res = await notifyProjectOfSharedFileChange(c.env, project, {
-        kind: "updated",
-        file: result.file,
-        previousContent: result.previous.content,
-        previousTitle: result.previous.title,
-        actorEmail,
-        wake: shouldWakeSharedFileFromBody(body),
-      });
-      if (res.woken) wokenProjectIds.push(project.id);
-    }
-  }
-
   return c.json({
     sharedFile: result.file,
     changed: result.changed,
-    wokenProjectIds,
+    wokenProjectIds: result.wokenProjectIds,
   });
 });
 
