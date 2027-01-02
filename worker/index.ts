@@ -4399,6 +4399,8 @@ const escapeHtmlAttr = (value: string): string =>
 const EXPLAINER_VIDEO_PATHS = [
   "/declare-26-chats-explainer.mp4",
   "/declare-26-chats-explainer-light.mp4",
+  "/declare-outliving-harnesses-explainer.mp4",
+  "/declare-outliving-harnesses-explainer-light.mp4",
 ] as const;
 
 for (const videoPath of EXPLAINER_VIDEO_PATHS) {

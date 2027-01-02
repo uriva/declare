@@ -9,6 +9,7 @@ import {
   Maximize2,
   Moon,
   Play,
+  RotateCcw,
   ShieldCheck,
   Sun,
   X,
@@ -39,6 +40,7 @@ import {
 } from "../lib/urls";
 import {
   attemptVideoPlay,
+  replayVideo,
   requestVideoFullscreen,
   syncVideoTime,
 } from "../lib/videoFullscreen";
@@ -465,6 +467,7 @@ export const LoginView = ({
   });
   const [loading, setLoading] = useState(false);
   const [videoStarted, setVideoStarted] = useState(false);
+  const [videoEnded, setVideoEnded] = useState(false);
   const [fullscreenModalOpen, setFullscreenModalOpen] = useState(false);
   const [modalInitialTime, setModalInitialTime] = useState(0);
 
@@ -565,6 +568,7 @@ export const LoginView = ({
 
   const handleExplainerPlay = () => {
     setVideoStarted(true);
+    setVideoEnded(false);
     trackEventOnce("explainer_video_played", "explainer_video_played");
   };
 
@@ -578,7 +582,79 @@ export const LoginView = ({
   };
 
   const handleExplainerEnded = () => {
+    setVideoEnded(true);
     trackExplainerVideoEnded();
+  };
+
+  const handleExplainerSeeked = (
+    e: React.SyntheticEvent<HTMLVideoElement>,
+  ) => {
+    const el = e.currentTarget;
+    if (
+      videoEnded &&
+      Number.isFinite(el.duration) &&
+      el.duration > 0 &&
+      el.currentTime < el.duration - 0.1
+    ) {
+      setVideoEnded(false);
+    }
+  };
+
+  const handleReplayExplainer = (target: "inline" | "modal") => {
+    const el = target === "modal" ? modalVideoRef.current : videoRef.current;
+    setVideoEnded(false);
+    void replayVideo(el).then((played) => {
+      if (played) {
+        setVideoStarted(true);
+      }
+    });
+  };
+
+  const handlePostVideoStartFree = (fromModal: boolean) => {
+    if (fromModal) {
+      closeFullscreenModal();
+      if (
+        typeof window !== "undefined" &&
+        typeof window.requestAnimationFrame === "function"
+      ) {
+        window.requestAnimationFrame(() => {
+          handlePrimaryAction("free", "demo_post_video_start_free");
+        });
+        return;
+      }
+    }
+    handlePrimaryAction("free", "demo_post_video_start_free");
+  };
+
+  const renderExplainerEndOverlay = (inModal: boolean) => {
+    if (!videoEnded) return null;
+    return (
+      <div
+        data-explainer-end-overlay={inModal ? "modal" : "inline"}
+        className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3.5 sm:gap-4 p-4 sm:p-6 bg-black/75 backdrop-blur-xs text-center"
+      >
+        <p className="text-sm sm:text-base font-medium text-white tracking-tight">
+          Ready to try declare?
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => handlePostVideoStartFree(inModal)}
+            className="inline-flex items-center justify-center min-h-[40px] sm:min-h-[44px] px-4 sm:px-5 rounded-full bg-white text-[#0a0a0c] hover:bg-white/90 text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {primaryCtaLabel}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleReplayExplainer(inModal ? "modal" : "inline")}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[44px] px-4 sm:px-5 rounded-full border border-white/30 bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            Replay
+          </button>
+        </div>
+      </div>
+    );
   };
 
   const startExplainerVideo = () => {
@@ -627,6 +703,10 @@ export const LoginView = ({
 
   useEffect(() => {
     setVideoStarted(false);
+  }, [theme]);
+
+  useEffect(() => {
+    setVideoEnded(false);
   }, [theme]);
 
   useEffect(() => {
@@ -967,6 +1047,7 @@ export const LoginView = ({
                 playsInline
                 preload="metadata"
                 onPlay={handleExplainerPlay}
+                onSeeked={handleExplainerSeeked}
                 onTimeUpdate={handleExplainerTimeUpdate}
                 onEnded={handleExplainerEnded}
                 className="w-full h-full object-contain block"
@@ -983,6 +1064,7 @@ export const LoginView = ({
                   </span>
                 </button>
               )}
+              {renderExplainerEndOverlay(false)}
             </div>
 
             <div className="flex items-center justify-between gap-3 sm:hidden">
@@ -997,6 +1079,19 @@ export const LoginView = ({
               >
                 <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
                 Fullscreen
+              </button>
+            </div>
+
+            <div className="lg:hidden">
+              <button
+                type="button"
+                data-mobile-demo-cta
+                onClick={() =>
+                  handlePrimaryAction("free", "demo_mobile_start_free")
+                }
+                className="lp-surface-pill w-full !h-11 !min-h-[44px] text-sm"
+              >
+                {primaryCtaLabel}
               </button>
             </div>
 
@@ -1715,7 +1810,7 @@ export const LoginView = ({
             </button>
           </div>
 
-          <div className="w-full max-w-5xl aspect-video rounded-xl overflow-hidden bg-black border border-white/15">
+          <div className="relative w-full max-w-5xl aspect-video rounded-xl overflow-hidden bg-black border border-white/15">
             <video
               key={`modal-${theme}`}
               ref={modalVideoRef}
@@ -1731,10 +1826,12 @@ export const LoginView = ({
                 }
               }}
               onPlay={handleExplainerPlay}
+              onSeeked={handleExplainerSeeked}
               onTimeUpdate={handleExplainerTimeUpdate}
               onEnded={handleExplainerEnded}
               className="w-full h-full object-contain block"
             />
+            {renderExplainerEndOverlay(true)}
           </div>
         </div>
       )}

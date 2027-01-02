@@ -153,6 +153,8 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
       expect(runFirst).not.toContain("/declare-explainer-light.mp4");
       expect(runFirst).toContain("/declare-26-chats-explainer.mp4");
       expect(runFirst).toContain("/declare-26-chats-explainer-light.mp4");
+      expect(runFirst).toContain("/declare-outliving-harnesses-explainer.mp4");
+      expect(runFirst).toContain("/declare-outliving-harnesses-explainer-light.mp4");
       expect(runFirst).toContain("/how-it-works");
       expect(runFirst).toContain("/how-it-works/*");
       expect(runFirst).toContain("/blog");
@@ -186,12 +188,32 @@ describe("wrangler routing and explainer MP4 Range streaming", () => {
               ETag: '"blog-light-v3"',
             },
           }),
+        "/declare-outliving-harnesses-explainer.mp4": () =>
+          new Response(sampleBytes.slice(), {
+            status: 200,
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Length": String(sampleBytes.byteLength),
+              ETag: '"harness-dark-v1"',
+            },
+          }),
+        "/declare-outliving-harnesses-explainer-light.mp4": () =>
+          new Response(sampleBytes.slice(), {
+            status: 200,
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Length": String(sampleBytes.byteLength),
+              ETag: '"harness-light-v1"',
+            },
+          }),
       },
     });
 
     for (const path of [
       "/declare-26-chats-explainer.mp4",
       "/declare-26-chats-explainer-light.mp4",
+      "/declare-outliving-harnesses-explainer.mp4",
+      "/declare-outliving-harnesses-explainer-light.mp4",
     ]) {
       // Full GET
       const fullRes = await worker.fetch(

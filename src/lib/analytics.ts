@@ -19,6 +19,8 @@ export type LandingCta =
   | "nav_sign_in"
   | "hero_start_free"
   | "hero_watch_walkthrough"
+  | "demo_post_video_start_free"
+  | "demo_mobile_start_free"
   | "pricing_free"
   | "pricing_pro"
   | "how_it_works_sign_in";

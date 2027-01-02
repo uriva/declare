@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { LoginView } from "../src/components/LoginView";
 import {
   attemptVideoPlay,
+  replayVideo,
   requestVideoFullscreen,
   syncVideoTime,
   type FullscreenCapableVideo,
@@ -176,6 +177,25 @@ describe("videoFullscreen helpers", () => {
       },
     };
     expect(syncVideoTime({ currentTime: 12 }, throwingTarget)).toBe(false);
+  });
+
+  it("replayVideo resets currentTime to 0 and plays", async () => {
+    expect(await replayVideo(null)).toBe(false);
+
+    const video = {
+      currentTime: 98.4,
+      play: vi.fn().mockResolvedValue(undefined),
+    };
+    expect(await replayVideo(video)).toBe(true);
+    expect(video.currentTime).toBe(0);
+    expect(video.play).toHaveBeenCalledTimes(1);
+
+    const failingVideo = {
+      currentTime: 50,
+      play: vi.fn().mockRejectedValue(new Error("NotAllowedError")),
+    };
+    expect(await replayVideo(failingVideo)).toBe(false);
+    expect(failingVideo.currentTime).toBe(0);
   });
 });
 
@@ -364,5 +384,42 @@ describe("LoginView landing page bug fixes", () => {
     expect(loginSrc).toContain("trackSigninFormSubmitted");
     expect(loginSrc).toContain("trackLandingOutboundClicked");
     expect(promptSrc).toContain("trackAgentPromptCopied");
+  });
+
+  it("renders a compact mobile-only Start free with email CTA below the #demo video and wires the post-video end overlay", () => {
+    const html = renderLanding();
+
+    // Compact mobile-only CTA right below #demo video/Fullscreen controls (hidden on lg+)
+    const mobileDemoCtaBlock = html.match(
+      /<div class="lg:hidden"><button[^>]*data-mobile-demo-cta[^>]*>([^<]+)<\/button><\/div>/,
+    );
+    expect(mobileDemoCtaBlock).not.toBeNull();
+    expect(mobileDemoCtaBlock?.[1]).toBe("Start free with email");
+
+    // Appears after the Fullscreen trigger and before the walkthrough description paragraph
+    const fullscreenIdx = html.indexOf('aria-label="Watch explainer video fullscreen"');
+    const mobileCtaIdx = html.indexOf("data-mobile-demo-cta");
+    const descriptionIdx = html.indexOf("Across 12 projects, a flat list of agent chat threads");
+    expect(fullscreenIdx).toBeGreaterThan(-1);
+    expect(mobileCtaIdx).toBeGreaterThan(fullscreenIdx);
+    expect(descriptionIdx).toBeGreaterThan(mobileCtaIdx);
+
+    // End overlay is hidden initially before video ends
+    expect(html).not.toContain("data-explainer-end-overlay");
+
+    // Source wires end-of-video overlay in both inline and fullscreen modal players,
+    // hides it on play/seek, replays from 0, and closes modal before scrolling to #sign-in
+    const src = readFileSync(
+      resolve(__dirname, "../src/components/LoginView.tsx"),
+      "utf8",
+    );
+    expect(src).toContain("setVideoEnded(true)");
+    expect(src).toContain("setVideoEnded(false)");
+    expect(src).toContain("renderExplainerEndOverlay(false)");
+    expect(src).toContain("renderExplainerEndOverlay(true)");
+    expect(src).toContain("replayVideo(el)");
+    expect(src).toContain("demo_post_video_start_free");
+    expect(src).toContain("demo_mobile_start_free");
+    expect(src).toContain("onSeeked={handleExplainerSeeked}");
   });
 });
