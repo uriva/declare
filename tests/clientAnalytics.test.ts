@@ -183,6 +183,8 @@ describe("client analytics pre-init queue", () => {
     trackLandingCtaClicked("nav_sign_in", "/");
     trackLandingCtaClicked("hero_start_free", "/");
     trackLandingCtaClicked("hero_watch_walkthrough", "/");
+    trackLandingCtaClicked("demo_post_video_start_free", "/");
+    trackLandingCtaClicked("demo_mobile_start_free", "/");
     trackLandingCtaClicked("pricing_free", "/");
     trackLandingCtaClicked("pricing_pro", "/");
     trackLandingCtaClicked("how_it_works_sign_in", "/how-it-works");
@@ -219,6 +221,8 @@ describe("client analytics pre-init queue", () => {
       ["landing_cta_clicked", { cta: "nav_sign_in", page: "/" }],
       ["landing_cta_clicked", { cta: "hero_start_free", page: "/" }],
       ["landing_cta_clicked", { cta: "hero_watch_walkthrough", page: "/" }],
+      ["landing_cta_clicked", { cta: "demo_post_video_start_free", page: "/" }],
+      ["landing_cta_clicked", { cta: "demo_mobile_start_free", page: "/" }],
       ["landing_cta_clicked", { cta: "pricing_free", page: "/" }],
       ["landing_cta_clicked", { cta: "pricing_pro", page: "/" }],
       ["landing_cta_clicked", { cta: "how_it_works_sign_in", page: "/how-it-works" }],

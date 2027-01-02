@@ -77,6 +77,19 @@ export const syncVideoTime = (
   }
 };
 
+/**
+ * Resets a video element to 0s and attempts to start playback again.
+ */
+export const replayVideo = async (
+  video: (PlayableVideo & Partial<TimeSyncableVideo>) | null | undefined,
+): Promise<boolean> => {
+  if (!video) return false;
+  if ("currentTime" in video && video.currentTime !== undefined) {
+    syncVideoTime({ currentTime: 0 }, video as TimeSyncableVideo);
+  }
+  return attemptVideoPlay(video);
+};
+
 const waitForMetadata = (
   video: FullscreenCapableVideo,
   timeoutMs: number,
