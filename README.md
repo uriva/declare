@@ -33,7 +33,7 @@ curl -fsSL https://declare.uriv.me/install.sh | sh && export PATH="$HOME/.local/
 # Windows (PowerShell):
 irm https://declare.uriv.me/install.ps1 | iex
 
-# 2. Open "Connect agent & API" -> "Connect an orchestrator" in the UI to create a token
+# 2. Sign in at https://declare.uriv.me/#sign-in and open "Members" in the UI to create an agent token
 dcl login --url https://declare.uriv.me --token dcl_...
 
 # 3. Launch the interactive picker (choose harness, model, and projects to watch)

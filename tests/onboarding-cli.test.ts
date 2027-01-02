@@ -14,7 +14,9 @@ import { describe, expect, it } from "vitest";
 import {
   HELP,
   installSkillFiles,
+  resolveConnection,
   runLogin,
+  runLoginCommand,
   syncSkillFromServer,
   type SkillSyncState,
 } from "../cli/declare";
@@ -105,6 +107,15 @@ esac
       );
       expect(res.stdout).toContain(agentsSkillPath);
       expect(res.stdout).toContain(claudeSkillPath);
+      expect(res.stdout).toContain(
+        "1. Sign in at https://declare.example.com/#sign-in and create an agent token in Members",
+      );
+      expect(res.stdout).toContain(
+        "2. dcl login --url https://declare.example.com --token <YOUR_TOKEN>   (or just run: dcl login)",
+      );
+      expect(res.stdout).toContain(
+        "3. dcl watch   # interactive menu to choose harness, model, and projects",
+      );
 
       // Same-dir override should succeed without cp self-copy error
       const sameDir = join(root, "same-skill-dir");
@@ -141,6 +152,15 @@ esac
       'Copy-Item -Force -Path (Join-Path $SkillDir "SKILL.md") -Destination (Join-Path $ClaudeSkillDir "SKILL.md")',
     );
     expect(ps1).toContain("Join-Path $ClaudeSkillDir 'SKILL.md'");
+    expect(ps1).toContain(
+      'Write-Host "  1. Sign in at $BaseUrl/#sign-in and create an agent token in Members"',
+    );
+    expect(ps1).toContain(
+      'Write-Host "  2. dcl login --url $BaseUrl --token <YOUR_TOKEN>   (or just run: dcl login)"',
+    );
+    expect(ps1).toContain(
+      'Write-Host "  3. dcl watch   # interactive menu to choose harness, model, and projects"',
+    );
   });
 
   it("dcl skill install writes to both ~/.agents and ~/.claude by default, or single custom --dir", () => {
@@ -383,6 +403,96 @@ describe("dcl login credential verification", () => {
         token: "dcl_offline_token",
         defaultProjectId: "prj_123",
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prompts interactively for server URL and token when dcl login is run without --token in a TTY", async () => {
+    const root = mkdtempSync(join(tmpdir(), "declare-login-tty-"));
+    try {
+      const configPath = join(root, "config.json");
+      let output = "";
+      const prompts: string[] = [];
+      const answers = ["", "dcl_interactive_token"];
+      let seenUrl = "";
+      let seenAuth = "";
+
+      const result = await runLoginCommand({
+        isTTY: true,
+        configPath,
+        write: (text) => {
+          output += text;
+        },
+        prompt: async (question) => {
+          prompts.push(question);
+          return answers.shift() ?? "";
+        },
+        fetchImpl: (async (input, init) => {
+          seenUrl = String(input);
+          seenAuth =
+            (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+          return new Response(
+            JSON.stringify({
+              authenticated: true,
+              email: "dev@example.com",
+              authType: "token",
+              tokenScope: "agent",
+              tokenProjectId: null,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }) as typeof fetch,
+      });
+
+      expect(output).toContain(
+        "Sign in at https://declare.uriv.me/#sign-in and create an agent token in Members",
+      );
+      expect(prompts).toEqual([
+        "Server URL [https://declare.uriv.me]: ",
+        "Agent token (dcl_...): ",
+      ]);
+      expect(seenUrl).toBe("https://declare.uriv.me/api/auth/me");
+      expect(seenAuth).toBe("Bearer dcl_interactive_token");
+      expect(result.saved).toBe(true);
+      expect(result.verified).toBe(true);
+      expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({
+        url: "https://declare.uriv.me",
+        token: "dcl_interactive_token",
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("returns actionable sign-in guidance in non-TTY dcl login and unauthenticated resolveConnection", async () => {
+    const root = mkdtempSync(join(tmpdir(), "declare-login-nontty-"));
+    try {
+      const missingConfigPath = join(root, "missing-config.json");
+
+      await expect(
+        runLoginCommand({
+          isTTY: false,
+          configPath: missingConfigPath,
+        }),
+      ).rejects.toThrow(
+        "Sign in at https://declare.uriv.me/#sign-in to create a token, then run: dcl login",
+      );
+
+      expect(() =>
+        resolveConnection({}, { configPath: missingConfigPath, env: {} }),
+      ).toThrow(
+        "Sign in at https://declare.uriv.me/#sign-in to create a token, then run: dcl login",
+      );
+
+      expect(() =>
+        resolveConnection(
+          { url: "https://declare.uriv.me" },
+          { configPath: missingConfigPath, env: {} },
+        ),
+      ).toThrow(
+        "Sign in at https://declare.uriv.me/#sign-in to create a token, then run: dcl login",
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
