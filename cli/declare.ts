@@ -11,6 +11,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { cpus, freemem, homedir, hostname, tmpdir, totalmem } from "node:os";
@@ -3947,9 +3948,16 @@ export interface WatchQueuedTurnInfo {
   enqueuedAt: number;
 }
 
+export interface WatchPendingTransition {
+  kind: "switch" | "restart";
+  targetLabel?: string;
+  requestedAt: number;
+}
+
 export interface WatchSchedulerSnapshot {
   maxConcurrent: number;
   paused: boolean;
+  draining?: boolean;
   running: WatchRunningTurnInfo[];
   queued: WatchQueuedTurnInfo[];
 }
@@ -3961,6 +3969,7 @@ export interface WatchTurnSlot {
   waitedMs: number;
   updateActivity(activity: string): void;
   markOutput(): void;
+  setStreaming(streaming: boolean): void;
   setCancel(fn: ((mode?: WatchCancelMode) => void) | null): void;
   release(): void;
 }
@@ -3985,11 +3994,13 @@ const makeSchedulerSlotKey = (projectId: string, agentName?: string): string =>
 export class WatchTurnScheduler {
   private maxConcurrent: number;
   private paused = false;
+  private draining = false;
   private dispatchSeq = 0;
   private lastDispatchedSeq = new Map<string, number>();
   private agentDispatchedSeq = new Map<string, number>();
   private running = new Map<string, InternalRunningTurn>();
   private queued: InternalQueuedTurn[] = [];
+  private idleWaiters = new Set<() => void>();
   private onChange?: (snapshot: WatchSchedulerSnapshot) => void;
   private getMemoryPercent?: () => number | null;
   private highMemoryPercent: number;
@@ -4034,6 +4045,38 @@ export class WatchTurnScheduler {
     }
     this.emitChange();
     return this.paused;
+  }
+
+  isDraining(): boolean {
+    return this.draining;
+  }
+
+  setDraining(draining: boolean): boolean {
+    if (this.draining === draining) return this.draining;
+    this.draining = draining;
+    if (!draining) {
+      this.pump();
+    }
+    this.emitChange();
+    return this.draining;
+  }
+
+  waitUntilIdle(signal?: AbortSignal): Promise<boolean> {
+    if (this.running.size === 0) return Promise.resolve(true);
+    if (signal?.aborted) return Promise.resolve(false);
+    return new Promise<boolean>((resolvePromise) => {
+      const onIdle = () => {
+        this.idleWaiters.delete(onIdle);
+        signal?.removeEventListener("abort", onAbort);
+        resolvePromise(true);
+      };
+      const onAbort = () => {
+        this.idleWaiters.delete(onIdle);
+        resolvePromise(false);
+      };
+      this.idleWaiters.add(onIdle);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   }
 
   private emitChange(): void {
@@ -4107,6 +4150,13 @@ export class WatchTurnScheduler {
         cur.stallWarned = false;
         if (wasWarned) this.emitChange();
       },
+      setStreaming: (streaming: boolean) => {
+        if (released) return;
+        const cur = this.running.get(entry.slotKey);
+        if (!cur || cur.streaming === streaming) return;
+        cur.streaming = streaming;
+        this.emitChange();
+      },
       setCancel: (fn) => {
         if (released) return;
         const cur = this.running.get(entry.slotKey);
@@ -4116,6 +4166,11 @@ export class WatchTurnScheduler {
         if (released) return;
         released = true;
         this.running.delete(entry.slotKey);
+        if (this.running.size === 0 && this.idleWaiters.size > 0) {
+          for (const waiter of Array.from(this.idleWaiters)) {
+            waiter();
+          }
+        }
         this.pump();
         this.emitChange();
       },
@@ -4130,7 +4185,7 @@ export class WatchTurnScheduler {
   }
 
   pumpIfReady(): void {
-    if (this.paused || this.queued.length === 0) return;
+    if (this.paused || this.draining || this.queued.length === 0) return;
     const prevRunning = this.running.size;
     this.pump();
     if (this.running.size !== prevRunning) {
@@ -4139,7 +4194,7 @@ export class WatchTurnScheduler {
   }
 
   private pump(): void {
-    if (this.paused) return;
+    if (this.paused || this.draining) return;
     while (this.running.size < this.maxConcurrent && this.queued.length > 0) {
       // Never pile extra concurrent turns onto an already-pressured host; still allow 1 turn when idle.
       if (this.running.size >= 1 && this.isMemoryPressured()) {
@@ -4275,6 +4330,7 @@ export class WatchTurnScheduler {
     return {
       maxConcurrent: this.maxConcurrent,
       paused: this.paused,
+      ...(this.draining ? { draining: true } : {}),
       running: Array.from(this.running.values()).map((r) => ({
         projectId: r.projectId,
         ...(r.agentName ? { agentName: r.agentName } : {}),
@@ -4310,6 +4366,8 @@ export const formatWatchStatusLines = (opts: {
   stallWarnMs: number;
   memoryPercent?: number | null;
   cancelPickerActive?: boolean;
+  pendingTransition?: WatchPendingTransition | null;
+  allowHarnessSwitch?: boolean;
   showControls?: boolean;
   width?: number;
 }): string[] => {
@@ -4322,6 +4380,8 @@ export const formatWatchStatusLines = (opts: {
     stallWarnMs,
     memoryPercent,
     cancelPickerActive,
+    pendingTransition,
+    allowHarnessSwitch = true,
     showControls = true,
     width = 100,
   } = opts;
@@ -4334,12 +4394,29 @@ export const formatWatchStatusLines = (opts: {
     typeof memoryPercent === "number" && Number.isFinite(memoryPercent)
       ? ` · RAM ${memoryPercent}%`
       : "";
-  const pausedBadge = snapshot.paused
-    ? ` ${ANSI.yellow}[PAUSED]${ANSI.reset}`
-    : "";
-  const header = `${ANSI.dim}───${ANSI.reset} ${ANSI.bold}dcl watch${ANSI.reset} · ${harnessLabel} · ${ANSI.cyan}${snapshot.running.length}/${snapshot.maxConcurrent}${ANSI.reset} running · ${snapshot.queued.length} queued · ${idleCount} idle${memPart}${pausedBadge}`;
+  const sessionWord = snapshot.running.length === 1 ? "session" : "sessions";
+  const statusBadge = pendingTransition
+    ? pendingTransition.kind === "restart"
+      ? ` ${ANSI.yellow}[RESTARTING]${ANSI.reset}`
+      : ` ${ANSI.yellow}[SWITCHING]${ANSI.reset}`
+    : snapshot.paused
+      ? ` ${ANSI.yellow}[PAUSED]${ANSI.reset}`
+      : "";
+  const header = `${ANSI.dim}───${ANSI.reset} ${ANSI.bold}dcl watch${ANSI.reset} · ${harnessLabel} · ${ANSI.cyan}${snapshot.running.length}/${snapshot.maxConcurrent}${ANSI.reset} running · ${snapshot.queued.length} queued · ${idleCount} idle${memPart}${statusBadge}`;
 
   const lines: string[] = [truncateAnsiVisible(header, maxWidth)];
+
+  if (pendingTransition) {
+    const waitingText =
+      pendingTransition.kind === "restart"
+        ? snapshot.running.length > 0
+          ? `  ${ANSI.yellow}⏳ Restarting dcl watch — waiting for ${snapshot.running.length} active ${sessionWord} to finish (new turns paused · Esc cancel)${ANSI.reset}`
+          : `  ${ANSI.yellow}↻ Restarting dcl watch…${ANSI.reset}`
+        : snapshot.running.length > 0
+          ? `  ${ANSI.yellow}⏳ Switching to ${pendingTransition.targetLabel || "new target"} — waiting for ${snapshot.running.length} active ${sessionWord} to finish (new turns paused · Esc cancel)${ANSI.reset}`
+          : `  ${ANSI.yellow}↻ Applying switch to ${pendingTransition.targetLabel || "new target"}…${ANSI.reset}`;
+    lines.push(truncateAnsiVisible(waitingText, maxWidth));
+  }
 
   const spinner = SPINNER_FRAMES[spinnerIdx % SPINNER_FRAMES.length];
   const labelWidth = Math.min(
@@ -4398,10 +4475,18 @@ export const formatWatchStatusLines = (opts: {
           maxWidth,
         ),
       );
-    } else {
+    } else if (pendingTransition) {
       lines.push(
         truncateAnsiVisible(
-          `  ${ANSI.dim}+/- concurrency (${snapshot.maxConcurrent}) · p ${snapshot.paused ? "resume" : "pause"} · k cancel · r retry · s status · Ctrl+C quit${ANSI.reset}`,
+          `  ${ANSI.dim}Waiting for active sessions · Esc cancel ${pendingTransition.kind} · k cancel turn · s status · ^C quit${ANSI.reset}`,
+          maxWidth,
+        ),
+      );
+    } else {
+      const switchControls = allowHarnessSwitch ? " · h harness · m model" : "";
+      lines.push(
+        truncateAnsiVisible(
+          `  ${ANSI.dim}+/- concurrency (${snapshot.maxConcurrent}) · p ${snapshot.paused ? "resume" : "pause"}${switchControls} · R restart · k cancel · r retry · s status · ^C quit${ANSI.reset}`,
           maxWidth,
         ),
       );
@@ -4416,8 +4501,9 @@ export const formatWatchHeartbeatLine = (opts: {
   now: number;
   stallWarnMs: number;
   memoryPercent?: number | null;
+  pendingTransition?: WatchPendingTransition | null;
 }): string => {
-  const { snapshot, now, stallWarnMs, memoryPercent } = opts;
+  const { snapshot, now, stallWarnMs, memoryPercent, pendingTransition } = opts;
   const parts: string[] = [];
   if (snapshot.running.length > 0) {
     const runningDesc = snapshot.running
@@ -4448,7 +4534,16 @@ export const formatWatchHeartbeatLine = (opts: {
     const extra = snapshot.queued.length > 5 ? ` +${snapshot.queued.length - 5}` : "";
     parts.push(`queued: ${snapshot.queued.length} (${qNames}${extra})`);
   }
-  if (snapshot.paused) {
+  if (pendingTransition) {
+    const n = snapshot.running.length;
+    const waitSuffix =
+      n > 0 ? ` (waiting for ${n} ${n === 1 ? "session" : "sessions"})` : "";
+    parts.push(
+      pendingTransition.kind === "restart"
+        ? `RESTARTING${waitSuffix}`
+        : `SWITCHING -> ${pendingTransition.targetLabel || "new model"}${waitSuffix}`,
+    );
+  } else if (snapshot.paused) {
     parts.push("PAUSED");
   }
   if (typeof memoryPercent === "number" && Number.isFinite(memoryPercent)) {
@@ -4488,10 +4583,15 @@ class WatchStatusDisplay {
   private scheduler: WatchTurnScheduler;
   private harnessLabel: string;
   private interactive: boolean;
+  private allowHarnessSwitch: boolean;
   private getWatchedCount: () => number;
   private stallWarnMs: number;
   private heartbeatIntervalMs: number;
   private onStop: () => void;
+  private onSwitchHarness?: () => void;
+  private onSwitchModel?: () => void;
+  private onRestart?: () => void;
+  private onCancelTransition?: () => void;
   private out: NodeJS.WriteStream;
   private stdin: NodeJS.ReadStream;
   private footerLines = 0;
@@ -4502,6 +4602,9 @@ class WatchStatusDisplay {
   private cachedMemPercent: number | null = null;
   private cancelPickerUntil = 0;
   private cancelPickerMode: WatchCancelMode = "park";
+  private pendingTransition: WatchPendingTransition | null = null;
+  private promptActive = false;
+  private bufferedLogs: string[] = [];
   private started = false;
   private stopped = false;
   private keyListenerAttached = false;
@@ -4511,22 +4614,99 @@ class WatchStatusDisplay {
     scheduler: WatchTurnScheduler;
     harnessLabel: string;
     interactive: boolean;
+    allowHarnessSwitch?: boolean;
     getWatchedCount: () => number;
     stallWarnMs: number;
     heartbeatIntervalMs?: number;
     onStop: () => void;
+    onSwitchHarness?: () => void;
+    onSwitchModel?: () => void;
+    onRestart?: () => void;
+    onCancelTransition?: () => void;
     out?: NodeJS.WriteStream;
     stdin?: NodeJS.ReadStream;
   }) {
     this.scheduler = opts.scheduler;
     this.harnessLabel = opts.harnessLabel;
     this.interactive = opts.interactive;
+    this.allowHarnessSwitch = opts.allowHarnessSwitch ?? true;
     this.getWatchedCount = opts.getWatchedCount;
     this.stallWarnMs = opts.stallWarnMs;
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 30_000;
     this.onStop = opts.onStop;
+    this.onSwitchHarness = opts.onSwitchHarness;
+    this.onSwitchModel = opts.onSwitchModel;
+    this.onRestart = opts.onRestart;
+    this.onCancelTransition = opts.onCancelTransition;
     this.out = opts.out ?? process.stderr;
     this.stdin = opts.stdin ?? process.stdin;
+  }
+
+  setHarnessLabel(label: string): void {
+    if (this.harnessLabel === label) return;
+    this.harnessLabel = label;
+    if (this.interactive && this.started && !this.stopped && !this.promptActive) {
+      this.renderFooter();
+    }
+  }
+
+  setPendingTransition(transition: WatchPendingTransition | null): void {
+    this.pendingTransition = transition;
+    if (this.interactive && this.started && !this.stopped && !this.promptActive) {
+      this.renderFooter();
+    }
+  }
+
+  async runInteractivePrompt<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.promptActive || this.stopped) {
+      return await fn();
+    }
+    this.promptActive = true;
+    this.cancelPickerUntil = 0;
+    if (this.interactive) {
+      this.clearFooter();
+    }
+    const hadListener = this.keyListenerAttached;
+    if (hadListener) {
+      this.stdin.off("data", this.onKeyData);
+      try {
+        this.stdin.setRawMode(this.wasRaw);
+      } catch {
+        // ignore
+      }
+      this.stdin.pause();
+      this.keyListenerAttached = false;
+    }
+    try {
+      return await fn();
+    } finally {
+      this.promptActive = false;
+      if (!this.stopped) {
+        const queued = this.bufferedLogs.splice(0, this.bufferedLogs.length);
+        for (const line of queued) {
+          this.out.write(`${line}\n`);
+        }
+        if (
+          hadListener &&
+          this.interactive &&
+          this.stdin.isTTY &&
+          typeof this.stdin.setRawMode === "function"
+        ) {
+          try {
+            this.wasRaw = Boolean((this.stdin as { isRaw?: boolean }).isRaw);
+            this.stdin.setRawMode(true);
+            this.stdin.resume();
+            this.stdin.on("data", this.onKeyData);
+            this.keyListenerAttached = true;
+          } catch {
+            this.keyListenerAttached = false;
+          }
+        }
+        if (this.interactive && this.started) {
+          this.renderFooter();
+        }
+      }
+    }
   }
 
   private getMemPercent(now: number): number | null {
@@ -4545,7 +4725,7 @@ class WatchStatusDisplay {
   }
 
   private renderFooter(): void {
-    if (!this.interactive || !this.started || this.stopped) return;
+    if (!this.interactive || !this.started || this.stopped || this.promptActive) return;
     const now = Date.now();
     if (this.cancelPickerUntil > 0 && now >= this.cancelPickerUntil) {
       this.cancelPickerUntil = 0;
@@ -4563,6 +4743,8 @@ class WatchStatusDisplay {
       stallWarnMs: this.stallWarnMs,
       memoryPercent: this.getMemPercent(now),
       cancelPickerActive: this.cancelPickerUntil > now,
+      pendingTransition: this.pendingTransition,
+      allowHarnessSwitch: this.allowHarnessSwitch,
       showControls: this.keyListenerAttached,
       width: this.out.columns || 100,
     });
@@ -4571,6 +4753,10 @@ class WatchStatusDisplay {
 
   log(line: string): void {
     const clean = line.endsWith("\n") ? line.slice(0, -1) : line;
+    if (this.promptActive && !this.stopped) {
+      this.bufferedLogs.push(clean);
+      return;
+    }
     if (this.interactive && this.started && !this.stopped) {
       this.clearFooter();
       this.out.write(`${clean}\n`);
@@ -4581,7 +4767,7 @@ class WatchStatusDisplay {
   }
 
   onSchedulerChange(): void {
-    if (!this.started || this.stopped) return;
+    if (!this.started || this.stopped || this.promptActive) return;
     if (this.interactive) {
       this.renderFooter();
     }
@@ -4591,8 +4777,15 @@ class WatchStatusDisplay {
     const now = Date.now();
     const snap = this.scheduler.snapshot();
     const mem = this.getMemPercent(now);
+    const pendingPart = this.pendingTransition
+      ? this.pendingTransition.kind === "restart"
+        ? ` (RESTARTING — waiting for ${snap.running.length} active session${snap.running.length === 1 ? "" : "s"})`
+        : ` (SWITCHING → ${this.pendingTransition.targetLabel || "new model"} — waiting for ${snap.running.length} active session${snap.running.length === 1 ? "" : "s"})`
+      : snap.paused
+        ? " (PAUSED)"
+        : "";
     const lines: string[] = [
-      `[dcl watch] snapshot: ${snap.running.length}/${snap.maxConcurrent} running, ${snap.queued.length} queued, ${this.getWatchedCount()} watched${snap.paused ? " (PAUSED)" : ""}${mem !== null ? `, RAM ${mem}%` : ""}`,
+      `[dcl watch] snapshot: ${snap.running.length}/${snap.maxConcurrent} running, ${snap.queued.length} queued, ${this.getWatchedCount()} watched${pendingPart}${mem !== null ? `, RAM ${mem}%` : ""}`,
     ];
     for (const r of snap.running) {
       const elapsed = formatWatchDuration(now - r.startedAt);
@@ -4612,7 +4805,7 @@ class WatchStatusDisplay {
   }
 
   private onKeyData = (buf: Buffer | string) => {
-    if (this.stopped) return;
+    if (this.stopped || this.promptActive) return;
     const tokens = parseKeyTokens(typeof buf === "string" ? buf : buf.toString("utf8"));
     for (const key of tokens) {
       if (key === "\x03") {
@@ -4645,6 +4838,12 @@ class WatchStatusDisplay {
           continue;
         }
       }
+      if (key === "\x1b") {
+        if (this.pendingTransition) {
+          this.onCancelTransition?.();
+        }
+        continue;
+      }
       if (key === "+" || key === "=") {
         const next = this.scheduler.setMaxConcurrent(this.scheduler.getMaxConcurrent() + 1);
         this.log(`[dcl watch] concurrency -> ${next}`);
@@ -4662,10 +4861,19 @@ class WatchStatusDisplay {
             ? "[dcl watch] queue paused (active turns will finish; press p to resume)"
             : "[dcl watch] queue resumed",
         );
+      } else if (key === "h" || key === "H") {
+        this.onSwitchHarness?.();
+        return;
+      } else if (key === "m" || key === "M") {
+        this.onSwitchModel?.();
+        return;
+      } else if (key === "R") {
+        this.onRestart?.();
+        return;
       } else if (key === "s" || key === "S") {
         this.printSnapshot();
-      } else if (key === "k" || key === "K" || key === "r" || key === "R") {
-        const mode: WatchCancelMode = key === "r" || key === "R" ? "retry" : "park";
+      } else if (key === "k" || key === "K" || key === "r") {
+        const mode: WatchCancelMode = key === "r" ? "retry" : "park";
         const snap = this.scheduler.snapshot();
         if (snap.running.length === 0) {
           this.log("[dcl watch] no active turns to cancel");
@@ -4707,13 +4915,21 @@ class WatchStatusDisplay {
     }
 
     if (this.interactive) {
-      if (snap.running.length > 0 || snap.queued.length > 0 || this.cancelPickerUntil > 0) {
+      if (
+        !this.promptActive &&
+        (snap.running.length > 0 ||
+          snap.queued.length > 0 ||
+          this.cancelPickerUntil > 0 ||
+          this.pendingTransition !== null)
+      ) {
         this.spinnerIdx = (this.spinnerIdx + 1) % SPINNER_FRAMES.length;
         this.renderFooter();
       }
     } else if (
       this.heartbeatIntervalMs > 0 &&
-      (snap.running.length > 0 || snap.queued.length > 0) &&
+      (snap.running.length > 0 ||
+        snap.queued.length > 0 ||
+        this.pendingTransition !== null) &&
       now - this.lastHeartbeatAt >= this.heartbeatIntervalMs
     ) {
       this.lastHeartbeatAt = now;
@@ -4723,6 +4939,7 @@ class WatchStatusDisplay {
           now,
           stallWarnMs: this.stallWarnMs,
           memoryPercent: this.getMemPercent(now),
+          pendingTransition: this.pendingTransition,
         }),
       );
     }
@@ -4777,6 +4994,521 @@ class WatchStatusDisplay {
     }
   }
 }
+
+export const WATCH_RESTART_EXIT_CODE = 75;
+
+export interface WatchRuntimeTarget {
+  harness: SupportedHarness | null;
+  resolvedHarnessBin: string | null;
+  model: string | undefined;
+}
+
+export interface WatchRuntimeConfig extends WatchRuntimeTarget {
+  revision: number;
+}
+
+export const formatWatchTargetLabel = (
+  target: Pick<WatchRuntimeTarget, "harness" | "model">,
+  customCmd?: string,
+): string => {
+  if (customCmd) return "custom cmd";
+  const h = String(target.harness ?? "agent");
+  return target.model ? `${h} (${target.model})` : h;
+};
+
+export const formatWatchHarnessDisplay = (
+  target: WatchRuntimeTarget,
+  customCmd?: string,
+): string => {
+  if (customCmd) return "custom cmd";
+  const modelSuffix = target.model ? `, model: ${target.model}` : "";
+  return target.resolvedHarnessBin
+    ? `${target.harness} (${target.resolvedHarnessBin})${modelSuffix}`
+    : `${target.harness}${modelSuffix}`;
+};
+
+export const formatWatchShortHarnessLabel = (
+  agentHandle: string,
+  target: Pick<WatchRuntimeTarget, "harness" | "model">,
+  customCmd?: string,
+): string => `@${agentHandle} · ${formatWatchTargetLabel(target, customCmd)}`;
+
+export class WatchTransitionCoordinator {
+  private scheduler: WatchTurnScheduler;
+  private activeTurnPromises: Set<Promise<void>>;
+  private customCmd?: string;
+  private config: WatchRuntimeConfig;
+  private pending: WatchPendingTransition | null = null;
+  private pendingAbort: AbortController | null = null;
+  private restarting = false;
+  private configWaiters = new Set<() => void>();
+  private onPendingChange?: (pending: WatchPendingTransition | null) => void;
+  private onApplyConfig?: (next: WatchRuntimeConfig, prev: WatchRuntimeConfig) => void | Promise<void>;
+  private onReadyToRestart?: (current: WatchRuntimeConfig) => void;
+  private log: (line: string) => void;
+
+  constructor(opts: {
+    scheduler: WatchTurnScheduler;
+    activeTurnPromises: Set<Promise<void>>;
+    initial: WatchRuntimeTarget;
+    customCmd?: string;
+    onPendingChange?: (pending: WatchPendingTransition | null) => void;
+    onApplyConfig?: (next: WatchRuntimeConfig, prev: WatchRuntimeConfig) => void | Promise<void>;
+    onReadyToRestart?: (current: WatchRuntimeConfig) => void;
+    log: (line: string) => void;
+  }) {
+    this.scheduler = opts.scheduler;
+    this.activeTurnPromises = opts.activeTurnPromises;
+    this.customCmd = opts.customCmd;
+    this.config = { ...opts.initial, revision: 0 };
+    this.onPendingChange = opts.onPendingChange;
+    this.onApplyConfig = opts.onApplyConfig;
+    this.onReadyToRestart = opts.onReadyToRestart;
+    this.log = opts.log;
+  }
+
+  getConfig(): WatchRuntimeConfig {
+    return { ...this.config };
+  }
+
+  getPending(): WatchPendingTransition | null {
+    return this.pending ? { ...this.pending } : null;
+  }
+
+  isRestarting(): boolean {
+    return this.restarting;
+  }
+
+  waitForConfigChange(fromRevision: number, signal?: AbortSignal): Promise<boolean> {
+    if (this.config.revision > fromRevision) return Promise.resolve(true);
+    if (signal?.aborted) return Promise.resolve(false);
+    return new Promise<boolean>((resolvePromise) => {
+      const onChange = () => {
+        if (this.config.revision <= fromRevision) return;
+        this.configWaiters.delete(onChange);
+        signal?.removeEventListener("abort", onAbort);
+        resolvePromise(true);
+      };
+      const onAbort = () => {
+        this.configWaiters.delete(onChange);
+        resolvePromise(false);
+      };
+      this.configWaiters.add(onChange);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  private setPending(next: WatchPendingTransition | null): void {
+    this.pending = next;
+    this.onPendingChange?.(next ? { ...next } : null);
+  }
+
+  private async waitForSessionsToEnd(signal: AbortSignal): Promise<boolean> {
+    while (!signal.aborted) {
+      const snap = this.scheduler.snapshot();
+      if (snap.running.length > 0) {
+        const becameIdle = await this.scheduler.waitUntilIdle(signal);
+        if (!becameIdle || signal.aborted) return false;
+        continue;
+      }
+      if (this.activeTurnPromises.size > 0) {
+        const snapshotPromises = Array.from(this.activeTurnPromises);
+        const aborted = await new Promise<boolean>((resolvePromise) => {
+          const onAbort = () => resolvePromise(true);
+          signal.addEventListener("abort", onAbort, { once: true });
+          void Promise.allSettled(snapshotPromises).then(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolvePromise(false);
+          });
+        });
+        if (aborted || signal.aborted) return false;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private describeActiveSessions(): { count: number; summary: string } {
+    const running = this.scheduler.snapshot().running;
+    const count = Math.max(running.length, this.activeTurnPromises.size);
+    const names = running.map((r) => r.projectLabel);
+    const summary =
+      names.length > 0
+        ? ` (${names.slice(0, 4).join(", ")}${names.length > 4 ? ` +${names.length - 4} more` : ""})`
+        : "";
+    return { count, summary };
+  }
+
+  cancelPending(): boolean {
+    if (!this.pending || this.restarting) return false;
+    const prev = this.pending;
+    const abortCtrl = this.pendingAbort;
+    this.pendingAbort = null;
+    this.setPending(null);
+    this.scheduler.setDraining(false);
+    abortCtrl?.abort();
+    this.log(
+      prev.kind === "restart"
+        ? "[dcl watch] cancelled pending restart — resuming normal watching"
+        : `[dcl watch] cancelled pending switch to ${prev.targetLabel || "new model"} — resuming normal watching`,
+    );
+    return true;
+  }
+
+  async requestSwitch(
+    target: WatchRuntimeTarget,
+  ): Promise<"applied" | "unchanged" | "cancelled" | "blocked"> {
+    if (this.restarting || this.pending?.kind === "restart") {
+      this.log(
+        "[dcl watch] restart is already pending (press Esc to cancel restart first)",
+      );
+      return "blocked";
+    }
+    const targetLabel = formatWatchTargetLabel(target, this.customCmd);
+    const sameAsCurrent =
+      target.harness === this.config.harness &&
+      (target.model ?? "") === (this.config.model ?? "");
+    if (sameAsCurrent && !this.pending) {
+      this.log(`[dcl watch] already using ${targetLabel}`);
+      return "unchanged";
+    }
+
+    // Replace any prior pending switch while keeping drain active
+    if (this.pendingAbort) {
+      const oldAbort = this.pendingAbort;
+      this.pendingAbort = null;
+      oldAbort.abort();
+    }
+
+    const applyNow = async (waitedForSessions: boolean) => {
+      const prev = { ...this.config };
+      const next: WatchRuntimeConfig = {
+        harness: target.harness,
+        resolvedHarnessBin: target.resolvedHarnessBin,
+        model: target.model,
+        revision: prev.revision + 1,
+      };
+      this.config = next;
+      this.pendingAbort = null;
+      this.setPending(null);
+      await this.onApplyConfig?.(next, prev);
+      for (const waiter of Array.from(this.configWaiters)) {
+        waiter();
+      }
+      this.scheduler.setDraining(false);
+      const displayStr = formatWatchHarnessDisplay(next, this.customCmd);
+      this.log(
+        waitedForSessions
+          ? `[dcl watch] all active sessions finished — switched to ${displayStr}`
+          : `[dcl watch] switched to ${displayStr}`,
+      );
+    };
+
+    const { count, summary } = this.describeActiveSessions();
+    if (count === 0) {
+      await applyNow(false);
+      return "applied";
+    }
+
+    const ac = new AbortController();
+    this.pendingAbort = ac;
+    this.scheduler.setDraining(true);
+    this.setPending({
+      kind: "switch",
+      targetLabel,
+      requestedAt: Date.now(),
+    });
+    this.log(
+      `[dcl watch] switching to ${targetLabel} — waiting for ${count} active ${count === 1 ? "session" : "sessions"} to finish${summary}... (new turns paused; press Esc to cancel)`,
+    );
+
+    const drained = await this.waitForSessionsToEnd(ac.signal);
+    if (!drained || ac.signal.aborted || this.pendingAbort !== ac) {
+      return "cancelled";
+    }
+
+    await applyNow(true);
+    return "applied";
+  }
+
+  async requestRestart(): Promise<"restarting" | "cancelled" | "already_pending"> {
+    if (this.restarting || this.pending?.kind === "restart") {
+      const { count } = this.describeActiveSessions();
+      this.log(
+        count > 0
+          ? `[dcl watch] restart already pending — waiting for ${count} active ${count === 1 ? "session" : "sessions"} to finish`
+          : "[dcl watch] restart already in progress...",
+      );
+      return "already_pending";
+    }
+
+    if (this.pendingAbort) {
+      const oldAbort = this.pendingAbort;
+      this.pendingAbort = null;
+      oldAbort.abort();
+    }
+
+    const ac = new AbortController();
+    this.pendingAbort = ac;
+    this.scheduler.setDraining(true);
+    this.setPending({
+      kind: "restart",
+      requestedAt: Date.now(),
+    });
+
+    const { count, summary } = this.describeActiveSessions();
+    if (count > 0) {
+      this.log(
+        `[dcl watch] restart requested — waiting for ${count} active ${count === 1 ? "session" : "sessions"} to finish${summary}... (new turns paused; press Esc to cancel)`,
+      );
+      const drained = await this.waitForSessionsToEnd(ac.signal);
+      if (!drained || ac.signal.aborted || this.pendingAbort !== ac) {
+        return "cancelled";
+      }
+      this.log("[dcl watch] all active sessions finished — restarting dcl watch...");
+    } else {
+      this.log("[dcl watch] restarting dcl watch...");
+    }
+
+    this.restarting = true;
+    this.pendingAbort = null;
+    this.onReadyToRestart?.(this.getConfig());
+    return "restarting";
+  }
+}
+
+export const buildWatchRestartArgs = (opts: {
+  harness: SupportedHarness | null;
+  model?: string;
+  customCmd?: string;
+  explicitProjectId?: string;
+  forceAllProjects?: boolean;
+  selectedProjectIds?: ReadonlyArray<string> | null;
+  agentHandle?: string;
+  agentDisplayName?: string;
+  concurrency?: number;
+  effort?: string;
+  fallbackModels?: ReadonlyArray<string>;
+  cwd?: string;
+  worktree?: string;
+  pollSeconds?: string;
+  stallTimeout?: string;
+  turnTimeout?: string;
+  maxTurnRam?: string;
+  maxContext?: string;
+  maxIdleMinutes?: string;
+  maxTurns?: string;
+  explicitThreadId?: string;
+  inlineSkill?: boolean;
+  noStatus?: boolean;
+  noSkillSync?: boolean;
+  nonInteractive?: boolean;
+  urlFlag?: string;
+  tokenFlag?: string;
+}): string[] => {
+  const args: string[] = [];
+  if (opts.urlFlag) args.push("--url", opts.urlFlag);
+  if (opts.tokenFlag) args.push("--token", opts.tokenFlag);
+  if (opts.customCmd) {
+    args.push("--cmd", opts.customCmd);
+  } else if (opts.harness) {
+    args.push("--harness", opts.harness);
+  }
+  if (opts.model) {
+    args.push("--model", opts.model);
+  }
+  if (opts.explicitProjectId && !opts.forceAllProjects) {
+    args.push("--project", opts.explicitProjectId);
+  } else if (opts.selectedProjectIds && opts.selectedProjectIds.length > 0) {
+    args.push("--projects", opts.selectedProjectIds.join(","));
+  } else {
+    args.push("--all");
+  }
+  if (opts.agentHandle) args.push("--handle", opts.agentHandle);
+  if (opts.agentDisplayName) args.push("--name", opts.agentDisplayName);
+  if (typeof opts.concurrency === "number" && Number.isInteger(opts.concurrency) && opts.concurrency >= 1) {
+    args.push("--concurrency", String(opts.concurrency));
+  }
+  if (opts.effort) args.push("--effort", opts.effort);
+  if (opts.fallbackModels && opts.fallbackModels.length > 0) {
+    args.push("--fallback-models", opts.fallbackModels.join(","));
+  }
+  if (opts.cwd) args.push("--cwd", opts.cwd);
+  if (opts.worktree) args.push("--worktree", opts.worktree);
+  if (opts.pollSeconds !== undefined) args.push("--poll-seconds", opts.pollSeconds);
+  if (opts.stallTimeout !== undefined) args.push("--stall-timeout", opts.stallTimeout);
+  if (opts.turnTimeout !== undefined) args.push("--turn-timeout", opts.turnTimeout);
+  if (opts.maxTurnRam !== undefined) args.push("--max-turn-ram", opts.maxTurnRam);
+  if (opts.maxContext !== undefined) args.push("--max-context", opts.maxContext);
+  if (opts.maxIdleMinutes !== undefined) args.push("--max-idle-minutes", opts.maxIdleMinutes);
+  if (opts.maxTurns !== undefined) args.push("--max-turns", opts.maxTurns);
+  if (opts.explicitThreadId && opts.explicitProjectId && !opts.forceAllProjects) {
+    args.push("--thread", opts.explicitThreadId);
+  }
+  if (opts.inlineSkill) args.push("--inline-skill");
+  if (opts.noStatus) args.push("--no-status");
+  if (opts.noSkillSync) args.push("--no-skill-sync");
+  if (opts.nonInteractive) args.push("--non-interactive");
+  return args;
+};
+
+export const getInstalledCliScriptPath = (opts?: {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+}): string => {
+  const platform = opts?.platform ?? process.platform;
+  const env = opts?.env ?? process.env;
+  const home = opts?.home ?? homedir();
+  const shareDir =
+    env.DECLARE_SHARE_DIR?.trim() ||
+    (platform === "win32"
+      ? join(env.LOCALAPPDATA?.trim() || join(home, "AppData", "Local"), "declare")
+      : join(home, ".local", "share", "declare"));
+  return resolve(shareDir, "dcl.ts");
+};
+
+export const syncInstalledCliFromServer = async (opts: {
+  baseUrl: string;
+  scriptPath: string;
+  installedPath?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{ checked: boolean; updated: boolean; error?: string }> => {
+  const installed = resolve(opts.installedPath ?? getInstalledCliScriptPath());
+  const current = resolve(opts.scriptPath);
+  if (current !== installed) {
+    return { checked: false, updated: false };
+  }
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000);
+  try {
+    const res = await fetchFn(`${opts.baseUrl.replace(/\/+$/, "")}/cli/dcl.ts`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { checked: true, updated: false, error: `HTTP ${res.status}` };
+    }
+    const content = await res.text();
+    if (!content.trim() || !content.includes("export const HELP")) {
+      return { checked: true, updated: false, error: "Invalid CLI response" };
+    }
+    const existing = existsSync(current) ? readFileSync(current, "utf8") : "";
+    if (existing === content) {
+      return { checked: true, updated: false };
+    }
+    const tmpFile = `${current}.tmp.${process.pid}.${Date.now()}`;
+    mkdirSync(dirname(current), { recursive: true });
+    writeFileSync(tmpFile, content, "utf8");
+    renameSync(tmpFile, current);
+    return { checked: true, updated: true };
+  } catch (err) {
+    return {
+      checked: true,
+      updated: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const performWatchRestart = async (opts: {
+  execPath: string;
+  scriptPath: string;
+  watchArgs: string[];
+}): Promise<never> => {
+  const restartFileFromEnv = process.env.DECLARE_WATCH_RESTART_FILE?.trim();
+  if (process.env.DECLARE_WATCH_SUPERVISED === "1" && restartFileFromEnv) {
+    writeFileSync(
+      restartFileFromEnv,
+      JSON.stringify({ watchArgs: opts.watchArgs }),
+      "utf8",
+    );
+    process.exit(WATCH_RESTART_EXIT_CODE);
+  }
+
+  const restartFile = join(
+    tmpdir(),
+    `dcl-watch-restart-${process.pid}-${randomUUID().slice(0, 8)}.json`,
+  );
+  let nextWatchArgs = opts.watchArgs;
+  let currentChild: ChildProcess | null = null;
+  const ignoreSigint = () => {};
+  const forwardSigterm = () => {
+    currentChild?.kill("SIGTERM");
+  };
+  process.on("SIGINT", ignoreSigint);
+  process.on("SIGTERM", forwardSigterm);
+
+  try {
+    while (true) {
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        DECLARE_WATCH_SUPERVISED: "1",
+        DECLARE_WATCH_RESTART_FILE: restartFile,
+        DECLARE_WATCH_SKIP_PROMPTS: "1",
+      };
+      delete childEnv.DECLARE_HARNESS;
+      delete childEnv.DECLARE_MODEL;
+      delete childEnv.DECLARE_PROJECT;
+      delete childEnv.DECLARE_CONCURRENCY;
+      const exitCode = await new Promise<number>((resolveExit) => {
+        const child = spawn(
+          opts.execPath,
+          [opts.scriptPath, "watch", ...nextWatchArgs],
+          {
+            stdio: "inherit",
+            env: childEnv,
+          },
+        );
+        currentChild = child;
+        child.on("error", (err) => {
+          process.stderr.write(
+            `[dcl watch] failed to restart: ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+          resolveExit(1);
+        });
+        child.on("exit", (code, signal) => {
+          currentChild = null;
+          if (typeof code === "number") {
+            resolveExit(code);
+          } else if (signal === "SIGINT") {
+            resolveExit(130);
+          } else {
+            resolveExit(1);
+          }
+        });
+      });
+
+      if (exitCode === WATCH_RESTART_EXIT_CODE && existsSync(restartFile)) {
+        try {
+          const parsed = JSON.parse(readFileSync(restartFile, "utf8")) as {
+            watchArgs?: string[];
+          };
+          unlinkSync(restartFile);
+          if (Array.isArray(parsed.watchArgs)) {
+            nextWatchArgs = parsed.watchArgs;
+            continue;
+          }
+        } catch {
+          // fall through to exit
+        }
+      }
+      process.exit(exitCode);
+    }
+  } finally {
+    process.off("SIGINT", ignoreSigint);
+    process.off("SIGTERM", forwardSigterm);
+    try {
+      if (existsSync(restartFile)) unlinkSync(restartFile);
+    } catch {
+      // ignore
+    }
+  }
+};
 
 const dispatchToHarness = async (opts: {
   harness: SupportedHarness;
@@ -5161,11 +5893,11 @@ interface WatchSingleProjectOpts {
   agentDisplayName?: string;
   boundTokenProjectId?: string | null;
   boundTokenAgentHandle?: string | null;
-  harness: SupportedHarness | null;
+  getRuntimeConfig: () => WatchRuntimeConfig;
+  waitForConfigChange: (fromRevision: number, signal?: AbortSignal) => Promise<boolean>;
   customCmd?: string;
   cwd: string;
   worktree?: string;
-  model?: string;
   fallbackModels?: string[];
   effort?: string;
   maxContextTokens: number;
@@ -5174,7 +5906,7 @@ interface WatchSingleProjectOpts {
   pollIntervalMs: number;
   initialDelayMs?: number;
   stallTimeoutMs: number;
-  turnTimeoutMs: number;
+  rawTurnTimeout?: string;
   maxTurnRamBytes: number;
   explicitThreadId?: string;
   resetThread: boolean;
@@ -5224,7 +5956,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     conn,
     projectId,
     projectLabel,
-    harness,
+    getRuntimeConfig,
+    waitForConfigChange,
     customCmd,
     cwd,
     worktree,
@@ -5236,7 +5969,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     pollIntervalMs,
     initialDelayMs = 0,
     stallTimeoutMs,
-    turnTimeoutMs,
+    rawTurnTimeout,
     maxTurnRamBytes,
     explicitThreadId,
     resetThread,
@@ -5250,16 +5983,21 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     log,
   } = opts;
 
-  const isStreamingHarness = Boolean(!customCmd && harness && STREAMING_HARNESSES.has(harness));
+  let runtimeCfg = getRuntimeConfig();
+  let seenConfigRevision = runtimeCfg.revision;
   const projectState: WatchProjectState = stateMap[projectId] ?? {
     lastEventId: 0,
   };
-  if (harness && projectState.harness && projectState.harness !== harness) {
+  if (
+    runtimeCfg.harness &&
+    projectState.harness &&
+    projectState.harness !== runtimeCfg.harness
+  ) {
     delete projectState.threadId;
     delete projectState.threadTurns;
     delete projectState.lastTurnAt;
   }
-  if (harness) projectState.harness = harness;
+  if (runtimeCfg.harness) projectState.harness = runtimeCfg.harness;
   if (explicitThreadId) projectState.threadId = explicitThreadId;
   if (resetThread) {
     delete projectState.threadId;
@@ -5267,16 +6005,41 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
     delete projectState.lastTurnAt;
   }
 
-  let activeModel = opts.model;
+  let activeModel = runtimeCfg.model;
   let fallbackIndex = 0;
   let consecutiveFailures = 0;
   let quotaHalted = false;
   let seenSkillRevision = 0;
 
-  const persistState = () => {
-    projectState.harness = harness ?? projectState.harness;
+  const persistState = (harnessForState = runtimeCfg.harness) => {
+    projectState.harness = harnessForState ?? projectState.harness;
     projectState.model = activeModel;
     stateMap[projectId] = saveWatchProjectState(projectId, projectState);
+  };
+
+  const syncFromRuntimeConfig = () => {
+    const latest = getRuntimeConfig();
+    if (latest.revision === seenConfigRevision) return;
+    const prevHarness = runtimeCfg.harness;
+    runtimeCfg = latest;
+    seenConfigRevision = latest.revision;
+    activeModel = latest.model;
+    fallbackIndex = 0;
+    consecutiveFailures = 0;
+    quotaHalted = false;
+    if (
+      latest.harness &&
+      ((prevHarness && prevHarness !== latest.harness) ||
+        (projectState.harness && projectState.harness !== latest.harness))
+    ) {
+      delete projectState.threadId;
+      delete projectState.threadTurns;
+      delete projectState.lastTurnAt;
+    }
+    if (latest.harness) {
+      projectState.harness = latest.harness;
+    }
+    persistState(latest.harness);
   };
 
   let creds: ProjectAgentCredentials;
@@ -5287,7 +6050,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       projectId,
       handle: opts.agentHandle,
       displayName: opts.agentDisplayName,
-      harness,
+      harness: runtimeCfg.harness,
       boundTokenProjectId: opts.boundTokenProjectId,
       boundTokenAgentHandle: opts.boundTokenAgentHandle,
       cached: {
@@ -5320,8 +6083,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       customCmd
         ? "custom cmd"
         : projectState.threadId
-          ? `${harness}, thread ${projectState.threadId.slice(0, 8)}`
-          : `${harness}, auto-thread`
+          ? `${runtimeCfg.harness}, thread ${projectState.threadId.slice(0, 8)}`
+          : `${runtimeCfg.harness}, auto-thread`
     })`,
   );
 
@@ -5364,7 +6127,17 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
   const encodedProjectId = encodeURIComponent(projectId);
   let retryMs = 2_000;
 
-  while (!signal.aborted && !quotaHalted) {
+  while (!signal.aborted) {
+    syncFromRuntimeConfig();
+    if (quotaHalted) {
+      const changed = await waitForConfigChange(seenConfigRevision, signal);
+      if (!changed || signal.aborted) break;
+      syncFromRuntimeConfig();
+      log(
+        `${basePrefix} resuming after switch to ${formatWatchTargetLabel(runtimeCfg, customCmd)}`,
+      );
+    }
+
     let claimRes: {
       ok: boolean;
       status: number;
@@ -5396,7 +6169,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             projectId,
             handle: agentHandle,
             displayName: opts.agentDisplayName,
-            harness,
+            harness: getRuntimeConfig().harness,
             forceReenroll: true,
           });
           agentHandle = fresh.handle;
@@ -5486,13 +6259,18 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       ? "high"
       : "normal";
 
+    const initialStreaming = Boolean(
+      !customCmd &&
+        getRuntimeConfig().harness &&
+        STREAMING_HARNESSES.has(getRuntimeConfig().harness!),
+    );
     const slot = await scheduler.acquire({
       projectId,
       agentName: agentHandle,
       projectLabel,
       priority,
       reason: describeWakeReason(batch),
-      streaming: isStreamingHarness,
+      streaming: initialStreaming,
       signal,
       onQueued: ({ position, totalQueued, runningLabels }) => {
         const runningNote =
@@ -5500,9 +6278,11 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             ? ` — running: ${runningLabels.slice(0, 3).join(", ")}${
                 runningLabels.length > 3 ? ` +${runningLabels.length - 3}` : ""
               }`
-            : scheduler.isPaused()
-              ? " — queue paused"
-              : "";
+            : scheduler.isDraining()
+              ? " — waiting for switch/restart"
+              : scheduler.isPaused()
+                ? " — queue paused"
+                : "";
         log(
           `${basePrefix} queued (#${position}/${totalQueued}; waiting for slot${runningNote})`,
         );
@@ -5515,6 +6295,18 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       await releaseClaim();
       break;
     }
+
+    syncFromRuntimeConfig();
+    const turnHarness = runtimeCfg.harness;
+    const isStreamingHarness = Boolean(
+      !customCmd && turnHarness && STREAMING_HARNESSES.has(turnHarness),
+    );
+    slot.setStreaming(isStreamingHarness);
+    const turnTimeoutMs = resolveEffectiveTurnTimeoutMs({
+      rawTurnTimeout,
+      stallTimeoutMs,
+      isStreamingHarness,
+    });
 
     let resolveTurnDone: () => void = () => {};
     const turnDonePromise = new Promise<void>((res) => {
@@ -5585,14 +6377,14 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
       // Rotate missing, oversized, stale/idle, or turn-capped thread before dispatching
       if (!customCmd && projectState.threadId && !explicitThreadId) {
         const threadMissing =
-          harness === "agy" ? isAgyThreadMissing(projectState.threadId) : false;
+          turnHarness === "agy" ? isAgyThreadMissing(projectState.threadId) : false;
         const existingCtx =
-          !threadMissing && harness === "agy"
+          !threadMissing && turnHarness === "agy"
             ? getAgyThreadContextTokens(projectState.threadId)
             : 0;
         const lastActiveAt = !threadMissing
           ? (projectState.lastTurnAt ??
-              (harness === "agy"
+              (turnHarness === "agy"
                 ? getAgyThreadMtimeMs(projectState.threadId)
                 : undefined))
           : undefined;
@@ -5614,7 +6406,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           delete projectState.threadId;
           delete projectState.threadTurns;
           delete projectState.lastTurnAt;
-          if (threadMissing) persistState();
+          if (threadMissing) persistState(turnHarness);
         }
       }
 
@@ -5633,7 +6425,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         skillUpdated,
         agentName: agentHandle,
         agentDisplayName: opts.agentDisplayName,
-        harness,
+        harness: turnHarness,
         serverUrl: conn.url,
       });
       attemptedThreadId = !customCmd ? projectState.threadId : undefined;
@@ -5655,7 +6447,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
           ? ` [${snap.running.length}/${snap.maxConcurrent}]`
           : "";
       log(
-        `${basePrefix} waking ${customCmd ? "custom cmd" : harness}${activeModel ? ` (${activeModel})` : ""} with ${batch.length} event(s) (up to #${maxId})${waitedNote}${slotNote}...`,
+        `${basePrefix} waking ${customCmd ? "custom cmd" : turnHarness}${activeModel ? ` (${activeModel})` : ""} with ${batch.length} event(s) (up to #${maxId})${waitedNote}${slotNote}...`,
       );
       flushActivityHeartbeat(pendingActivityText ?? "Working", true);
 
@@ -5664,7 +6456,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         url: conn.url,
         token: agentToken,
         projectId,
-        harness: customCmd ? undefined : harness,
+        harness: customCmd ? undefined : turnHarness,
         model: activeModel,
         agentName: agentHandle,
       });
@@ -5698,9 +6490,9 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         });
         resInterrupted = customRes.interrupted;
         resTimeoutKind = customRes.timeoutKind;
-      } else if (harness) {
+      } else if (turnHarness) {
         const res = await dispatchToHarness({
-          harness,
+          harness: turnHarness,
           cwd,
           threadId: projectState.threadId,
           worktree,
@@ -5741,8 +6533,8 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
             if (!discoveredId || discoveredId === projectState.threadId) return;
             projectState.threadId = discoveredId;
             projectState.threadTurns = 0;
-            log(`${basePrefix} bound -> ${harness} thread ${discoveredId}`);
-            persistState();
+            log(`${basePrefix} bound -> ${turnHarness} thread ${discoveredId}`);
+            persistState(turnHarness);
           },
         });
         resInterrupted = res.interrupted;
@@ -5750,13 +6542,13 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         if (res.threadId && res.threadId !== projectState.threadId) {
           projectState.threadId = res.threadId;
           projectState.threadTurns = 0;
-          persistState();
+          persistState(turnHarness);
         }
-        if (harness === "agy" && projectState.threadId) {
+        if (turnHarness === "agy" && projectState.threadId) {
           rootContextTokens = getAgyThreadContextTokens(projectState.threadId);
         }
         if (rootContextTokens === 0) {
-          rootContextTokens = extractHarnessContextTokens(harness, res.stdout);
+          rootContextTokens = extractHarnessContextTokens(turnHarness, res.stdout);
         }
       }
 
@@ -5843,21 +6635,21 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         delete projectState.threadId;
         delete projectState.threadTurns;
         delete projectState.lastTurnAt;
-        persistState();
+        persistState(turnHarness);
         consecutiveFailures = 0;
         log(
-          `${basePrefix} saved ${harness} thread ${attemptedThreadId.slice(0, 8)} is missing; resetting and retrying...`,
+          `${basePrefix} saved ${turnHarness} thread ${attemptedThreadId.slice(0, 8)} is missing; resetting and retrying...`,
         );
         await releaseClaim();
         nextDelayMs = 250;
       } else if (classification.kind === "quota_exhausted") {
         const nextFallback = fallbackModels[fallbackIndex];
-        if (nextFallback && !customCmd && harness && HARNESS_SUPPORTS_MODEL.has(harness)) {
+        if (nextFallback && !customCmd && turnHarness && HARNESS_SUPPORTS_MODEL.has(turnHarness)) {
           fallbackIndex += 1;
           const prevModel = activeModel ?? "(default)";
           activeModel = nextFallback;
           consecutiveFailures = 0;
-          persistState();
+          persistState(turnHarness);
           log(
             `${basePrefix} quota exhausted on ${prevModel}; switching to fallback model ${nextFallback}...`,
           );
@@ -5866,7 +6658,7 @@ const watchSingleProject = async (opts: WatchSingleProjectOpts): Promise<void> =
         } else {
           quotaHalted = true;
           log(
-            `${basePrefix} quota exhausted (${classification.detail}) — halting watcher for this project.`,
+            `${basePrefix} quota exhausted (${classification.detail}) — paused for this project (press h/m to switch harness or model).`,
           );
           await releaseClaim();
         }
@@ -6499,10 +7291,105 @@ const persistWatchPreferences = (patch: {
   }
 };
 
+const pickHarnessInteractively = async (
+  initialHarness?: SupportedHarness | null,
+): Promise<{ harness: SupportedHarness; bin: string }> => {
+  const detected = HARNESS_ORDER.map((h) => ({
+    harness: h,
+    bin: findExecutable(h),
+  }));
+  const installed = detected.filter((d) => d.bin !== null);
+  if (installed.length === 0) {
+    throw new Error(
+      `No supported agent CLI found (checked PATH and common install locations for: ${HARNESS_ORDER.join(", ")}). Install one of them (e.g. agy, claude, codex, gemini, opencode, or t3) or pass --cmd "<command>".`,
+    );
+  }
+  const missing = detected.filter((d) => d.bin === null);
+  const harnessOptions: Array<MenuOption<SupportedHarness>> = [
+    ...installed.map((d) => ({
+      value: d.harness,
+      label: d.harness,
+      hint: formatShortHomePath(d.bin!),
+    })),
+    ...missing.map((d) => ({
+      value: d.harness,
+      label: d.harness,
+      hint: "not installed",
+      disabled: true,
+    })),
+  ];
+  const defaultHarness =
+    initialHarness && installed.some((d) => d.harness === initialHarness)
+      ? initialHarness
+      : installed[0].harness;
+  const chosenHarness = await promptSelect({
+    title: "Choose agent harness",
+    summaryPrefix: "Harness",
+    options: harnessOptions,
+    initialValue: defaultHarness,
+  });
+  const bin =
+    installed.find((d) => d.harness === chosenHarness)?.bin ??
+    findExecutable(chosenHarness);
+  if (!bin) {
+    throw new Error(
+      `Selected harness "${chosenHarness}" was not found (checked PATH and common install locations).`,
+    );
+  }
+  return { harness: chosenHarness, bin };
+};
+
+const pickModelInteractively = async (
+  harness: SupportedHarness,
+  initialModel?: string,
+): Promise<string | undefined> => {
+  let cachedLiveModels: ModelMenuEntry[] | null = null;
+  if (MODEL_LIST_HARNESSES.has(harness)) {
+    process.stderr.write(`${ANSI.dim}Loading ${harness} models…${ANSI.reset}`);
+    cachedLiveModels = await listAvailableModelEntries(harness);
+    process.stderr.write("\r\x1b[K");
+  }
+  const modelChoices = buildModelMenuChoices(harness, cachedLiveModels, initialModel);
+  const chosen = await promptSelect({
+    title: `Choose model for ${harness}`,
+    summaryPrefix: "Model",
+    options: modelChoices,
+    initialValue:
+      initialModel !== undefined && modelChoices.some((c) => c.value === initialModel)
+        ? initialModel
+        : MODEL_CHOICE_DEFAULT,
+    searchable: modelChoices.length > 6,
+  });
+  if (chosen === MODEL_CHOICE_CUSTOM) {
+    const typed = await promptText({
+      title: `Custom model ID for ${harness}`,
+      placeholder: "e.g. claude-opus-4-6 or leave blank for default",
+      initialValue:
+        initialModel && initialModel !== MODEL_CHOICE_CUSTOM ? initialModel : "",
+    });
+    if (typed && cachedLiveModels) {
+      const modelError = validateWatchModel(
+        harness,
+        typed,
+        cachedLiveModels.map((m) => m.id),
+      );
+      if (modelError) {
+        throw new Error(modelError);
+      }
+    }
+    return typed || undefined;
+  }
+  return chosen || undefined;
+};
+
 const runWatchLoop = async (
   conn: { url: string; token: string; projectId: string; agentName?: string },
   flags: Record<string, string | boolean>,
 ): Promise<void> => {
+  const skipStartupPrompts = process.env.DECLARE_WATCH_SKIP_PROMPTS === "1";
+  if (skipStartupPrompts) {
+    delete process.env.DECLARE_WATCH_SKIP_PROMPTS;
+  }
   const rawPollSeconds = strFlag(flags, "poll-seconds", "debounce");
   const parsedPollSeconds = rawPollSeconds !== undefined ? Number(rawPollSeconds) : NaN;
   const pollIntervalMs =
@@ -6544,7 +7431,7 @@ const runWatchLoop = async (
   let resolvedHarnessBin: string | null = null;
 
   if (!customCmd) {
-    if (requestedHarness || !interactive) {
+    if (requestedHarness || !interactive || skipStartupPrompts) {
       harness = detectHarness(requestedHarness);
       if (!harness) {
         throw new Error(
@@ -6558,53 +7445,18 @@ const runWatchLoop = async (
         );
       }
     } else {
-      const detected = HARNESS_ORDER.map((h) => ({
-        harness: h,
-        bin: findExecutable(h),
-      }));
-      const installed = detected.filter((d) => d.bin !== null);
-      if (installed.length === 0) {
-        throw new Error(
-          `No supported agent CLI found (checked PATH and common install locations for: ${HARNESS_ORDER.join(", ")}). Install one of them (e.g. agy, claude, codex, gemini, opencode, or t3) or pass --cmd "<command>".`,
-        );
-      }
-      const missing = detected.filter((d) => d.bin === null);
-      const harnessOptions: Array<MenuOption<SupportedHarness>> = [
-        ...installed.map((d) => ({
-          value: d.harness,
-          label: d.harness,
-          hint: formatShortHomePath(d.bin!),
-        })),
-        ...missing.map((d) => ({
-          value: d.harness,
-          label: d.harness,
-          hint: "not installed",
-          disabled: true,
-        })),
-      ];
-      const defaultHarness =
-        savedConfig.lastHarness &&
-        installed.some((d) => d.harness === savedConfig.lastHarness)
-          ? savedConfig.lastHarness
-          : installed[0].harness;
-      harness = await promptSelect({
-        title: "Choose agent harness",
-        summaryPrefix: "Harness",
-        options: harnessOptions,
-        initialValue: defaultHarness,
-      });
-      resolvedHarnessBin =
-        installed.find((d) => d.harness === harness)?.bin ?? findExecutable(harness);
+      const picked = await pickHarnessInteractively(savedConfig.lastHarness);
+      harness = picked.harness;
+      resolvedHarnessBin = picked.bin;
     }
   }
 
   // 2. Resolve model (prompt interactively unless explicitly passed or harness doesn't support models)
   const explicitModel = strFlag(flags, "model") || process.env.DECLARE_MODEL;
   let model: string | undefined = explicitModel;
-  let cachedLiveModels: ModelMenuEntry[] | null = null;
 
   if (harness && explicitModel) {
-    cachedLiveModels = await listAvailableModelEntries(harness);
+    const cachedLiveModels = await listAvailableModelEntries(harness);
     if (cachedLiveModels) {
       const modelError = validateWatchModel(
         harness,
@@ -6615,44 +7467,14 @@ const runWatchLoop = async (
         throw new Error(modelError);
       }
     }
-  } else if (harness && !customCmd && interactive && HARNESS_SUPPORTS_MODEL.has(harness)) {
-    if (MODEL_LIST_HARNESSES.has(harness)) {
-      process.stderr.write(`${ANSI.dim}Loading ${harness} models…${ANSI.reset}`);
-      cachedLiveModels = await listAvailableModelEntries(harness);
-      process.stderr.write("\r\x1b[K");
-    }
-    const lastModel = savedConfig.lastModels?.[harness];
-    const modelChoices = buildModelMenuChoices(harness, cachedLiveModels, lastModel);
-    const chosen = await promptSelect({
-      title: `Choose model for ${harness}`,
-      summaryPrefix: "Model",
-      options: modelChoices,
-      initialValue:
-        lastModel !== undefined && modelChoices.some((c) => c.value === lastModel)
-          ? lastModel
-          : MODEL_CHOICE_DEFAULT,
-      searchable: modelChoices.length > 6,
-    });
-    if (chosen === MODEL_CHOICE_CUSTOM) {
-      const typed = await promptText({
-        title: `Custom model ID for ${harness}`,
-        placeholder: "e.g. claude-opus-4-6 or leave blank for default",
-        initialValue: lastModel && lastModel !== MODEL_CHOICE_CUSTOM ? lastModel : "",
-      });
-      if (typed && cachedLiveModels) {
-        const modelError = validateWatchModel(
-          harness,
-          typed,
-          cachedLiveModels.map((m) => m.id),
-        );
-        if (modelError) {
-          throw new Error(modelError);
-        }
-      }
-      model = typed || undefined;
-    } else {
-      model = chosen || undefined;
-    }
+  } else if (
+    harness &&
+    !customCmd &&
+    interactive &&
+    !skipStartupPrompts &&
+    HARNESS_SUPPORTS_MODEL.has(harness)
+  ) {
+    model = await pickModelInteractively(harness, savedConfig.lastModels?.[harness]);
   }
 
   // 3. Resolve project scope (all admin projects vs specific projects)
@@ -6961,16 +7783,8 @@ const runWatchLoop = async (
     Number.isFinite(parsedStallTimeout) && parsedStallTimeout >= 0
       ? Math.round(parsedStallTimeout * 60_000)
       : DEFAULT_STALL_TIMEOUT_MINUTES * 60_000;
-  const isStreamingWatchHarness = Boolean(
-    !customCmd && harness && STREAMING_HARNESSES.has(harness),
-  );
   const rawTurnTimeout =
     strFlag(flags, "turn-timeout") ?? process.env.DECLARE_TURN_TIMEOUT;
-  const turnTimeoutMs = resolveEffectiveTurnTimeoutMs({
-    rawTurnTimeout,
-    stallTimeoutMs,
-    isStreamingHarness: isStreamingWatchHarness,
-  });
   const fallbackModels = (
     strFlag(flags, "fallback-models") ??
     process.env.DECLARE_FALLBACK_MODELS ??
@@ -7072,8 +7886,9 @@ const runWatchLoop = async (
   const activeTurnPromises = new Set<Promise<void>>();
   const activeWatchers = new Map<
     string,
-    { label: string; controller: AbortController }
+    { label: string; controller: AbortController; promise: Promise<void> }
   >();
+  let pendingRestartArgs: string[] | null = null;
   let shuttingDown = false;
   const onStop = () => {
     if (shuttingDown) {
@@ -7109,22 +7924,195 @@ const runWatchLoop = async (
   process.on("SIGINT", onStop);
   process.on("SIGTERM", onStop);
 
-  const modelSuffix = model ? `, model: ${model}` : "";
-  const harnessDisplay = customCmd
-    ? "custom cmd"
-    : resolvedHarnessBin
-      ? `${harness} (${resolvedHarnessBin})${modelSuffix}`
-      : `${harness}${modelSuffix}`;
-  const shortHarnessLabel = customCmd
-    ? `@${agentHandle} · custom cmd`
-    : model
-      ? `@${agentHandle} · ${harness} (${model})`
-      : `@${agentHandle} · ${String(harness ?? "agent")}`;
+  const initialTarget: WatchRuntimeTarget = {
+    harness,
+    resolvedHarnessBin,
+    model,
+  };
+  const harnessDisplay = formatWatchHarnessDisplay(initialTarget, customCmd);
+  const shortHarnessLabel = formatWatchShortHarnessLabel(
+    agentHandle,
+    initialTarget,
+    customCmd,
+  );
   const scheduler = new WatchTurnScheduler({
     maxConcurrent,
     onChange: () => displayRef?.onSchedulerChange(),
     getMemoryPercent: sampleMemoryPercent,
   });
+  const syncProviderMetadata = (nextHarness: SupportedHarness) => {
+    if (boundTokenProjectId) return;
+    const projectIds =
+      explicitProjectId && !forceAllProjects
+        ? [explicitProjectId]
+        : Array.from(activeWatchers.keys());
+    for (const pid of projectIds) {
+      void apiCall(
+        conn,
+        `/api/projects/${encodeURIComponent(pid)}/members/agents/${encodeURIComponent(agentHandle)}`,
+        {
+          method: "PATCH",
+          body: { provider: nextHarness },
+        },
+      ).catch(() => {});
+    }
+  };
+  const coordinator = new WatchTransitionCoordinator({
+    scheduler,
+    activeTurnPromises,
+    initial: initialTarget,
+    customCmd,
+    log,
+    onPendingChange: (pending) => {
+      displayRef?.setPendingTransition(pending);
+    },
+    onApplyConfig: (next, prev) => {
+      displayRef?.setHarnessLabel(
+        formatWatchShortHarnessLabel(agentHandle, next, customCmd),
+      );
+      if (interactive && !customCmd && next.harness) {
+        persistWatchPreferences({
+          lastHarness: next.harness,
+          ...(HARNESS_SUPPORTS_MODEL.has(next.harness)
+            ? { lastModelForHarness: { harness: next.harness, model: next.model ?? "" } }
+            : {}),
+        });
+      }
+      if (!customCmd && next.harness && next.harness !== prev.harness) {
+        syncProviderMetadata(next.harness);
+      }
+    },
+    onReadyToRestart: (current) => {
+      pendingRestartArgs = buildWatchRestartArgs({
+        harness: current.harness,
+        model: current.model,
+        customCmd,
+        explicitProjectId:
+          explicitProjectId && !forceAllProjects ? explicitProjectId : undefined,
+        forceAllProjects,
+        selectedProjectIds: selectedProjectIds
+          ? Array.from(selectedProjectIds)
+          : null,
+        agentHandle,
+        agentDisplayName,
+        concurrency: scheduler.getMaxConcurrent(),
+        effort,
+        fallbackModels,
+        cwd: strFlag(flags, "cwd") ? cwd : undefined,
+        worktree,
+        pollSeconds: strFlag(flags, "poll-seconds", "debounce"),
+        stallTimeout: strFlag(flags, "stall-timeout"),
+        turnTimeout: strFlag(flags, "turn-timeout"),
+        maxTurnRam: strFlag(flags, "max-turn-ram"),
+        maxContext: strFlag(flags, "max-context"),
+        maxIdleMinutes: strFlag(flags, "max-idle-minutes"),
+        maxTurns: strFlag(flags, "max-turns"),
+        explicitThreadId,
+        inlineSkill,
+        noStatus: boolFlag(flags, "no-status"),
+        noSkillSync: boolFlag(flags, "no-skill-sync"),
+        nonInteractive: boolFlag(flags, "non-interactive"),
+        urlFlag: strFlag(flags, "url"),
+        tokenFlag: strFlag(flags, "token"),
+      });
+      rootController.abort();
+    },
+  });
+
+  const onSigUsr2 = () => {
+    void coordinator.requestRestart();
+  };
+  if (process.platform !== "win32") {
+    process.on("SIGUSR2", onSigUsr2);
+  }
+
+  let switchPromptOpen = false;
+  const triggerSwitchHarness = () => {
+    if (switchPromptOpen) return;
+    if (customCmd) {
+      log("[dcl watch] harness switching is unavailable when running with --cmd");
+      return;
+    }
+    if (coordinator.isRestarting() || coordinator.getPending()?.kind === "restart") {
+      log("[dcl watch] restart is already pending (press Esc to cancel restart first)");
+      return;
+    }
+    switchPromptOpen = true;
+    void (async () => {
+      try {
+        const cur = coordinator.getConfig();
+        const picked = await display.runInteractivePrompt(async () => {
+          const nextHarness = await pickHarnessInteractively(cur.harness);
+          let nextModel: string | undefined;
+          if (HARNESS_SUPPORTS_MODEL.has(nextHarness.harness)) {
+            const initialModel =
+              nextHarness.harness === cur.harness
+                ? cur.model
+                : loadConfig().lastModels?.[nextHarness.harness];
+            nextModel = await pickModelInteractively(
+              nextHarness.harness,
+              initialModel,
+            );
+          }
+          return {
+            harness: nextHarness.harness,
+            resolvedHarnessBin: nextHarness.bin,
+            model: nextModel,
+          };
+        });
+        await coordinator.requestSwitch(picked);
+      } catch (err) {
+        if (!(err instanceof WatchSetupCancelledError)) {
+          log(
+            `[dcl watch] switch cancelled: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      } finally {
+        switchPromptOpen = false;
+      }
+    })();
+  };
+
+  const triggerSwitchModel = () => {
+    if (switchPromptOpen) return;
+    if (customCmd) {
+      log("[dcl watch] model switching is unavailable when running with --cmd");
+      return;
+    }
+    if (coordinator.isRestarting() || coordinator.getPending()?.kind === "restart") {
+      log("[dcl watch] restart is already pending (press Esc to cancel restart first)");
+      return;
+    }
+    const cur = coordinator.getConfig();
+    if (!cur.harness || !HARNESS_SUPPORTS_MODEL.has(cur.harness)) {
+      log(
+        `[dcl watch] ${cur.harness ?? "current harness"} does not support model selection (press h to switch harness)`,
+      );
+      return;
+    }
+    switchPromptOpen = true;
+    void (async () => {
+      try {
+        const nextModel = await display.runInteractivePrompt(async () =>
+          pickModelInteractively(cur.harness!, cur.model),
+        );
+        await coordinator.requestSwitch({
+          harness: cur.harness,
+          resolvedHarnessBin: cur.resolvedHarnessBin,
+          model: nextModel,
+        });
+      } catch (err) {
+        if (!(err instanceof WatchSetupCancelledError)) {
+          log(
+            `[dcl watch] switch cancelled: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      } finally {
+        switchPromptOpen = false;
+      }
+    })();
+  };
+
   const ramCapSuffix =
     maxTurnRamBytes > 0 && systemdMemorySupport
       ? `, turn RAM cap: ${formatByteSize(maxTurnRamBytes)} (cgroup)`
@@ -7135,12 +8123,59 @@ const runWatchLoop = async (
     scheduler,
     harnessLabel: shortHarnessLabel,
     interactive: showLiveStatus,
+    allowHarnessSwitch: !customCmd,
     getWatchedCount: () =>
       explicitProjectId && !forceAllProjects ? 1 : activeWatchers.size,
     stallWarnMs: DEFAULT_STALL_WARN_MS,
     onStop,
+    onSwitchHarness: triggerSwitchHarness,
+    onSwitchModel: triggerSwitchModel,
+    onRestart: () => {
+      void coordinator.requestRestart();
+    },
+    onCancelTransition: () => {
+      coordinator.cancelPending();
+    },
   });
   displayRef = display;
+
+  const finishAndMaybeRestart = async () => {
+    if (activeWatchers.size > 0) {
+      await Promise.race([
+        Promise.allSettled(
+          Array.from(activeWatchers.values(), (entry) => entry.promise),
+        ),
+        new Promise<void>((res) => setTimeout(res, 3_000)),
+      ]);
+    }
+    display.stop();
+    process.off("SIGINT", onStop);
+    process.off("SIGTERM", onStop);
+    if (process.platform !== "win32") {
+      process.off("SIGUSR2", onSigUsr2);
+    }
+    if (pendingRestartArgs && !shuttingDown) {
+      const scriptPath = resolve(
+        process.argv[1] || fileURLToPath(import.meta.url),
+      );
+      if (!noSkillSync) {
+        const cliSync = await syncInstalledCliFromServer({
+          baseUrl: conn.url,
+          scriptPath,
+        });
+        if (cliSync.updated) {
+          process.stderr.write(
+            `[dcl watch] updated CLI from ${conn.url}/cli/dcl.ts\n`,
+          );
+        }
+      }
+      await performWatchRestart({
+        execPath: process.execPath,
+        scriptPath,
+        watchArgs: pendingRestartArgs,
+      });
+    }
+  };
 
   if (explicitProjectId && !forceAllProjects) {
     display.start();
@@ -7156,11 +8191,11 @@ const runWatchLoop = async (
         agentDisplayName,
         boundTokenProjectId,
         boundTokenAgentHandle,
-        harness,
+        getRuntimeConfig: () => coordinator.getConfig(),
+        waitForConfigChange: (rev, sig) => coordinator.waitForConfigChange(rev, sig),
         customCmd,
         cwd,
         worktree,
-        model,
         fallbackModels,
         effort,
         maxContextTokens,
@@ -7168,7 +8203,7 @@ const runWatchLoop = async (
         maxTurns,
         pollIntervalMs,
         stallTimeoutMs,
-        turnTimeoutMs,
+        rawTurnTimeout,
         maxTurnRamBytes,
         explicitThreadId,
         resetThread,
@@ -7182,7 +8217,7 @@ const runWatchLoop = async (
         log,
       });
     } finally {
-      display.stop();
+      await finishAndMaybeRestart();
     }
     return;
   }
@@ -7230,10 +8265,9 @@ const runWatchLoop = async (
         rootController.signal.addEventListener("abort", () => controller.abort(), {
           once: true,
         });
-        activeWatchers.set(proj.id, { label, controller });
         const initialDelayMs = Math.min(pollIntervalMs, staggerIdx * 300);
         staggerIdx += 1;
-        void watchSingleProject({
+        const watcherPromise = watchSingleProject({
           conn,
           projectId: proj.id,
           projectLabel: label,
@@ -7241,11 +8275,12 @@ const runWatchLoop = async (
           agentDisplayName,
           boundTokenProjectId,
           boundTokenAgentHandle,
-          harness,
+          getRuntimeConfig: () => coordinator.getConfig(),
+          waitForConfigChange: (rev, sig) =>
+            coordinator.waitForConfigChange(rev, sig),
           customCmd,
           cwd,
           worktree,
-          model,
           fallbackModels,
           effort,
           maxContextTokens,
@@ -7254,7 +8289,7 @@ const runWatchLoop = async (
           pollIntervalMs,
           initialDelayMs,
           stallTimeoutMs,
-          turnTimeoutMs,
+          rawTurnTimeout,
           maxTurnRamBytes,
           explicitThreadId: undefined,
           resetThread,
@@ -7273,6 +8308,7 @@ const runWatchLoop = async (
             display.onSchedulerChange();
           }
         });
+        activeWatchers.set(proj.id, { label, controller, promise: watcherPromise });
       }
       display.onSchedulerChange();
 
@@ -7304,7 +8340,7 @@ const runWatchLoop = async (
       }
     }
   } finally {
-    display.stop();
+    await finishAndMaybeRestart();
   }
 };
 

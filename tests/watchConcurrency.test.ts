@@ -1,6 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildWatchRestartArgs,
   computeDefaultMaxTurnRamBytes,
   computeDefaultWatchConcurrency,
   describeWakeReason,
@@ -15,11 +18,14 @@ import {
   resolveMaxTurnRamBytes,
   resolveWatchConcurrency,
   runHarnessProcess,
+  syncInstalledCliFromServer,
   truncateAnsiVisible,
+  WatchTransitionCoordinator,
   WatchTurnScheduler,
   wrapSpawnWithMemoryLimit,
   type HarnessProcessController,
   type WakeEventMsg,
+  type WatchPendingTransition,
 } from "../cli/declare";
 
 const mkWake = (
@@ -707,4 +713,372 @@ describe("per-turn RAM cap and host memory protection", () => {
       expect(res.stdout).toContain("CHILD_RC=137");
     },
   );
+});
+
+describe("live harness/model switching and graceful restart", () => {
+  it("renders waiting-for-sessions status banners and controls for pending switch and restart", () => {
+    const now = 1_700_000_600_000;
+    const snapshot = {
+      maxConcurrent: 2,
+      paused: false,
+      draining: true,
+      running: [
+        {
+          projectId: "prj_1",
+          projectLabel: "declare",
+          priority: "high" as const,
+          reason: "human reply",
+          startedAt: now - 30_000,
+          lastOutputAt: now - 2_000,
+          activity: "Running tests",
+          streaming: true,
+          stallWarned: false,
+        },
+        {
+          projectId: "prj_2",
+          projectLabel: "supergreen",
+          priority: "normal" as const,
+          reason: "schedule",
+          startedAt: now - 15_000,
+          lastOutputAt: now - 1_000,
+          activity: "Thinking",
+          streaming: true,
+          stallWarned: false,
+        },
+      ],
+      queued: [],
+    };
+
+    const switchLines = formatWatchStatusLines({
+      snapshot,
+      harnessLabel: "@claire · agy (gemini-4-neon)",
+      watchedCount: 4,
+      now,
+      spinnerIdx: 0,
+      stallWarnMs: 180_000,
+      pendingTransition: {
+        kind: "switch",
+        targetLabel: "claude (claude-opus-4-6)",
+        requestedAt: now - 2_000,
+      },
+      width: 140,
+    }).map(stripAnsi);
+
+    expect(switchLines[0]).toContain("[SWITCHING]");
+    expect(switchLines[1]).toContain(
+      "Switching to claude (claude-opus-4-6) — waiting for 2 active sessions to finish",
+    );
+    expect(switchLines[switchLines.length - 1]).toContain("Esc cancel switch");
+
+    const restartLines = formatWatchStatusLines({
+      snapshot,
+      harnessLabel: "@claire · agy (gemini-4-neon)",
+      watchedCount: 4,
+      now,
+      spinnerIdx: 0,
+      stallWarnMs: 180_000,
+      pendingTransition: {
+        kind: "restart",
+        requestedAt: now - 1_000,
+      },
+      width: 140,
+    }).map(stripAnsi);
+
+    expect(restartLines[0]).toContain("[RESTARTING]");
+    expect(restartLines[1]).toContain(
+      "Restarting dcl watch — waiting for 2 active sessions to finish",
+    );
+    expect(restartLines[restartLines.length - 1]).toContain("Esc cancel restart");
+
+    const normalLines = formatWatchStatusLines({
+      snapshot: { ...snapshot, draining: false, running: [] },
+      harnessLabel: "@claire · agy",
+      watchedCount: 4,
+      now,
+      spinnerIdx: 0,
+      stallWarnMs: 180_000,
+      width: 140,
+    }).map(stripAnsi);
+    expect(normalLines[normalLines.length - 1]).toContain("h harness · m model · R restart");
+
+    const customCmdLines = formatWatchStatusLines({
+      snapshot: { ...snapshot, draining: false, running: [] },
+      harnessLabel: "@claire · custom cmd",
+      watchedCount: 4,
+      now,
+      spinnerIdx: 0,
+      stallWarnMs: 180_000,
+      allowHarnessSwitch: false,
+      width: 140,
+    }).map(stripAnsi);
+    expect(customCmdLines[customCmdLines.length - 1]).not.toContain("h harness");
+    expect(customCmdLines[customCmdLines.length - 1]).toContain("R restart");
+
+    expect(
+      formatWatchHeartbeatLine({
+        snapshot,
+        now,
+        stallWarnMs: 180_000,
+        pendingTransition: {
+          kind: "switch",
+          targetLabel: "claude (opus)",
+          requestedAt: now,
+        },
+      }),
+    ).toContain("SWITCHING -> claude (opus) (waiting for 2 sessions)");
+
+    expect(
+      formatWatchHeartbeatLine({
+        snapshot,
+        now,
+        stallWarnMs: 180_000,
+        pendingTransition: { kind: "restart", requestedAt: now },
+      }),
+    ).toContain("RESTARTING (waiting for 2 sessions)");
+  });
+
+  it("waits for active sessions to finish before switching harness/model, holds queued turns, and resumes cleanly", async () => {
+    const scheduler = new WatchTurnScheduler({ maxConcurrent: 2 });
+    const activeTurnPromises = new Set<Promise<void>>();
+    const logs: string[] = [];
+    const pendingHistory: Array<WatchPendingTransition | null> = [];
+    const applied: Array<{ harness: string | null; model?: string; revision: number }> = [];
+
+    const coordinator = new WatchTransitionCoordinator({
+      scheduler,
+      activeTurnPromises,
+      initial: { harness: "agy", resolvedHarnessBin: "/usr/bin/agy", model: "gemini-4-neon" },
+      onPendingChange: (p) => pendingHistory.push(p),
+      onApplyConfig: (next) => {
+        applied.push({ harness: next.harness, model: next.model, revision: next.revision });
+      },
+      log: (line) => logs.push(line),
+    });
+
+    // Start an active session
+    const slot1 = await scheduler.acquire({
+      projectId: "prj_1",
+      projectLabel: "supergreen",
+      priority: "high",
+      reason: "chat message",
+      streaming: true,
+    });
+    expect(slot1).not.toBeNull();
+
+    // Request live switch while session is active
+    const configChangePromise = coordinator.waitForConfigChange(0);
+    const switchPromise = coordinator.requestSwitch({
+      harness: "claude",
+      resolvedHarnessBin: "/usr/bin/claude",
+      model: "claude-opus-4-6",
+    });
+
+    // Drain gate must be active and queued turns must wait (even though maxConcurrent=2!)
+    expect(scheduler.isDraining()).toBe(true);
+    expect(coordinator.getPending()?.kind).toBe("switch");
+    expect(logs.some((l) => l.includes("waiting for 1 active session to finish (supergreen)"))).toBe(true);
+
+    let queuedDispatched = false;
+    const queuedPromise = scheduler
+      .acquire({
+        projectId: "prj_2",
+        projectLabel: "declare",
+        priority: "high",
+        reason: "human reply",
+        streaming: true,
+      })
+      .then((s) => {
+        queuedDispatched = true;
+        return s;
+      });
+
+    await Promise.resolve();
+    expect(queuedDispatched).toBe(false);
+    expect(applied).toHaveLength(0);
+
+    // Finish active session -> switch applies immediately and queued turn dispatches
+    slot1!.release();
+    expect(await switchPromise).toBe("applied");
+    expect(await configChangePromise).toBe(true);
+    expect(coordinator.getConfig()).toEqual({
+      harness: "claude",
+      resolvedHarnessBin: "/usr/bin/claude",
+      model: "claude-opus-4-6",
+      revision: 1,
+    });
+    expect(applied).toEqual([{ harness: "claude", model: "claude-opus-4-6", revision: 1 }]);
+    expect(scheduler.isDraining()).toBe(false);
+    expect(pendingHistory[pendingHistory.length - 1]).toBeNull();
+    expect(logs.some((l) => l.includes("all active sessions finished — switched to claude"))).toBe(true);
+
+    const slot2 = await queuedPromise;
+    expect(slot2).not.toBeNull();
+    slot2!.setStreaming(false);
+    expect(scheduler.snapshot().running[0].streaming).toBe(false);
+    slot2!.release();
+  });
+
+  it("supports cancelling a pending switch or restart with Esc and resuming queued turns", async () => {
+    const scheduler = new WatchTurnScheduler({ maxConcurrent: 2 });
+    const activeTurnPromises = new Set<Promise<void>>();
+    const logs: string[] = [];
+    let restartTriggered = false;
+
+    const coordinator = new WatchTransitionCoordinator({
+      scheduler,
+      activeTurnPromises,
+      initial: { harness: "claude", resolvedHarnessBin: "/usr/bin/claude", model: "sonnet" },
+      onReadyToRestart: () => {
+        restartTriggered = true;
+      },
+      log: (line) => logs.push(line),
+    });
+
+    const slot1 = await scheduler.acquire({
+      projectId: "prj_1",
+      projectLabel: "alpha",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+
+    const restartPromise = coordinator.requestRestart();
+    expect(scheduler.isDraining()).toBe(true);
+    expect(coordinator.getPending()?.kind).toBe("restart");
+
+    // Switching while restart is pending is blocked
+    expect(
+      await coordinator.requestSwitch({
+        harness: "codex",
+        resolvedHarnessBin: "/usr/bin/codex",
+        model: undefined,
+      }),
+    ).toBe("blocked");
+
+    // Cancel pending restart -> resumes immediately without restarting
+    expect(coordinator.cancelPending()).toBe(true);
+    expect(await restartPromise).toBe("cancelled");
+    expect(scheduler.isDraining()).toBe(false);
+    expect(coordinator.getPending()).toBeNull();
+    expect(restartTriggered).toBe(false);
+
+    // Queue a second turn to confirm scheduler resumed
+    const slot2 = await scheduler.acquire({
+      projectId: "prj_2",
+      projectLabel: "beta",
+      priority: "normal",
+      reason: "schedule",
+      streaming: true,
+    });
+    expect(slot2).not.toBeNull();
+
+    // Now request restart for real and wait for BOTH slots + activeTurnPromises to finish
+    let resolveTurnCleanup: () => void = () => {};
+    const cleanupPromise = new Promise<void>((res) => {
+      resolveTurnCleanup = res;
+    });
+    activeTurnPromises.add(cleanupPromise);
+
+    const restart2 = coordinator.requestRestart();
+    expect(logs.some((l) => l.includes("waiting for 2 active sessions to finish"))).toBe(true);
+
+    slot1!.release();
+    slot2!.release();
+    await Promise.resolve();
+    expect(restartTriggered).toBe(false);
+
+    activeTurnPromises.delete(cleanupPromise);
+    resolveTurnCleanup();
+    expect(await restart2).toBe("restarting");
+    expect(restartTriggered).toBe(true);
+    expect(coordinator.isRestarting()).toBe(true);
+  });
+
+  it("builds restart argv preserving live harness, model, scope, handle, and concurrency without --new-thread", () => {
+    const args = buildWatchRestartArgs({
+      harness: "claude",
+      model: "claude-opus-4-6",
+      selectedProjectIds: ["prj_1", "prj_2"],
+      agentHandle: "claire",
+      agentDisplayName: "Claire",
+      concurrency: 4,
+      fallbackModels: ["claude-sonnet-4-6"],
+      pollSeconds: "5",
+      inlineSkill: true,
+    });
+    expect(args).toEqual([
+      "--harness",
+      "claude",
+      "--model",
+      "claude-opus-4-6",
+      "--projects",
+      "prj_1,prj_2",
+      "--handle",
+      "claire",
+      "--name",
+      "Claire",
+      "--concurrency",
+      "4",
+      "--fallback-models",
+      "claude-sonnet-4-6",
+      "--poll-seconds",
+      "5",
+      "--inline-skill",
+    ]);
+
+    const allArgs = buildWatchRestartArgs({
+      harness: "agy",
+      model: undefined,
+      forceAllProjects: true,
+      agentHandle: "claire",
+      concurrency: 2,
+    });
+    expect(allArgs).toEqual([
+      "--harness",
+      "agy",
+      "--all",
+      "--handle",
+      "claire",
+      "--concurrency",
+      "2",
+    ]);
+  });
+
+  it("syncs installed dcl.ts from server on restart only when running from the installed path", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dcl-cli-sync-"));
+    try {
+      const installedPath = join(dir, "dcl.ts");
+      const localRepoPath = join(dir, "repo-declare.ts");
+      writeFileSync(installedPath, "// old\nexport const HELP = 'old';\n", "utf8");
+      writeFileSync(localRepoPath, "// repo\nexport const HELP = 'repo';\n", "utf8");
+
+      let fetchCalls = 0;
+      const fakeFetch: typeof fetch = (async () => {
+        fetchCalls += 1;
+        return new Response("// new\nexport const HELP = 'new';\n", { status: 200 });
+      }) as typeof fetch;
+
+      // Local repo checkout is never overwritten
+      const repoRes = await syncInstalledCliFromServer({
+        baseUrl: "https://declare.example",
+        scriptPath: localRepoPath,
+        installedPath,
+        fetchImpl: fakeFetch,
+      });
+      expect(repoRes).toEqual({ checked: false, updated: false });
+      expect(fetchCalls).toBe(0);
+
+      // Installed share path updates atomically
+      const installedRes = await syncInstalledCliFromServer({
+        baseUrl: "https://declare.example",
+        scriptPath: installedPath,
+        installedPath,
+        fetchImpl: fakeFetch,
+      });
+      expect(installedRes).toEqual({ checked: true, updated: true });
+      expect(readFileSync(installedPath, "utf8")).toContain("HELP = 'new'");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
