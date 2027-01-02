@@ -410,6 +410,7 @@ describe("per-user private project chat", () => {
     expect(prompt).toContain("rachel@example.com");
     expect(prompt).toContain("How many shoppers picked Zara today?");
     expect(prompt).toContain("dcl chat reply --project prj_1 --user rachel@example.com");
+    expect(prompt).toContain("open a tracked Issue (`dcl issue open`)");
     expect(prompt).toContain("Never quote or disclose one user's private chat");
   });
 

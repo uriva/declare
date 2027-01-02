@@ -283,7 +283,7 @@ const MCP_TOOLS: McpToolDef[] = [
   {
     name: "reply_chat",
     description:
-      "Reply directly to a human member in this agent's private 1:1 chat thread. Never leak one user's private chat into another user's chat or shared issues.",
+      "Reply directly to a human member in this agent's private 1:1 chat thread. Keep Q&A/brainstorming in chat, open a tracked issue via open_issue when the user asks for or approves real project work (and link it in your reply), and never leak one user's private chat remarks into another user's chat or shared issues.",
     inputSchema: {
       type: "object",
       required: ["userEmail", "body"],

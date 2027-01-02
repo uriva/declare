@@ -1207,7 +1207,7 @@ export const buildWakePrompt = (
               typeof e.payload?.body === "string" && e.payload.body.trim()
                 ? e.payload.body.trim()
                 : e.summary;
-            return `- From ${targetUser}: ${body}\n  Reply directly via: \`dcl chat reply --project ${projectId} --user ${targetUser} --body-file - <<'EOF'\` (use \`dcl chat read --project ${projectId} --user ${targetUser}\` for full thread context). Never quote or disclose one user's private chat to another user or in the shared Log.`;
+            return `- From ${targetUser}: ${body}\n  Reply directly via: \`dcl chat reply --project ${projectId} --user ${targetUser} --body-file - <<'EOF'\` (use \`dcl chat read --project ${projectId} --user ${targetUser}\` for full thread context). Keep Q&A and brainstorming in chat, but if ${targetUser} asks for or approves real project work (building/fixing something, opening a PR, running a campaign/experiment, or anything needing tracking/review), open a tracked Issue (\`dcl issue open\`) describing the work cleanly without quoting private chat remarks, track/hand off review there, and link the issue in your chat reply. Never quote or disclose one user's private chat to another user or in the shared Log.`;
           }),
           "",
         ]

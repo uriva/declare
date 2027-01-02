@@ -2072,7 +2072,7 @@ app.post("/api/projects/:id/chat", async (c) => {
         createdAt: m.createdAt,
       })),
     },
-    taskDescription: `Private chat message from ${actorEmail} (not shared with other users in this project). Reply directly to ${actorEmail} via \`dcl chat reply --user ${actorEmail} --body-file - <<'EOF'\` (never share or quote this private chat with other project members or in the shared Log). Message:\n\n${text}`,
+    taskDescription: `Private chat message from ${actorEmail} (not shared with other users in this project). Reply directly to ${actorEmail} via \`dcl chat reply --user ${actorEmail} --body-file - <<'EOF'\`. Keep Q&A and brainstorming in chat, but if ${actorEmail} asks for or approves real project work (building/fixing something, opening a PR, running a campaign/experiment, or anything needing tracking/review), open a tracked Issue describing the work cleanly without quoting private chat remarks, track/hand off review there, and link the issue in your chat reply. Never share or quote this private chat with other project members or in the shared Log. Message:\n\n${text}`,
   });
 
   return c.json(
